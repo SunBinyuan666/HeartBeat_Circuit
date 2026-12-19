@@ -171,7 +171,7 @@ go(0)
 </tr>
 <tr>
   <td>M0.5</td>
-  <td>给 Claude 发送虚构点灯需求，要求返回清单和连接。另测空结果、错误字段</td>
+  <td>给小芯当前使用的 AI 来源发送虚构点灯需求，要求返回清单和连接。另测空结果、错误字段</td>
   <td>合法结果通过 Schema，非法结果被拦截。日志看不到密钥</td>
 </tr>
 <tr>
@@ -387,7 +387,7 @@ go(0)
 <tbody>
 <tr>
   <td>M6.1</td>
-  <td>ClaudeAdapter 逐段输出，可停止。密钥只在主进程经系统加密保存。鉴权失败引导重填，网络中断保留草稿，临时失败最多自动重试两次，绝不自动重放写入</td>
+  <td>AI 适配器可切换：开发阶段用 Codex 命令行，发布前接入 Claude、DeepSeek 等厂商的 API 密钥。各适配器逐段输出（来源不支持时整句显示），可停止，回复统一校验字段。密钥只在主进程经系统加密保存。鉴权失败引导重填，网络中断保留草稿，临时失败最多自动重试两次，绝不自动重放写入</td>
 </tr>
 <tr>
   <td>M6.2</td>
@@ -693,7 +693,7 @@ go(0)
 </tr>
 <tr>
   <td>AI 与工具</td>
-  <td>Anthropic TypeScript SDK、Claude API、流式事件、AbortController。可选 Codex 或 Claude Code 适配器、MCP TypeScript SDK、本地 stdio、教学 Skills</td>
+  <td>可切换的 AI 适配器：开发阶段用 Codex 命令行，发布前接 Claude（Anthropic TypeScript SDK）、DeepSeek 等厂商 API。流式事件、AbortController、MCP TypeScript SDK、本地 stdio、教学 Skills</td>
   <td>模型可替换。教学流程规定何时提问，MCP 暴露受控工具，未配置时可用固定讲解</td>
 </tr>
 <tr>
