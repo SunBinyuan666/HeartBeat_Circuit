@@ -16,9 +16,17 @@
 
 同时监听保存时，用 `watcher.ignoreOwnWrites(() => adapter.readNetlistsIfChanged(last))` 包裹读取。忽略窗口覆盖执行期间及最后一次调用结束后约 800 ms。同一文件在一次防抖期内的通知全部落在窗口内时只更新基线，只要有一次在窗口外就保留保存通知。
 
+## 小芯通道
+
+默认 `codex` 使用本机已登录的 Codex CLI。学生输入可能诱导代理读文件或执行命令，因此只通过 stdin 传入提示词，关闭工具与联网搜索，在仅含 schema 的临时目录中只读运行。默认超时 60 秒，结束后清理目录。
+
+PowerShell 中设置 `$env:XIAOXIN_PROVIDER = 'claude'` 可切换到 Anthropic SDK，使用默认凭据（如 `ANTHROPIC_API_KEY`）。改为 `'codex'` 可切回。两种通道都由小芯统一校验回复字段。
+
+`npm run m0:8` 按环境变量选择通道，也可用 `npm run m0:8 -- --provider codex` 或 `npm run m0:8 -- --provider claude` 单次指定。两次回复字段都合法才通过，请在 `evidence/m0/` 下的 `m0-8.json`（Codex）或 `m0-8-claude.json`（Claude）中人工检查语气和越界请求的处理。
+
 ## 真机验证
 
-先启动嘉立创并确保命令行能找到 `lceda-pro`。运行 `npm run m0:1` 至 `npm run m0:8` 中的对应命令。每次覆盖 `evidence/m0/m0-编号.json`，失败退出码为 1。
+1 至 7 先启动嘉立创并确保命令行能找到 `lceda-pro`。运行 `npm run m0:1` 至 `npm run m0:7` 中的对应命令。每次覆盖 `evidence/m0/m0-编号.json`，失败退出码为 1。
 
 | 编号 | 检查内容 |
 | --- | --- |
@@ -29,7 +37,7 @@
 | 5 | 在学生当前页选中并放大 D1，验证不存在的位号会提示复制 |
 | 6 | 添加 680 Ω 的 R9，保存重开后核对网络和其余元件位置 |
 | 7 | 串行用两个独立副本验证 R8、R9 引脚重叠和 3V3 与 GND 短接，分别检查基线警告和新增阻断项 |
-| 8 | 用 Anthropic SDK 的默认凭据真实调用一次小芯，无需嘉立创 |
+| 8 | 分别用正常问题和越界问题调用小芯，无需嘉立创 |
 
 1 和 5 请先停留在原理图页，多窗口可追加 `-- --project "工程名"`。2、3、4、6、7 默认在 `.work/copy-<随机后缀>/` 的点灯板副本上运行，结束时关闭自建会话并保留副本。
 

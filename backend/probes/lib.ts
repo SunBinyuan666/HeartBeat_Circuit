@@ -14,7 +14,7 @@ export async function writeEvidence(id:string, result:Result & {startedAt:string
   const dir = join(root,'evidence','m0')
   await mkdir(dir,{recursive:true})
   const username = userInfo().username
-  const json = JSON.stringify({id,...result,clientVersion:result.clientVersion ?? 'unknown'},(_,value)=>{
+  const json = JSON.stringify({id,...result},(_,value)=>{
     if (typeof value !== 'string') return value
     if (/[a-z]:[\\/]|\\\\|(?:^|\s)\/[^/]/i.test(value)) return '[路径已隐藏]'
     return value.replaceAll(username,'[用户]')
@@ -43,7 +43,7 @@ export async function probe(id:string, title:string, run:()=>Promise<Result>) {
     result = {pass:false,details:{reason,message:error instanceof Error ? error.message : '探针异常'}}
   }
   try {
-    await writeEvidence(id,{startedAt,clientVersion,...result})
+    await writeEvidence(id,{startedAt,clientVersion:clientVersion ?? 'unknown',...result})
   } catch {
     console.error(id,title,'证据写入失败')
     process.exitCode = 1
