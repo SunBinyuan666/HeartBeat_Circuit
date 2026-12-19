@@ -9,7 +9,15 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "node --test \"tests/**/*.test.ts\"",
-    "check": "npm run typecheck && npm test"
+    "check": "npm run typecheck && npm test",
+    "m0:1": "node probes/m0-1-session.ts",
+    "m0:2": "node probes/m0-2-netlist.ts",
+    "m0:3": "node probes/m0-3-save.ts",
+    "m0:4": "node probes/m0-4-poll.ts",
+    "m0:5": "node probes/m0-5-locate.ts",
+    "m0:6": "node probes/m0-6-demo.ts",
+    "m0:7": "node probes/m0-7-drc.ts",
+    "m0:8": "node probes/m0-8-claude.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.23.0",

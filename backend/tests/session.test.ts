@@ -1,0 +1,41 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { createCli } from '../src/eda/cli.ts'
+import { doctor, findStudentSession, openProject } from '../src/eda/session.ts'
+
+const visible = {status:'alive', headless:false, origin:'cli', sessionId:'1', path:'C:\\开发\\板.eprj3'}
+const home = {...visible, origin:'user', path:null, sessionId:'2'}
+const project = {uuid:'new', friendlyName:'板'}
+function fake(...values:unknown[]) {
+  const calls:string[][] = []
+  const cli = createCli({run: async (_,args,code) => {
+    calls.push([...args,code])
+    return {stdout:JSON.stringify({ok:true,value:values.shift()}),exitCode:0}
+  }})
+  return {cli,calls}
+}
+test('没有可见窗口与窗口空闲分别报错', async () => {
+  await assert.rejects(findStudentSession(undefined,fake([{...visible,headless:true},{...home,status:'closed'}]).cli),{code:'NO_WINDOW'})
+  await assert.rejects(findStudentSession(undefined,fake([home],null).cli),{code:'NO_PROJECT'})
+  await assert.rejects(doctor(fake({connected:false}).cli),{code:'DISCONNECTED'})
+})
+test('按工程选择双击打开的窗口，只查询工程', async () => {
+  const {cli,calls} = fake([home,visible],null,project)
+  assert.equal((await findStudentSession(undefined,cli)).sessionId,'1')
+  assert.deepEqual(calls.slice(1).map(c=>c[2]),['2','1'])
+  for (const call of calls.slice(1)) assert.match(call.at(-1)!, /getCurrentProjectInfo/)
+})
+test('多窗口列出工程名并允许指定', async () => {
+  const setup = () => fake([home,visible],{...project,friendlyName:'其他'},project).cli
+  await assert.rejects(findStudentSession(undefined,setup()),{code:'MULTIPLE_WINDOWS',message:/其他、板/})
+  assert.equal((await findStudentSession('板',setup())).sessionId,'1')
+  await assert.rejects(findStudentSession('未知',setup()),{code:'NO_PROJECT'})
+})
+test('打开后等待 uuid 和名称，超时只清理新会话', async () => {
+  const {cli,calls} = fake({sessionId:'a'},undefined,project)
+  assert.deepEqual((await openProject(visible.path,{cli})).project, project)
+  assert.deepEqual(calls[0]?.slice(0,5),['open','--path',visible.path,'--headless','true'])
+  const timeout = fake({sessionId:'b'},true)
+  await assert.rejects(openProject('x',{cli:timeout.cli,timeoutMs:0}),{code:'PROJECT_TIMEOUT'})
+  assert.deepEqual(timeout.calls[1]?.slice(0,5),['session','close','--session','b','--destroy'])
+})
