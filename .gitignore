@@ -1,0 +1,23 @@
+# 依赖与构建产物
+node_modules/
+dist/
+coverage/
+*.log
+
+# 密钥与本机配置
+.env
+.env.*
+!.env.example
+
+# M0 探针的临时工程副本
+backend/.work/
+
+# 大视频不进仓库
+*.mp4
+
+# 系统与编辑器
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+__pycache__/
