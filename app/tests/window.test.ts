@@ -1,0 +1,92 @@
+import { EventEmitter } from 'node:events'
+import { expect, test, vi } from 'vitest'
+
+test('主进程校验来源，移动只跟随一次，拖出暂停，腾位置需要点击', async () => {
+  vi.useFakeTimers()
+  const area = { x: 0, y: 0, width: 1600, height: 900 }
+  let frame = { ...area }
+  const events = new EventEmitter()
+  const ipc = new EventEmitter()
+  const web = Object.assign(new EventEmitter(), {
+    mainFrame: { url: '' },
+    send: vi.fn(),
+    setWindowOpenHandler: vi.fn(),
+  })
+  const win = Object.assign(events, {
+    webContents: web,
+    loadURL: (url: string) => {
+      web.mainFrame.url = url
+    },
+    setBounds: vi.fn(),
+    isDestroyed: () => false,
+    isMinimized: () => false,
+    isFocused: () => false,
+    moveTop: vi.fn(),
+    showInactive: vi.fn(),
+    minimize: vi.fn(),
+    restore: vi.fn(),
+    getBounds: () => area,
+  })
+  const native = {
+    topWindow: () => ({ id: 1, title: 'EDA' }),
+    minimized: vi.fn(() => false),
+    bounds: () => frame,
+    foreground: vi.fn(() => 1),
+    makeRoom: vi.fn(),
+  }
+  const display = () => ({ workArea: area })
+  const identity = (_: unknown, r: unknown) => r
+  vi.doMock('../src/main/windows', () => native)
+  vi.doMock('../src/main/eda-monitor', () => ({ monitor: () => vi.fn() }))
+  vi.doMock('electron', () => ({
+    app: Object.assign(new EventEmitter(), {
+      isPackaged: true,
+      requestSingleInstanceLock: () => true,
+      whenReady: async () => {},
+      getPath: () => '.',
+    }),
+    BrowserWindow: function BrowserWindow() {
+      return win
+    },
+    screen: {
+      getDisplayMatching: display,
+      getPrimaryDisplay: display,
+      screenToDipRect: identity,
+      dipToScreenRect: identity,
+    },
+    ipcMain: Object.assign(ipc, { handle: vi.fn() }),
+  }))
+  try {
+    await import('../src/main/index')
+    const trusted = { sender: web, senderFrame: web.mainFrame }
+    vi.advanceTimersByTime(500)
+    expect(win.setBounds).toHaveBeenCalledTimes(1)
+    expect(win.moveTop).toHaveBeenCalledTimes(1)
+    ipc.emit('makeRoom', { ...trusted, senderFrame: { ...web.mainFrame } })
+    ipc.emit('makeRoom', trusted, 1)
+    expect(native.makeRoom).not.toHaveBeenCalled()
+    ipc.emit('makeRoom', trusted)
+    expect(native.makeRoom).toHaveBeenCalledWith(1, { ...area, width: 1200 })
+    frame = { ...area, width: 1000 }
+    vi.advanceTimersByTime(100)
+    expect(win.setBounds).toHaveBeenLastCalledWith({ ...area, x: 1000, width: 400 })
+    win.emit('will-move')
+    frame = { ...area, width: 900 }
+    vi.advanceTimersByTime(500)
+    expect(win.setBounds).toHaveBeenCalledTimes(2)
+    ipc.emit('dock', trusted)
+    expect(win.setBounds).toHaveBeenLastCalledWith({ ...area, x: 900, width: 400 })
+    ipc.emit('toggle', trusted)
+    expect(win.setBounds).toHaveBeenLastCalledWith({ x: 80, y: 45, width: 1440, height: 810 })
+    ipc.emit('toggle', trusted)
+    native.minimized.mockReturnValue(true)
+    vi.advanceTimersByTime(100)
+    expect(win.minimize).toHaveBeenCalledOnce()
+    native.minimized.mockReturnValue(false)
+    vi.advanceTimersByTime(100)
+    expect(win.restore).toHaveBeenCalledOnce()
+  } finally {
+    win.emit('closed')
+    vi.useRealTimers()
+  }
+})

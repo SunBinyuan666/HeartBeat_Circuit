@@ -1,0 +1,230 @@
+import { spawn } from 'node:child_process'
+import { statSync } from 'node:fs'
+import { isAbsolute, join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { app, BrowserWindow, ipcMain, type Rectangle, screen } from 'electron'
+import type { EdaStatus, State } from '../shared/types'
+import { monitor } from './eda-monitor'
+import { dock } from './layout'
+import { readSettings, saveSettings } from './settings'
+import * as native from './windows'
+
+const fake = !app.isPackaged && process.env.XINDONG_FAKE_EDA === '1'
+if (!app.isPackaged && process.env.XINDONG_USER_DATA)
+  app.setPath('userData', process.env.XINDONG_USER_DATA)
+
+function launch() {
+  if (fake) return false
+  for (const entry of (process.env.PATH ?? '').split(';')) {
+    const dir = entry.trim().replace(/^"|"$/g, '')
+    if (!isAbsolute(dir)) continue
+    const exe = join(dir, 'lceda-pro.exe')
+    try {
+      if (!statSync(exe).isFile()) continue
+      const child = spawn(exe, [], { detached: true, shell: false, stdio: 'ignore' })
+      return new Promise<boolean>((resolve) => {
+        child.once('error', () => resolve(false))
+        child.once('spawn', () => {
+          child.unref()
+          resolve(true)
+        })
+      })
+    } catch {}
+  }
+  return false
+}
+
+function start() {
+  const file = join(app.getPath('userData'), 'settings.json')
+  const state: State = {
+    settings: readSettings(file),
+    status: { kind: 'connecting' },
+    expanded: false,
+    paused: false,
+    overlap: false,
+  }
+  const win = new BrowserWindow({
+    frame: false,
+    show: false,
+    width: 400,
+    minWidth: 360,
+    maximizable: false,
+    backgroundColor: '#101917',
+    webPreferences: {
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+      preload: join(import.meta.dirname, '../preload/index.cjs'),
+    },
+  })
+  const web = win.webContents
+  const url =
+    (!app.isPackaged && process.env.ELECTRON_RENDERER_URL) ||
+    pathToFileURL(join(import.meta.dirname, '../renderer/index.html')).href
+  web.setWindowOpenHandler(() => ({ action: 'deny' }))
+  web.on('will-navigate', (event) => event.preventDefault())
+  web.on('will-redirect', (event) => event.preventDefault())
+  function trusted(
+    event: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent,
+    args: unknown[],
+    count = 0,
+  ) {
+    return (
+      event.sender === web &&
+      event.senderFrame === web.mainFrame &&
+      event.senderFrame.url === new URL(url).href &&
+      args.length === count
+    )
+  }
+  function send() {
+    if (!win.isDestroyed()) web.send('state', state)
+  }
+  function status(value: EdaStatus) {
+    if (JSON.stringify(value) === JSON.stringify(state.status)) return
+    state.status = value
+    send()
+  }
+  let target: ReturnType<typeof native.topWindow> = null
+  const poll = monitor(() => target, status)
+  let hidden = false,
+    front = 0,
+    ticks = 0
+  let last: Rectangle | undefined
+  function place(bounds: Rectangle, overlap = false) {
+    if (state.overlap !== overlap) {
+      state.overlap = overlap
+      send()
+    }
+    if (
+      last &&
+      last.x === bounds.x &&
+      last.y === bounds.y &&
+      last.width === bounds.width &&
+      last.height === bounds.height
+    )
+      return
+    win.setBounds(bounds)
+    last = bounds
+  }
+  function follow() {
+    if (state.paused) return
+    const id = target?.id
+    if (id && native.minimized(id)) {
+      if (!win.isMinimized()) {
+        hidden = true
+        win.minimize()
+      }
+      front = 0
+      return
+    }
+    if (hidden) {
+      hidden = false
+      win.restore()
+      last = undefined
+    }
+    if (!id) {
+      front = 0
+      const area = screen.getPrimaryDisplay().workArea
+      place({ ...area, x: area.x + area.width - 400, width: 400 })
+      return
+    }
+    const pixels = native.bounds(id)
+    if (!pixels) return
+    const eda = screen.screenToDipRect(null, pixels)
+    const { bounds, mode } = dock(eda, screen.getDisplayMatching(eda).workArea)
+    place(bounds, mode === 'overlap')
+    const active = native.foreground() === id
+    if (active && front !== id && !win.isFocused()) {
+      win.showInactive()
+      win.moveTop()
+    }
+    front = active ? id : 0
+  }
+  function tick() {
+    if (fake) {
+      const s = process.env.XINDONG_FAKE_STATUS
+      status(
+        s === 'red'
+          ? { kind: 'disconnected', reason: 'not_running' }
+          : {
+              kind: 'connected',
+              version: '4.1.128',
+              project: '点灯板',
+              page: 'P1',
+              unsaved: s === 'orange',
+            },
+      )
+    } else {
+      if (ticks++ % 5 === 0) target = native.topWindow(target?.id)
+      void poll()
+    }
+    follow()
+  }
+  function attach() {
+    state.expanded = state.paused = false
+    last = undefined
+    follow()
+    send()
+  }
+  win.on('will-move', () => {
+    state.paused = true
+    state.overlap = false
+    send()
+  })
+  const commands = {
+    close: () => win.close(),
+    minimize: () => win.minimize(),
+    dock: attach,
+    toggle() {
+      if (state.expanded) return attach()
+      state.expanded = state.paused = true
+      const a = screen.getDisplayMatching(win.getBounds()).workArea
+      place({
+        x: a.x + Math.round(a.width * 0.05),
+        y: a.y + Math.round(a.height * 0.05),
+        width: Math.round(a.width * 0.9),
+        height: Math.round(a.height * 0.9),
+      })
+      send()
+    },
+    makeRoom() {
+      if (state.paused || !state.overlap || !target) return
+      const pixels = native.bounds(target.id)
+      if (!pixels) return
+      const area = screen.getDisplayMatching(screen.screenToDipRect(null, pixels)).workArea
+      if (area.width > 400)
+        native.makeRoom(target.id, screen.dipToScreenRect(null, { ...area, width: area.width - 400 }))
+    },
+  }
+  for (const [name, run] of Object.entries(commands)) {
+    ipcMain.on(name, (event, ...args) => {
+      if (trusted(event, args)) run()
+    })
+  }
+  ipcMain.handle('read', (e, ...args) => {
+    if (trusted(e, args)) return state
+  })
+  ipcMain.handle('openEda', (e, ...args) => trusted(e, args) && launch())
+  ipcMain.handle('save', (e, ...args) => {
+    if (!trusted(e, args, 1)) throw Error('无效请求')
+    state.settings = saveSettings(file, args[0])
+    send()
+  })
+  app.on('second-instance', () => {
+    if (win.isMinimized()) win.restore()
+    win.show()
+    win.focus()
+  })
+  tick()
+  const timer = setInterval(tick, 100)
+  win.on('closed', () => clearInterval(timer))
+  win.once('ready-to-show', () => {
+    if (!hidden) win.showInactive()
+  })
+  void win.loadURL(url)
+}
+if (!app.requestSingleInstanceLock()) app.quit()
+else {
+  app.on('window-all-closed', () => app.quit())
+  void app.whenReady().then(start)
+}

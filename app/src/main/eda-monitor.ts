@@ -1,0 +1,74 @@
+import { EdaAdapter, type EditorStatus } from '../../../backend/src/eda/adapter.ts'
+import { doctor, sessionForTitle } from '../../../backend/src/eda/session.ts'
+import type { EdaStatus } from '../shared/types'
+
+export async function connect(title: string) {
+  const { bridgeVersion: version, versionMatch } = await doctor()
+  const [major, minor] = version.split('.').map(Number)
+  if (!versionMatch || !(major > 4 || (major === 4 && minor >= 1)))
+    throw Object.assign(Error(), { code: 'VERSION_MISMATCH' })
+  const session = await sessionForTitle(title)
+  return { version, adapter: new EdaAdapter(session.sessionId) }
+}
+
+type Connection = { version: string; adapter: Pick<EdaAdapter, 'watchStatus'> }
+export function monitor(
+  getWindow: () => { id: number; title: string } | null,
+  publish: (s: EdaStatus) => void,
+  open: (title: string) => Promise<Connection> = connect,
+  now = Date.now,
+) {
+  let key: string | undefined,
+    generation = 0,
+    busy = false,
+    failures = 0,
+    retryAt = 0
+  let connection: Connection | undefined, previous: EditorStatus | undefined
+  return async function tick() {
+    const win = getWindow()
+    const next = win ? `${win.id} ${win.title}` : ''
+    if (next !== key) {
+      key = next
+      generation++
+      failures = retryAt = 0
+      previous = connection = undefined
+      publish(win ? { kind: 'connecting' } : { kind: 'disconnected', reason: 'not_running' })
+    }
+    if (!win || busy || now() < retryAt) return
+    // 旧请求退出后才能开始下一次轮询，期间仍响应窗口关闭。
+    const current = generation
+    busy = true
+    try {
+      const client = connection ?? (await open(win.title))
+      if (current !== generation) return
+      connection = client
+      const data = await client.adapter.watchStatus(previous)
+      if (current !== generation) return
+      failures = 0
+      previous = data
+      publish({
+        kind: 'connected',
+        project: data.projectName,
+        page: data.pageName,
+        unsaved: data.unsaved,
+        version: client.version,
+      })
+    } catch (error) {
+      if (current !== generation) return
+      const code = (error as NodeJS.ErrnoException)?.code
+      publish({
+        kind: 'disconnected',
+        reason:
+          code === 'CLI_NOT_FOUND' || code === 'ENOENT'
+            ? 'not_installed'
+            : code === 'VERSION_MISMATCH'
+              ? 'version'
+              : 'error',
+      })
+      connection = previous = undefined
+      retryAt = now() + [1000, 2000, 5000][Math.min(failures++, 2)]
+    } finally {
+      busy = false
+    }
+  }
+}
