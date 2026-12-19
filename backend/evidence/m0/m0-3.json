@@ -1,0 +1,36 @@
+{
+  "id": "m0-3",
+  "startedAt": "2026-12-19T09:07:29.899Z",
+  "clientVersion": "4.1.128.eafc08c8",
+  "pass": true,
+  "details": {
+    "measurements": [
+      {
+        "kind": "schematic",
+        "saved": true,
+        "at": 1797671265842,
+        "delayMs": 388
+      },
+      {
+        "kind": "pcb",
+        "saved": true,
+        "at": 1797671271130,
+        "delayMs": 328
+      }
+    ],
+    "events": [
+      {
+        "kind": "schematic",
+        "file": "sch\\Schematic1\\P1.esch2",
+        "at": 1797671266230,
+        "contentChanged": true
+      },
+      {
+        "kind": "pcb",
+        "file": "pcb\\PCB1.epcb2",
+        "at": 1797671271458,
+        "contentChanged": true
+      }
+    ]
+  }
+}

@@ -1,0 +1,167 @@
+{
+  "id": "m0-6",
+  "startedAt": "2026-12-19T09:07:29.916Z",
+  "clientVersion": "4.1.128.eafc08c8",
+  "pass": true,
+  "details": {
+    "before": [
+      {
+        "designator": "U1",
+        "x": 550,
+        "y": 420,
+        "rotation": 0
+      },
+      {
+        "designator": "R1",
+        "x": 900,
+        "y": 600,
+        "rotation": 0
+      },
+      {
+        "designator": "D1",
+        "x": 1000,
+        "y": 600,
+        "rotation": 0
+      },
+      {
+        "designator": "C1",
+        "x": 150,
+        "y": 150,
+        "rotation": 0
+      },
+      {
+        "designator": "C2",
+        "x": 250,
+        "y": 150,
+        "rotation": 0
+      },
+      {
+        "designator": "C3",
+        "x": 350,
+        "y": 150,
+        "rotation": 0
+      },
+      {
+        "designator": "C4",
+        "x": 450,
+        "y": 150,
+        "rotation": 0
+      },
+      {
+        "designator": "C6",
+        "x": 200,
+        "y": 620,
+        "rotation": 0
+      },
+      {
+        "designator": "C5",
+        "x": 550,
+        "y": 150,
+        "rotation": 0
+      },
+      {
+        "designator": "R2",
+        "x": 900,
+        "y": 450,
+        "rotation": 0
+      },
+      {
+        "designator": "SW1",
+        "x": 200,
+        "y": 700,
+        "rotation": 0
+      },
+      {
+        "designator": "J2",
+        "x": 900,
+        "y": 250,
+        "rotation": 0
+      }
+    ],
+    "after": [
+      {
+        "designator": "U1",
+        "x": 550,
+        "y": 420,
+        "rotation": 0
+      },
+      {
+        "designator": "R1",
+        "x": 900,
+        "y": 600,
+        "rotation": 0
+      },
+      {
+        "designator": "R9",
+        "x": 900,
+        "y": 700,
+        "rotation": 0
+      },
+      {
+        "designator": "D1",
+        "x": 1000,
+        "y": 600,
+        "rotation": 0
+      },
+      {
+        "designator": "C1",
+        "x": 150,
+        "y": 150,
+        "rotation": 0
+      },
+      {
+        "designator": "C2",
+        "x": 250,
+        "y": 150,
+        "rotation": 0
+      },
+      {
+        "designator": "C3",
+        "x": 350,
+        "y": 150,
+        "rotation": 0
+      },
+      {
+        "designator": "C4",
+        "x": 450,
+        "y": 150,
+        "rotation": 0
+      },
+      {
+        "designator": "C6",
+        "x": 200,
+        "y": 620,
+        "rotation": 0
+      },
+      {
+        "designator": "C5",
+        "x": 550,
+        "y": 150,
+        "rotation": 0
+      },
+      {
+        "designator": "R2",
+        "x": 900,
+        "y": 450,
+        "rotation": 0
+      },
+      {
+        "designator": "SW1",
+        "x": 200,
+        "y": 700,
+        "rotation": 0
+      },
+      {
+        "designator": "J2",
+        "x": 900,
+        "y": 250,
+        "rotation": 0
+      }
+    ],
+    "unchanged": true,
+    "nets": [
+      "DEMO_A",
+      "DEMO_B"
+    ]
+  }
+}

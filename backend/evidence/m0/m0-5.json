@@ -1,0 +1,15 @@
+{
+  "id": "m0-5",
+  "startedAt": "2026-12-19T09:10:11.693Z",
+  "clientVersion": "4.1.128.eafc08c8",
+  "pass": true,
+  "details": {
+    "led": {
+      "located": true
+    },
+    "missing": {
+      "located": false,
+      "fallback": "复制位号 D999999"
+    }
+  }
+}

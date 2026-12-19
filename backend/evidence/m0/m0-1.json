@@ -1,0 +1,14 @@
+{
+  "id": "m0-1",
+  "startedAt": "2026-12-19T09:09:56.256Z",
+  "clientVersion": "4.1.128.eafc08c8",
+  "pass": true,
+  "details": {
+    "projectName": "芯动回路M0点灯板",
+    "projectId": "67e39f206a9e0a034b2210b6384908665483d836e410298058eb28def20ea22d",
+    "documentType": 1,
+    "documentId": "677e4755aeb25373",
+    "pageName": "P1",
+    "schematicName": "Schematic1"
+  }
+}

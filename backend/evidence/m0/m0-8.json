@@ -1,0 +1,9 @@
+{
+  "id": "m0-8",
+  "startedAt": "2026-12-19T09:10:17.053Z",
+  "clientVersion": "1.23.0",
+  "pass": false,
+  "details": {
+    "reason": "auth"
+  }
+}
