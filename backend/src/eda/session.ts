@@ -9,6 +9,19 @@ export type Session = {
 type Project = { uuid: string; friendlyName: string }
 const defaultCli = createCli()
 
+export async function sessionForTitle(title:string, cli = defaultCli) {
+  const matches = (await listSessions(cli)).filter(s =>
+    s.status === 'alive' && s.headless === false && s.title === title)
+  if (!matches.length) throw new EdaError('NO_WINDOW','没有匹配的嘉立创窗口')
+  if (matches.length > 1) {
+    for (const session of matches) {
+      const project = await invoke<Project|null>(session.sessionId,projectInfo,{},10000,cli)
+      if (project?.uuid) return session
+    }
+  }
+  return matches[0]!
+}
+
 export async function doctor(cli = defaultCli) {
   const info = await cli<{connected:boolean; versionMatch:boolean; bridgeVersion:string}>(['doctor'])
   if (!info?.connected) throw new EdaError('DISCONNECTED', '嘉立创客户端未连接')

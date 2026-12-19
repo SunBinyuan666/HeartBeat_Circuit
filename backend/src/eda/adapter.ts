@@ -3,6 +3,11 @@ import { EdaError, type Cli } from './cli.ts'
 import { invoke } from './session.ts'
 import * as scripts from './scripts.ts'
 
+export type EditorStatus = {
+  projectId:string|null; projectName:string|null; documentType:number|null
+  pageName:string|null; unsaved:boolean; unsavedTabs:string[]
+}
+
 type Context = {
   projectId:string; projectName:string; documentType:number|null; documentId:string|null
   schematicName?:string; pageName?:string
@@ -35,6 +40,10 @@ export class EdaAdapter {
 
   getContext() {
     return this.read<Context>(scripts.context + 'return info')
+  }
+
+  watchStatus(previous?:EditorStatus) {
+    return this.read<EditorStatus>(scripts.watchStatus,{previous:JSON.stringify(previous ?? null)})
   }
 
   async readFingerprint() {

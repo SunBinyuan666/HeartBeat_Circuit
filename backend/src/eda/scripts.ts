@@ -1,5 +1,30 @@
 export const projectInfo = 'return (await eda.dmt_Project.getCurrentProjectInfo()) ?? null'
 
+export const watchStatus = `
+const deadline = Date.now()+10000
+for (;;) {
+  const project = await eda.dmt_Project.getCurrentProjectInfo()
+  const doc = project?.uuid ? await eda.dmt_SelectControl.getCurrentDocumentInfo() : null
+  const tabs = []
+  function collect(node) {
+    if (!node || typeof node !== 'object') return
+    if (Array.isArray(node.tabs)) tabs.push(...node.tabs)
+    else Object.values(node).forEach(collect)
+  }
+  collect(await eda.dmt_EditorControl.getSplitScreenTree())
+  const unsavedTabs = tabs.filter(tab => tab.isUnSaved === true).map(tab => tab.title)
+  const page = doc?.documentType === 1 ? await eda.dmt_Schematic.getCurrentSchematicPageInfo() : null
+  const state = {
+    projectId:project?.uuid ?? null, projectName:project?.uuid ? project.friendlyName ?? null : null,
+    documentType:doc?.documentType ?? null, pageName:page?.name ?? doc?.title ?? doc?.name ?? null,
+    unsaved:unsavedTabs.length > 0, unsavedTabs
+  }
+  const remaining = deadline-Date.now()
+  if (JSON.stringify(state) !== __CLI__.args.previous || remaining <= 0) return state
+  await new Promise(resolve => setTimeout(resolve,Math.min(300,remaining)))
+}
+`
+
 export const context = `
 const project = await eda.dmt_Project.getCurrentProjectInfo()
 if (!project?.uuid) return null
