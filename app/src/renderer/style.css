@@ -302,11 +302,14 @@ button:disabled {
 .action button:enabled {
   border-color: var(--copper);
 }
-button:enabled:hover,
-select:hover,
 button[aria-pressed="true"] {
   border-color: var(--copper);
   color: var(--copper);
+}
+/* 只动边框，主按钮的字和底色才不会撞在一起。 */
+button:enabled:hover,
+select:hover {
+  border-color: var(--ink);
 }
 header button:last-child:hover {
   background: var(--red);

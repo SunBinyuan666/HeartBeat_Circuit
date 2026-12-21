@@ -1,10 +1,12 @@
 import { readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { Parts } from '../../../backend/src/eda/adapter.ts'
+import { buildCircuit, type RawCircuit } from '../../../backend/src/circuit.ts'
+import { drcIssues, type EdaAdapter } from '../../../backend/src/eda/adapter.ts'
 import { lesson } from '../../../backend/src/lesson/content.ts'
-import { drawing, initial, reduce, view } from '../../../backend/src/lesson/engine.ts'
+import { checked, drawing, initial, reduce, view } from '../../../backend/src/lesson/engine.ts'
 import { checkGoal } from '../../../backend/src/lesson/goals.ts'
 import { command, type Saved, saved } from '../../../backend/src/lesson/protocol.ts'
+import { type Cache, runRules } from '../../../backend/src/rules.ts'
 import type { EdaStatus, Settings } from '../shared/types'
 
 export function storage(dir: string) {
@@ -33,9 +35,10 @@ export function storage(dir: string) {
 
 export function controller(
   store: ReturnType<typeof storage>,
-  read: () => Promise<Parts>,
+  read: () => Promise<RawCircuit>,
   publish: () => void,
   now = Date.now,
+  drc?: EdaAdapter['runDrc'],
 ) {
   let data = store.load()
   if (data?.state.phase === 'check') data.state.phase = 'draw'
@@ -51,6 +54,9 @@ export function controller(
     startedAt = 0,
     queued = false
   let generation = 0
+  let checking = false
+  let cache: Cache | undefined
+  let scanError = ''
   const matches = () => !!projectId && projectId === data?.projectId
   const enabled = () => active && matches() && data && drawing(data.state)
   function schedule() {
@@ -79,7 +85,9 @@ export function controller(
       lesson: {
         revision,
         confirming,
-        error,
+        error: error || scanError,
+        checking,
+        report: current?.report,
         project: data?.projectName,
         hasProgress: !!data,
         mismatch: active && !!projectId && !matches(),
@@ -92,6 +100,8 @@ export function controller(
     const id = status.kind === 'connected' ? status.projectId : null
     projectName = status.kind === 'connected' ? (status.project ?? id ?? '') : ''
     if (id === projectId) return
+    checking = false
+    scanError = ''
     projectId = id
     generation++
     queued = false
@@ -112,11 +122,13 @@ export function controller(
     schedule()
     publish()
   }
-  function complete(id: number, parts: Parts | null, quiet: boolean) {
+  function complete(id: number, parts: RawCircuit | null, quiet: boolean) {
     if (id !== generation || !data || data.state.phase !== 'check') return
     const { round, token } = data.state
     const result =
-      parts?.projectId === data.projectId ? checkGoal(lesson.rounds[round].goal, parts) : null
+      parts?.projectId === data.projectId
+        ? checkGoal(lesson.rounds[round].goal, buildCircuit(parts))
+        : null
     data.state = reduce(data.state, { type: 'result', round, token, result, quiet })
     const again = queued
     queued = false
@@ -140,7 +152,48 @@ export function controller(
       .then((parts) => complete(id, now() >= deadline ? null : parts, quiet))
       .catch(() => complete(id, null, false))
   }
+  function fail(message: string) {
+    generation++
+    checking = false
+    scanError = message
+    revision++
+    publish()
+  }
+  async function scan() {
+    if (!data || checking) return
+    checking = true
+    scanError = ''
+    const id = ++generation
+    deadline = now() + 15000
+    revision++
+    publish()
+    try {
+      const raw = await read()
+      if (id !== generation) return
+      if (!drc || raw.projectId !== data.projectId) throw Error()
+      const result = runRules(buildCircuit(raw), cache)
+      const extra = drcIssues(await drc(), result.issues)
+      if (id !== generation) return
+      if (now() >= deadline) return fail('检查超时，请再试一次。')
+      cache = result.cache
+      data.state = checked(data.state, {
+        at: now(),
+        warnings: extra.warnings,
+        issues: [...result.issues, ...extra.issues],
+      })
+      checking = false
+      update()
+    } catch (e) {
+      if (id === generation)
+        fail(
+          (e as NodeJS.ErrnoException)?.code === 'NEED_SCHEMATIC'
+            ? '先切回原理图页，再点一次'
+            : '检查失败，请确认工程后再试。',
+        )
+    }
+  }
   function tick() {
+    if (checking && now() >= deadline) return fail('检查超时，请再试一次。')
     if (data?.state.phase === 'check' && now() >= deadline) complete(generation, null, false)
     else if (nextCheckAt !== null && now() >= nextCheckAt) trigger(true)
   }
@@ -158,7 +211,7 @@ export function controller(
       else if (e.type === 'cancel' && confirming) confirming = false
       else if (e.type === 'resume' && data && !confirming) active = true
       else if (projectId && ((e.type === 'start' && !data) || (e.type === 'confirm' && confirming))) {
-        data = { version: 1, projectId, projectName, state: initial() }
+        data = { version: 2, projectId, projectName, state: initial() }
         active = true
         confirming = false
       } else return
@@ -168,10 +221,21 @@ export function controller(
     if (!data || !projectId) return
     if (!matches()) {
       if (e.type === 'bind') {
+        cache = undefined
+        if (data.state.step >= 4)
+          data.state = { ...initial(), step: 4, round: 7, completed: data.state.completed, choices: [] }
         data.projectId = projectId
         data.projectName = projectName
         update(true)
       }
+      return
+    }
+    if (checking) return
+    if (
+      (e.type === 'scan' && data.state.step === 4 && !data.state.scanned) ||
+      (e.type === 'review' && data.state.step === 7 && data.state.report?.issues.length)
+    ) {
+      void scan()
       return
     }
     if (e.type === 'manual') return trigger()

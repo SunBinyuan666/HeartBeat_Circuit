@@ -3,7 +3,7 @@ import { statSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { app, BrowserWindow, ipcMain, type Rectangle, screen } from 'electron'
-import type { Parts } from '../../../backend/src/eda/adapter.ts'
+import { classifyDrc, type EdaAdapter } from '../../../backend/src/eda/adapter.ts'
 import type { EdaStatus, State } from '../shared/types'
 import { monitor } from './eda-monitor'
 import { dock } from './layout'
@@ -38,7 +38,7 @@ function launch() {
 
 function start() {
   const file = join(app.getPath('userData'), 'settings.json')
-  let read: (() => Promise<Parts>) | undefined
+  let read: EdaAdapter['readCircuit'] | undefined, drc: EdaAdapter['runDrc'] | undefined
   const course = controller(
     storage(app.getPath('userData')),
     async () => {
@@ -46,7 +46,7 @@ function start() {
         if (process.env.XINDONG_SLOW_READ === '1')
           await new Promise((resolve) => setTimeout(resolve, 800))
         return {
-          ...JSON.parse(process.env.XINDONG_FAKE_PARTS ?? '{"parts":[],"nets":[]}'),
+          ...JSON.parse(process.env.XINDONG_FAKE_CIRCUIT ?? '{"pages":[]}'),
           projectId: 'fake',
         }
       }
@@ -54,6 +54,12 @@ function start() {
       return read()
     },
     send,
+    Date.now,
+    async () => {
+      if (fake) return classifyDrc(JSON.parse(process.env.XINDONG_FAKE_DRC ?? '[]'))
+      if (!drc) throw Error()
+      return drc()
+    },
   )
   const state: State = {
     ...course.snapshot(),
@@ -115,7 +121,8 @@ function start() {
     Date.now,
     course.save,
     (adapter) => {
-      read = adapter.readParts?.bind(adapter)
+      read = adapter.readCircuit?.bind(adapter)
+      drc = adapter.runDrc?.bind(adapter)
     },
   )
   let hidden = false,

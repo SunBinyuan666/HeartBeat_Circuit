@@ -7,9 +7,17 @@ import { join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import electron from 'electron'
 import { _electron, type Page } from 'playwright-core'
-import { editAndSave, openCopyPage, saveSchematic } from '../../backend/src/eda/scripts.ts'
+import { buildCircuit, type RawCircuit } from '../../backend/src/circuit.ts'
+import {
+  createFault,
+  editAndSave,
+  openCopyPage,
+  readCircuit,
+  saveSchematic,
+} from '../../backend/src/eda/scripts.ts'
 import { closeSession, invoke, openProject } from '../../backend/src/eda/session.ts'
 import { lesson } from '../../backend/src/lesson/content.ts'
+import { checkGoal } from '../../backend/src/lesson/goals.ts'
 import { topWindow } from '../src/main/windows.ts'
 
 const name = '芯动回路M0点灯板'
@@ -26,26 +34,29 @@ async function hash() {
     sum.update(f.name).update(await readFile(join(f.parentPath, f.name)))
   return sum.digest('hex')
 }
-const place = (device: string, designator: string) =>
-  invoke<string>(
-    session,
-    `const {device,designator} = __CLI__.args
-const projectId = (await eda.dmt_Project.getCurrentProjectInfo()).uuid
-for (let i = 0; ; i++) {
-  try {
-    const r = await eda.sch_SourcePrimitiveComponent.add({projectId,schematicName:'Schematic1',pageName:'P1',
-      libraryUuid:'0819f05c4eef4c71ace90d822a990e87',name:device,x:1600,y:400,designator,rotation:0,mirror:false})
-    if (!r.ok) throw Error(JSON.stringify(r))
-    return r.value.primitiveId
-  } catch (e) {
-    if (i >= 8 || !String(e).includes('库列表尚未初始化完成')) throw e
-    await new Promise(r => setTimeout(r,500))
-  }
-}`,
-    { device, designator },
+type Wire = RawCircuit['pages'][number]['wires'][number]
+const circuit = () => invoke<RawCircuit>(session, readCircuit)
+async function wiresAt(designator: string, name: string) {
+  const { parts, wires } = (await circuit()).pages[0]
+  const pin = parts
+    .find((p) => p.designator === designator)
+    ?.pins.find((q) => q.name === name || q.number === name)
+  assert.ok(pin, `${designator}.${name}`)
+  return { pin, wires: wires.filter((w) => w.points.some(([x, y]) => x === pin.x && y === pin.y)) }
+}
+// 都走画布接口，和学生动手一样只留在编辑器里，不会自动存盘。
+const erase = (id: string) =>
+  invoke(session, 'return await eda.sch_PrimitiveWire.delete(__CLI__.args.id)', { id })
+async function draw(points: number[][], net?: string) {
+  assert.ok(
+    await invoke(
+      session,
+      'const {line,net} = __CLI__.args; return !!await eda.sch_PrimitiveWire.create(line,net)',
+      { line: points.flat(), net },
+    ),
   )
-const remove = (id: string) =>
-  invoke(session, 'return await eda.sch_PrimitiveComponent.delete(__CLI__.args.id)', { id })
+}
+const redraw = (w: Wire) => draw(w.points, w.net ?? undefined)
 
 const { sessionId: session } = await openProject(join(project, `${name}.eprj3`), { headless: false })
 let app: Awaited<ReturnType<typeof _electron.launch>> | undefined
@@ -64,6 +75,16 @@ const click = (text: string) => page.getByRole('button', { name: text, exact: tr
 const token = () => page.evaluate(async () => (await window.panel.read()).lesson.revision)
 const text = (value: string) => page.getByText(value, { exact: false }).first().waitFor()
 const shot = (value: string) => page.screenshot({ path: `.artifacts/live-${value}.png` })
+// waitForFunction 不会等异步条件，所以自己轮询。
+async function scanned(after: number) {
+  const at = Date.now()
+  while (
+    ((await page.evaluate(async () => (await window.panel.read()).lesson.report?.at)) ?? 0) <= after
+  ) {
+    if (Date.now() - at > 20000) throw Error('整图检查没有结果')
+    await delay(100)
+  }
+}
 // 一次检查会先进入“正在看”，再给出结果，所以版本号加二。
 async function checked(run: () => unknown, ms = 10000) {
   const before = await token()
@@ -83,12 +104,6 @@ try {
     await delay(100)
   }
   await invoke(session, openCopyPage, { pcb: false })
-  const parts = await invoke<{ id: string; designator: string }[]>(
-    session,
-    'return (await eda.sch_PrimitiveComponent.getAll(undefined,true)).map(p=>({id:p.getState_PrimitiveId(),designator:p.getState_Designator?.()}))',
-  )
-  await remove(parts.find((p) => p.designator === 'U1')?.id ?? '')
-  await invoke(session, saveSchematic)
   await start()
   await page.evaluate(async () => {
     const { settings } = await window.panel.read()
@@ -102,27 +117,63 @@ try {
     await click(item.options[item.answer])
   }
   await click('确认方案，开始画图')
-  await click('先放主控')
-  await click('主控 U1')
-  await click('看完了，去画')
+  async function draft(r: (typeof lesson.rounds)[number]) {
+    await click(r.intents[r.match])
+    await click(r.question.options[r.question.answer])
+    await click('看完了，去画')
+  }
+  for (const r of lesson.rounds.slice(0, 4)) {
+    // 第 2 回合停在 PCB 页检查，确认那里也读得到导线。
+    if (r.goal === 'power') await invoke(session, openCopyPage, { pcb: true })
+    await draft(r)
+    await click('帮我看看')
+    await text(r.praise)
+    if (r.goal === 'power') await invoke(session, openCopyPage, { pcb: false })
+    await click('下一回合')
+  }
+  report.PCB页能判断接线 = true
 
-  const wrong = await place('STM32F103RCT6', 'U1')
-  await invoke(session, saveSchematic)
-  await delay(1500)
-  // 画布改动只留在编辑器里，正好用来确认检查不会替学生存盘。
-  const wire = `return !!await eda.sch_PrimitiveWire.create([1200,700,1250,700],'M2_WIRE')`
-  assert.ok(await invoke(session, wire))
+  // 第 5 回合：R1 已经串上，再补一条直连线把它绕过去。
+  await draft(lesson.rounds[4])
+  const a = (await wiresAt('R1', '1')).pin
+  const b = (await wiresAt('R1', '2')).pin
+  const line = [
+    [a.x, a.y],
+    [a.x, a.y + 60],
+    [b.x, b.y + 60],
+    [b.x, b.y],
+  ]
+  const bridge = async () => {
+    const old = new Set((await circuit()).pages[0].wires.map((w) => w.primitiveId))
+    await draw(line)
+    // 画布会把相接的导线并成一根，所以要记下原来的，删掉旁路后补回去。
+    const next = (await circuit()).pages[0].wires
+    return { added: next.filter((w) => !old.has(w.primitiveId)), all: next }
+  }
+  const good = (await circuit()).pages[0].wires
+  async function restore() {
+    for (const w of (await circuit()).pages[0].wires) {
+      const same = good.find((g) => g.primitiveId === w.primitiveId)
+      if (JSON.stringify(same) !== JSON.stringify(w)) await erase(w.primitiveId)
+    }
+    const left = new Set((await circuit()).pages[0].wires.map((w) => w.primitiveId))
+    for (const w of good) if (!left.has(w.primitiveId)) await redraw(w)
+  }
+  await bridge()
   await page.getByRole('button', { name: `嘉立创未保存 · ${name}`, exact: true }).waitFor()
   const before = await hash()
-  await delay(1500)
-  report.对照不检查时文件不变 = before === (await hash())
   report.点帮我看看ms = await checked(() => click('帮我看看'))
-  await text('型号有点不同')
+  await text('绕过了 R1')
+  const found = checkGoal('resistor', buildCircuit(await circuit()))
+  const shorted = await wiresAt('R1', '1')
+  report.指出旁路线 =
+    found.status === 'problem' &&
+    found.id === 'bypass' &&
+    shorted.wires.some((w) => found.primitiveIds.includes(w.primitiveId))
   await delay(1500)
   report.检查没有存盘 = before === (await hash())
   report.原理图保存触发ms = await checked(() => invoke(session, saveSchematic))
   report.第二次还没出示范 = (await page.getByRole('button', { name: '示范这一步' }).count()) === 0
-
   const uuid = await invoke<string>(session, openCopyPage, { pcb: true })
   report.PCB保存触发ms = await checked(async () => {
     // 先让面板看到“未保存”，再保存，和学生手动操作的节奏一样。
@@ -132,38 +183,77 @@ try {
   })
   await page.getByRole('button', { name: '示范这一步', exact: true }).waitFor()
   report.连续三次出现示范 = true
-  await shot('help')
-
+  await shot('bypass')
   report.定时触发ms = await checked(() => {}, 40000)
   await invoke(session, openCopyPage, { pcb: false })
-  await remove(wrong)
-  await place('STM32F103C8T6', 'U1')
+  await restore()
   await click('帮我看看')
-  await text('主控到位啦')
-  await shot('passed')
+  await text(lesson.rounds[4].praise)
 
   await app?.close()
   await start()
   await click('继续上次学习')
-  await text('主控到位啦')
+  await text(lesson.rounds[4].praise)
   report.重开后回到原位 = true
-  for (const r of lesson.rounds.slice(1)) {
+  for (const r of lesson.rounds.slice(5)) {
     await click('下一回合')
-    await click(r.intents[r.match])
-    await click(r.question.options[r.question.answer])
-    await click('看完了，去画')
+    await draft(r)
     await click('帮我看看')
     await text(r.praise)
   }
   await click('进入找问题')
+
+  // 综合题：旁路、BOOT0 悬空、下载时钟断开，再叠两颗电阻触发嘉立创的致命错误。
+  await bridge()
+  const { wires: boot } = await wiresAt('R2', '2')
+  const { wires: clock } = await wiresAt('J2', '3')
+  for (const w of [...boot, ...clock]) await erase(w.primitiveId)
+  await delay(800)
+  const dirty = await hash()
+  await invoke(session, openCopyPage, { pcb: true })
   await click('运行规则检查')
-  for (const item of lesson.steps.issues) await click(item.title)
+  await text('先切回原理图页')
+  report.PCB页提示切回 = true
+  await invoke(session, openCopyPage, { pcb: false })
+  await click('运行规则检查')
+  const issues = async () =>
+    page.evaluate(async () => (await window.panel.read()).lesson.report?.issues.map((i) => i.id))
+  await scanned(0)
+  report.问题清单 = await issues()
+  assert.equal((await issues())?.length, 3)
+  await delay(1000)
+  report.整图检查没有存盘 = dirty === (await hash())
+  await shot('issues')
+  const cards = await page.evaluate(async () => (await window.panel.read()).lesson.report?.issues ?? [])
+  for (const [i] of cards.entries())
+    await page.getByRole('button', { name: `${i + 1}. ${cards[i].title}`, exact: true }).click()
   await click('继续')
-  for (const item of lesson.steps.issues) await click(item.options[item.answer])
+  for (const rule of new Set(cards.map((i) => i.rule))) {
+    const q = lesson.steps.questions[rule]
+    await click(q.options[q.answer])
+  }
   await click('继续')
-  await click('我修好了')
-  await click('复检')
-  await text('第一课完成 · 示例复检')
+  await restore()
+  await invoke(session, createFault, { kind: 'overlap' })
+  async function again() {
+    const at = (await page.evaluate(async () => (await window.panel.read()).lesson.report?.at)) ?? 0
+    await click('我修好了')
+    await click('复检')
+    await scanned(at)
+  }
+  await again()
+  report.叠放元件由DRC拦下 = await issues()
+  assert.ok((await issues())?.length && (await issues())?.every((i) => i.startsWith('DRC:OVERLAPPIN')))
+  await shot('drc')
+  for (const p of (await circuit()).pages[0].parts.filter((p) => /^R[89]$/.test(p.designator ?? '')))
+    await invoke(session, 'return await eda.sch_PrimitiveComponent.delete(__CLI__.args.id)', {
+      id: p.primitiveId,
+    })
+  await again()
+  assert.deepEqual(await issues(), [])
+  await click(lesson.steps.explain.options[lesson.steps.explain.answer])
+  await text('第一课完成')
+  await shot('finished')
   report.走完七步 = true
   const failed = Object.entries(report).filter(([, value]) => value === null || value === false)
   assert.deepEqual(failed, [])

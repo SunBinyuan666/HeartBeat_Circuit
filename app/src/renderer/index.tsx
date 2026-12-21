@@ -147,12 +147,32 @@ const intro = [
   '先选三项练习需求。这次示例固定画一盏灯，用外接 3.3 V 和 SWD。',
   '点开五个模块，各答一道题吧。',
   '',
-  '下面是示例问题，不会真的检查你的图。',
-  '想一想，这两种情况会怎样？',
-  '想想怎样去掉旁路线、补上地线。示例不用改你的图。',
-  '试试复检流程，这里不会读取你的图。',
-  '第一课完成！示例复检结束，实际接线还需要自己核对。',
+  '运行检查后，逐个点开问题查看接线。',
+  '每类问题答一道题，再回到嘉立创修改。',
+  '回到嘉立创，按下面的清单修改原理图。',
+  '改好后再检查一次整张图。',
+  '第一课完成！',
 ]
+
+function Report({ report }: { report: State['lesson']['report'] }) {
+  if (!report) return <p>还没有检查过</p>
+  return (
+    <>
+      <p>
+        {new Date(report.at).toLocaleString()} · {report.issues.length} 处问题 · {report.warnings}{' '}
+        条嘉立创提醒
+      </p>
+      {report.issues.map((issue, i) => (
+        <div className="card" key={issue.id}>
+          <b>
+            {i + 1}. {issue.title}
+          </b>
+          <p>{issue.message}</p>
+        </div>
+      ))}
+    </>
+  )
+}
 
 function Countdown({ at }: { at: number }) {
   const [now, set] = useState(Date.now)
@@ -164,7 +184,16 @@ function Countdown({ at }: { at: number }) {
 }
 
 function Lesson({ state }: { state: State }) {
-  const { current: c, revision, hasProgress, confirming, mismatch, project, error } = state.lesson
+  const {
+    current: c,
+    revision,
+    hasProgress,
+    confirming,
+    checking,
+    mismatch,
+    project,
+    error,
+  } = state.lesson
   const r = c?.round
   const connected = state.status.kind === 'connected'
   const available = state.status.kind === 'connected' && !!state.status.projectId
@@ -189,7 +218,7 @@ function Lesson({ state }: { state: State }) {
   )
   const prompt = r?.phase === 'intent'
   const phase = r?.phase === 'check' ? 'draw' : r?.phase
-  const scrollKey = [c?.step, r?.number, phase, c?.lastOpened, c?.scanned].join('-')
+  const scrollKey = [c?.step, r?.number, phase, c?.lastOpened, c?.scanned, c?.explain?.text].join('-')
   useEffect(() => {
     if (!scrollKey) return
     const target = phase === 'watch' ? watch.current : (opened.current ?? dialog.current)
@@ -216,7 +245,7 @@ function Lesson({ state }: { state: State }) {
               <i key={v} className={i < state.lesson.completed.length ? 'done' : ''} />
             ))}
           </div>
-          <b>{r?.title ?? (c ? '示例' : '')}</b>
+          <b>{r?.title ?? (c && c.step < 3 ? '示例' : '')}</b>
         </div>
       </section>
       <div className="scroll">
@@ -232,7 +261,49 @@ function Lesson({ state }: { state: State }) {
           <fieldset disabled={paused}>
             {c && !r && (
               <>
-                <p role="status">{intro[c.step]}</p>
+                <p role="status">{c.explain && !c.finished ? '解释你的设计' : intro[c.step]}</p>
+                {c.report && (
+                  <>
+                    {c.report.warnings > 0 && <p>另有 {c.report.warnings} 条嘉立创提醒，不影响通过</p>}
+                    {c.step === 4 && (
+                      <>
+                        <b>发现 {c.report.issues.length} 处问题</b>
+                        {c.report.issues.map((issue, i) => (
+                          <div key={issue.id} className="card" ref={i === c.lastOpened ? opened : null}>
+                            {button(
+                              `${i + 1}. ${issue.title}`,
+                              { type: 'open', index: i },
+                              c.opened.includes(i),
+                            )}
+                            {c.opened.includes(i) && <p>{issue.message}</p>}
+                          </div>
+                        ))}
+                      </>
+                    )}
+                    {c.step === 6 && (
+                      <>
+                        <b>{c.message || `需要修改 ${c.report.issues.length} 处`}</b>
+                        {c.report.issues.map((issue) => (
+                          <div key={issue.id} className="card">
+                            <b>{issue.title}</b>
+                            <p>{issue.message}</p>
+                          </div>
+                        ))}
+                      </>
+                    )}
+                  </>
+                )}
+                {c.explain && (
+                  <>
+                    <p>{c.explain.text}</p>
+                    {!c.finished && (
+                      <div className="options">
+                        {c.explain.options.map((v, i) => button(v, { type: 'answer', value: i }))}
+                      </div>
+                    )}
+                    <p role="status">{c.explain.feedback}</p>
+                  </>
+                )}
                 {c.cards.map((card, i) => (
                   <div
                     className="card"
@@ -368,7 +439,9 @@ function Lesson({ state }: { state: State }) {
         <fieldset disabled={paused}>
           {c &&
             !r &&
-            (c.step === 4 && !c.scanned ? (
+            (checking ? (
+              <p role="status">正在检查整张图…</p>
+            ) : c.step === 4 && !c.scanned ? (
               button('运行规则检查', { type: 'scan' })
             ) : c.step <= 5 ? (
               button(
@@ -379,14 +452,18 @@ function Lesson({ state }: { state: State }) {
             ) : c.step === 6 ? (
               button('我修好了', { type: 'fix' })
             ) : c.step === 7 ? (
-              button('复检', { type: 'review' })
+              c.explain ? (
+                <b>整图检查通过，回答上面的思考题吧。</b>
+              ) : (
+                button('复检', { type: 'review' })
+              )
             ) : (
-              <b>第一课完成 · 示例复检</b>
+              <b>第一课完成 · 检查通过</b>
             ))}
           {r && (
             <>
               <p>{r.task ?? '先回答上面的问题，再去画'}</p>
-              {r.task && <small>只看元件和网络名，接线请自己核对。</small>}
+
               {r.hints.map((h, i) => (
                 <p key={h}>
                   提示 {i + 1}/3 · {h}
@@ -479,15 +556,19 @@ function App({ state }: { state: State }) {
         ) : page !== '原理图' ? (
           <article>
             <h2>{page}</h2>
-            {page === '学习档案'
-              ? state.lesson.completed.length
-                ? state.lesson.completed.map(({ title, mode }, i) => (
-                    <p key={title}>
-                      {i + 1}. {title} · {mode === 'hinted' ? '用了提示' : '独立完成'}
-                    </p>
-                  ))
-                : '还没有完成的回合。'
-              : '检查报告还在做。'}
+            {page === '学习档案' ? (
+              state.lesson.completed.length ? (
+                state.lesson.completed.map(({ title, mode }, i) => (
+                  <p key={title}>
+                    {i + 1}. {title} · {mode === 'hinted' ? '用了提示' : '独立完成'}
+                  </p>
+                ))
+              ) : (
+                '还没有完成的回合。'
+              )
+            ) : (
+              <Report report={state.lesson.report} />
+            )}
           </article>
         ) : expanded ? (
           <article className="sheet">

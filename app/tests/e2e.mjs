@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import electron from 'electron'
 import { _electron } from 'playwright-core'
 import content from '../../backend/content/lesson1.json' with { type: 'json' }
-import fixture from '../../backend/tests/fixtures/blink.jlceda.json' with { type: 'json' }
+import fixture from '../../backend/tests/fixtures/blink-circuit.json' with { type: 'json' }
 
 const data = await mkdtemp(join(tmpdir(), 'xindong-'))
 await mkdir('.artifacts', { recursive: true })
@@ -28,23 +28,16 @@ async function start() {
   await page.getByText('嘉立创已连接 · 点灯板').waitFor()
 }
 const button = (name) => page.getByRole('button', { name, exact: true })
-const shot = (name) => page.screenshot({ path: join('.artifacts', `${name}.png`) })
+const shot = (name) => page.screenshot({ path: join('.artifacts', `m3-${name}.png`) })
 const click = async (name) => button(name).click()
-const picture = (name) => shot(`m2-${name}`)
-const parts = Object.entries(fixture.components).map(([primitiveId, { props }]) => ({
-  primitiveId,
-  type: null,
-  designator: props.Designator,
-  name: props.DeviceName,
-  value: props.Value ?? null,
-  led: 'Illumination Color' in props,
-}))
-async function setParts(list) {
+const picture = shot
+async function setCircuit(raw, drc = []) {
   await app.evaluate(
-    (_, value) => {
-      process.env.XINDONG_FAKE_PARTS = value
+    (_, [circuit, items]) => {
+      process.env.XINDONG_FAKE_CIRCUIT = circuit
+      process.env.XINDONG_FAKE_DRC = items
     },
-    JSON.stringify({ parts: list, nets: ['3V3', 'GND', 'SWCLK', 'SWDIO'] }),
+    [JSON.stringify(raw), JSON.stringify(drc)],
   )
 }
 async function select(name) {
@@ -133,7 +126,9 @@ try {
   await page.getByText('下次检查还有', { exact: false }).waitFor()
   assert.ok(await button('帮我看看').isEnabled())
   await picture('draw')
-  await setParts([{ ...parts[0], name: 'STM32F407' }])
+  const wrong = structuredClone(fixture.raw)
+  wrong.pages[0].parts.find((p) => p.designator === 'U1').name = 'STM32F407'
+  await setCircuit(wrong)
   await app.evaluate(() => {
     process.env.XINDONG_SLOW_READ = '1'
   })
@@ -147,26 +142,37 @@ try {
         process.env.XINDONG_SLOW_READ = '0'
       })
     }
-    await page.waitForFunction(
-      async (old) => (await window.panel.read()).lesson.revision >= old + 2,
-      revision,
-    )
+    // waitForFunction 不会等异步条件，所以自己轮询。
+    const at = Date.now()
+    while (
+      (await page.evaluate(async () => (await window.panel.read()).lesson.revision)) <
+      revision + 2
+    ) {
+      assert.ok(Date.now() - at < 5000, '检查没有结果')
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    }
     if (i === 1) await picture('wrong')
   }
   await click('示范这一步')
   await page.getByText('「示范这一步」还在做', { exact: false }).waitFor()
   await picture('help')
-  await setParts(parts)
+  await setCircuit(fixture.raw)
   await click('帮我看看')
   await button('下一回合').waitFor()
-  await page.getByText('元件放对了。接线检查还没接入', { exact: false }).waitFor()
+  await page.getByText('型号也对！', { exact: false }).waitFor()
+  await button('下一回合').hover()
+  const colors = await button('下一回合').evaluate((el) => {
+    const s = getComputedStyle(el)
+    return [s.color, s.backgroundColor]
+  })
+  assert.notEqual(colors[0], colors[1])
   await picture('passed')
   await app.close()
   await start()
   await click('继续上次学习')
   await button('下一回合').waitFor()
   await picture('resume')
-  await setParts(parts)
+  await setCircuit(fixture.raw)
   for (const r of content.rounds.slice(1)) {
     await click('下一回合')
     await click(r.intents[r.match])
@@ -177,30 +183,72 @@ try {
     await picture(r.id)
   }
   await click('进入找问题')
+  await button('运行规则检查').waitFor()
+  const file = join(data, 'lesson.json')
+  const step4 = await readFile(file)
+  const faults = structuredClone(fixture.raw)
+  const p = faults.pages[0]
+  p.parts = p.parts.filter((part) => part.designator !== 'R1')
+  p.wires = p.wires.filter((w) => ![245, 450].includes(w.points[0][1]))
+  p.wires.push({
+    primitiveId: 'direct',
+    net: null,
+    points: [
+      [465, 395],
+      [980, 592],
+    ],
+  })
+  await setCircuit(faults, [{ type: 'warn', rule: 'FLOAT', primitives: [] }])
   await click('运行规则检查')
-  for (const item of content.steps.issues) {
-    await click(item.title)
-    await page.getByText(item.detail).waitFor()
-  }
+  await page.getByText('发现 3 处问题').waitFor()
+  await page.getByText('另有 1 条嘉立创提醒，不影响通过').waitFor()
+  for (const name of ['1. 检查灯的限流支路', '2. 拉低启动脚', '3. 检查下载口']) await click(name)
   await picture('issues')
+  await click('展开')
+  await click('检查报告')
+  await page.getByText('3 处问题 · 1 条嘉立创提醒', { exact: false }).waitFor()
+  await picture('report')
+  await click('收起')
   await click('继续')
-  for (const item of content.steps.issues) await select(item.options[1])
-  await page.getByText('再想想，答案是「让电阻失去作用」。').waitFor()
+  for (const rule of ['R01', 'R02', 'R06']) {
+    const item = content.steps.questions[rule]
+    await select(item.options[item.answer])
+  }
   await picture('think')
   await click('继续')
   await button('我修好了').waitFor()
   await picture('fix')
+  p.parts = fixture.raw.pages[0].parts
+  p.wires.pop()
+  await setCircuit(faults)
   await click('我修好了')
-  await button('复检').waitFor()
-  await picture('review')
   await click('复检')
-  await page.getByText('第一课完成 · 示例复检').waitFor()
+  await page.getByText('还剩 2 处').waitFor()
+  await picture('remaining')
+  await setCircuit(fixture.raw)
+  await click('我修好了')
+  await click('复检')
+  await page.getByText('解释你的设计').waitFor()
+  await picture('explain')
+  const final = content.steps.explain
+  await click(final.options[final.answer])
+  await page.getByText('第一课完成 · 检查通过').waitFor()
   await picture('finished')
   await click('展开')
   await click('学习档案')
   await page.getByText('放主控 · 用了提示', { exact: false }).waitFor()
   await page.getByText('下载口 · 独立完成', { exact: false }).waitFor()
   await picture('archive')
+  await app.close()
+  await writeFile(file, step4)
+  await start()
+  await setCircuit(fixture.raw)
+  await click('继续上次学习')
+  await click('运行规则检查')
+  await page.getByText('解释你的设计').waitFor()
+  await click(final.options[0])
+  await page.getByText(final.wrong).waitFor()
+  await picture('direct')
 } finally {
   await app?.close()
   await rm(data, { recursive: true, force: true, maxRetries: 3 })

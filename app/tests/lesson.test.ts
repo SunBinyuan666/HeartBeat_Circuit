@@ -2,11 +2,12 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test, vi } from 'vitest'
-import type { Parts } from '../../backend/src/eda/adapter.ts'
+import type { RawCircuit } from '../../backend/src/circuit.ts'
+import { classifyDrc } from '../../backend/src/eda/adapter.ts'
 import { lesson } from '../../backend/src/lesson/content.ts'
 import { initial } from '../../backend/src/lesson/engine.ts'
 import type { Saved } from '../../backend/src/lesson/protocol.ts'
-import fixture from '../../backend/tests/fixtures/blink.jlceda.json'
+import fixture from '../../backend/tests/fixtures/blink-circuit.json'
 import { monitor } from '../src/main/eda-monitor'
 import { controller, storage } from '../src/main/lesson'
 
@@ -18,21 +19,18 @@ const connected = {
   version: '4.1',
   unsaved: false,
 } as const
-const blank: Parts = { projectId: 'a', parts: [], nets: [] }
+const blank: RawCircuit = { projectId: 'a', pages: [] }
 test('首页走到完成，错误三次提示，重启续学，档案保留', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'course-'))
   try {
-    const parts = Object.entries(fixture.components).map(([primitiveId, { props }]) => ({
-      primitiveId,
-      type: null,
-      designator: props.Designator,
-      name: props.DeviceName,
-      value: 'Value' in props ? props.Value : null,
-      led: 'Illumination Color' in props,
-    }))
-    let board: Parts = { ...blank, parts: [{ ...parts[0], name: 'STM32F407' }] }
+    const good = { ...fixture.raw, projectId: 'a' }
+    let board: RawCircuit = structuredClone(good)
+    const part = (name: string) => board.pages[0].parts.find((p) => p.designator === name)
+    const chip = part('U1')
+    if (chip) chip.name = 'STM32F407'
+    const drc = vi.fn(async () => ({ items: [], blocking: [] }))
     const boot = () => {
-      const course = controller(storage(dir), async () => board, vi.fn())
+      const course = controller(storage(dir), async () => board, vi.fn(), Date.now, drc)
       course.connect(connected)
       return course
     }
@@ -62,7 +60,7 @@ test('首页走到完成，错误三次提示，重启续学，档案保留', as
         }
         expect(snap().current?.round?.phase).toBe('help')
         send('demo')
-        board = { ...blank, parts, nets: ['3V3', 'GND', 'SWDIO', 'SWCLK'] }
+        board = good
       }
       send('manual')
       await Promise.resolve()
@@ -74,13 +72,48 @@ test('首页走到完成，错误三次提示，重启续学，档案保留', as
       expect(snap().current?.round?.phase).toBe('passed')
       send('next')
     }
-    send('scan')
-    for (const index of [0, 1]) send('open', { index })
+    const scan = async (type: string) => {
+      send(type)
+      expect(snap().checking).toBe(true)
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(snap().checking).toBe(false)
+    }
+    drc.mockRejectedValueOnce(Object.assign(Error(), { code: 'NEED_SCHEMATIC' }))
+    await scan('scan')
+    expect(snap().error).toContain('先切回原理图页')
+    board = structuredClone(good)
+    const page = board.pages[0]
+    page.parts = page.parts.filter((p) => p.designator !== 'R1')
+    page.wires.push({
+      primitiveId: 'direct',
+      net: null,
+      points: [
+        [465, 395],
+        [980, 592],
+      ],
+    })
+    page.wires = page.wires.filter((w) => ![245, 450].includes(w.points[0][1]))
+    await scan('scan')
+    expect(snap().report?.issues.map((i) => i.rule)).toEqual(['R01', 'R02', 'R06'])
+    c = boot()
+    expect(snap().report?.issues.length).toBe(3)
+    send('resume')
+    for (const index of [0, 1, 2]) send('open', { index })
     send('next')
-    for (const index of [0, 1]) send('choose', { index, value: 1 })
+    for (const index of [0, 1, 2]) send('choose', { index, value: 1 })
     send('next')
     send('fix')
-    send('review')
+    page.parts = good.pages[0].parts
+    page.wires.pop()
+    await scan('review')
+    expect(snap().current?.message).toBe('还剩 2 处')
+    board = good
+    send('fix')
+    await scan('review')
+    expect(drc).toHaveBeenCalledTimes(4)
+    expect(snap().current?.explain).toBeTruthy()
+    send('answer', { value: 0 })
     expect(snap().current?.finished).toBe(true)
     expect(
       boot()
@@ -93,7 +126,7 @@ test('首页走到完成，错误三次提示，重启续学，档案保留', as
 })
 function progress(): Saved {
   return {
-    version: 1,
+    version: 2,
     projectId: 'a',
     projectName: '板',
     state: { ...initial(), step: 3, choices: [], phase: 'draw', intent: '主控', answer: 0 },
@@ -158,8 +191,8 @@ test('断开和工程不符暂停，重新计满，改用当前工程', async ()
 })
 test('并发合并为一次后续，超时和切换使旧结果作废', async () => {
   const { c, read, advance, send, snap } = setup()
-  const first = Promise.withResolvers<Parts>()
-  const second = Promise.withResolvers<Parts>()
+  const first = Promise.withResolvers<RawCircuit>()
+  const second = Promise.withResolvers<RawCircuit>()
   read.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
   send('manual')
   c.save()
@@ -188,6 +221,11 @@ test('进度原子存取，重启首页，检查恢复为画，重新开始需�
     expect(db.load()).toBeNull()
     const data = progress()
     data.state.phase = 'check'
+    writeFileSync(
+      join(dir, 'lesson.json'),
+      JSON.stringify({ ...data, version: 1, state: { ...data.state, report: undefined } }),
+    )
+    expect(db.load()).toEqual(data)
     db.save(data)
     expect(db.load()).toEqual(data)
     const boot = () => {
@@ -205,7 +243,7 @@ test('进度原子存取，重启首页，检查恢复为画，重新开始需�
     expect(db.load()?.state.step).toBe(3)
     b.dispatch({ revision: 2, action: { type: 'confirm' } })
     expect(db.load()?.state.step).toBe(1)
-    for (const raw of ['{', JSON.stringify({ ...data, version: 2 })]) {
+    for (const raw of ['{', JSON.stringify({ ...data, version: 3 })]) {
       writeFileSync(join(dir, 'lesson.json'), raw)
       expect(db.load()).toBeNull()
       expect(readFileSync(join(dir, 'lesson.bad.json'), 'utf8')).toBe(raw)
@@ -262,4 +300,43 @@ test('原理图、PCB 未保存标题消失触发保存，换工程和重连不�
   unsavedTabs = []
   await tick()
   expect(save).toHaveBeenCalledTimes(2)
+})
+
+test.each([false, true])('整图超时后重试，迟到的结果无效，DRC 阻断 %s', async (blocked) => {
+  const data = progress()
+  data.state = { ...initial(), step: 4, round: 7, choices: [], completed: Array(8).fill('independent') }
+  const late = Promise.withResolvers<RawCircuit>()
+  const read = vi
+    .fn(async (): Promise<RawCircuit> => ({ ...fixture.raw, projectId: 'a' }))
+    .mockReturnValueOnce(late.promise)
+  const warning = { type: 'warn' as const, rule: 'FLOAT', primitives: [] }
+  const error = {
+    type: 'error' as const,
+    rule: 'OVERLAPPIN',
+    primitives: [{ designator: 'R1', name: '1', primitiveId: 'r', sheet: 's' }],
+  }
+  const drc = vi.fn(async () => classifyDrc(blocked ? [warning, error] : [warning]))
+  let time = 0
+  const c = controller({ load: () => data, save: vi.fn() }, read, vi.fn(), () => time, drc)
+  const snap = () => c.snapshot().lesson
+  const send = (type: string) => c.dispatch({ revision: snap().revision, action: { type } })
+  c.connect(connected)
+  send('resume')
+  send('scan')
+  send('scan')
+  expect(read).toHaveBeenCalledTimes(1)
+  time = 15000
+  c.tick()
+  expect(snap().error).toContain('超时')
+  send('scan')
+  await Promise.resolve()
+  await Promise.resolve()
+  expect(snap().report?.warnings).toBe(1)
+  expect(snap().current?.step).toBe(blocked ? 4 : 7)
+  expect(snap().report?.issues.length).toBe(Number(blocked))
+  const before = snap()
+  late.resolve(blank)
+  await late.promise
+  expect(snap()).toEqual(before)
+  expect(drc).toHaveBeenCalledTimes(1)
 })
