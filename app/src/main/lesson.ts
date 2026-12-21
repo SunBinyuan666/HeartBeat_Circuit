@@ -1,6 +1,6 @@
 import { readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { buildCircuit, type RawCircuit } from '../../../backend/src/circuit.ts'
+import { buildCircuit, type Circuit, type RawCircuit } from '../../../backend/src/circuit.ts'
 import { drcIssues, type EdaAdapter } from '../../../backend/src/eda/adapter.ts'
 import { lesson } from '../../../backend/src/lesson/content.ts'
 import { checked, drawing, initial, reduce, view } from '../../../backend/src/lesson/engine.ts'
@@ -56,9 +56,16 @@ export function controller(
   let generation = 0
   let checking = false
   let cache: Cache | undefined
+  let circuit: Circuit | undefined
+  let conclusion = data?.state.message ?? ''
   let scanError = ''
   const matches = () => !!projectId && projectId === data?.projectId
   const enabled = () => active && matches() && data && drawing(data.state)
+  function material() {
+    return active && matches() && data
+      ? { projectId: data.projectId, state: data.state, circuit, conclusion }
+      : null
+  }
   function schedule() {
     nextCheckAt = enabled() && interval !== 'save' ? startedAt + Number(interval) * 1000 : null
   }
@@ -100,6 +107,7 @@ export function controller(
     const id = status.kind === 'connected' ? status.projectId : null
     projectName = status.kind === 'connected' ? (status.project ?? id ?? '') : ''
     if (id === projectId) return
+    circuit = undefined
     checking = false
     scanError = ''
     projectId = id
@@ -125,11 +133,13 @@ export function controller(
   function complete(id: number, parts: RawCircuit | null, quiet: boolean) {
     if (id !== generation || !data || data.state.phase !== 'check') return
     const { round, token } = data.state
-    const result =
-      parts?.projectId === data.projectId
-        ? checkGoal(lesson.rounds[round].goal, buildCircuit(parts))
-        : null
+    const graph = parts?.projectId === data.projectId ? buildCircuit(parts) : null
+    const result = graph ? checkGoal(lesson.rounds[round].goal, graph) : null
     data.state = reduce(data.state, { type: 'result', round, token, result, quiet })
+    if (graph) {
+      circuit = graph
+      conclusion = data.state.message
+    }
     const again = queued
     queued = false
     schedule()
@@ -171,11 +181,13 @@ export function controller(
       const raw = await read()
       if (id !== generation) return
       if (!drc || raw.projectId !== data.projectId) throw Error()
-      const result = runRules(buildCircuit(raw), cache)
+      const graph = buildCircuit(raw)
+      const result = runRules(graph, cache)
       const extra = drcIssues(await drc(), result.issues)
       if (id !== generation) return
       if (now() >= deadline) return fail('检查超时，请再试一次。')
       cache = result.cache
+      circuit = graph
       data.state = checked(data.state, {
         at: now(),
         warnings: extra.warnings,
@@ -212,6 +224,8 @@ export function controller(
       else if (e.type === 'resume' && data && !confirming) active = true
       else if (projectId && ((e.type === 'start' && !data) || (e.type === 'confirm' && confirming))) {
         data = { version: 2, projectId, projectName, state: initial() }
+        conclusion = ''
+        circuit = undefined
         active = true
         confirming = false
       } else return
@@ -222,6 +236,8 @@ export function controller(
     if (!matches()) {
       if (e.type === 'bind') {
         cache = undefined
+        conclusion = ''
+        circuit = undefined
         if (data.state.step >= 4)
           data.state = { ...initial(), step: 4, round: 7, completed: data.state.completed, choices: [] }
         data.projectId = projectId
@@ -242,8 +258,17 @@ export function controller(
     const before = drawing(data.state)
     const next = reduce(data.state, e)
     if (next === data.state) return
+    if (next.round !== data.state.round || next.step !== data.state.step) conclusion = ''
+    // 进度只需保留打算是否匹配，学生的原话只留在内存对话里。
+    if (e.type === 'intent') {
+      const round = lesson.rounds[next.round]
+      const correct = round.intents[round.match]
+      const matches = view(next).round?.reply === view({ ...next, intent: correct }).round?.reply
+      next.intent = matches ? correct : round.intents[round.match === 0 ? 1 : 0]
+    }
     data.state = next
     update(before !== drawing(next))
+    if (e.type === 'intent' || e.type === 'hint') return e
   }
-  return { snapshot, dispatch, connect, setInterval, tick, save: () => trigger() }
+  return { snapshot, material, dispatch, connect, setInterval, tick, save: () => trigger() }
 }

@@ -1,0 +1,331 @@
+import { afterEach, expect, test, vi } from 'vitest'
+import type { Provider } from '../../backend/src/ai/provider.ts'
+import type { askXiaoxin, testXiaoxin } from '../../backend/src/ai/xiaoxin.ts'
+import { buildCircuit } from '../../backend/src/circuit.ts'
+import { lesson } from '../../backend/src/lesson/content.ts'
+import { initial } from '../../backend/src/lesson/engine.ts'
+import type { Saved } from '../../backend/src/lesson/protocol.ts'
+import fixture from '../../backend/tests/fixtures/blink-circuit.json'
+import { context, type Material } from '../src/main/context'
+import { fakeAI } from '../src/main/fake-ai'
+import { controller } from '../src/main/lesson'
+import { conversation } from '../src/main/xiaoxin'
+
+const reply = { reply: '先看看型号吧！', emotion: 'happy', action: 'give_hint' } as const
+const success = { ok: true, value: reply } as const
+function sample(): NonNullable<Material> {
+  return {
+    projectId: '板',
+    state: { ...initial(), step: 3, choices: [], phase: 'draw', intent: '先放主控', answer: 0 },
+    circuit: undefined,
+    conclusion: '',
+  }
+}
+function setup() {
+  const data = sample()
+  const publish = vi.fn()
+  const ask = vi.fn<typeof askXiaoxin>().mockResolvedValue(success)
+  const check = vi.fn<typeof testXiaoxin>()
+  const dispose = vi.fn()
+  const create = vi.fn(() => Object.assign(vi.fn<Provider>(), { dispose }))
+  const talk = conversation(() => data, publish, create, ask, check)
+  talk.configure('codex')
+  return { data, talk, publish, ask, check, create, dispose }
+}
+
+afterEach(() => {
+  vi.useRealTimers()
+  vi.unstubAllEnvs()
+})
+
+test('同一时间只问一次，换问题中止旧请求，旧的流和结果都无效', async () => {
+  const { talk, ask } = setup()
+  const old = Promise.withResolvers<typeof success>()
+  ask.mockReturnValueOnce(old.promise)
+  const first = talk.ask('chat', '原问题')
+  const options = ask.mock.calls[0][1]
+  await talk.ask('chat', ' 第二个问题 ')
+  expect(options.signal?.aborted).toBe(true)
+  options.onReply?.('迟到了')
+  old.resolve(success)
+  await first
+  expect(talk.snapshot()).toMatchObject([
+    { said: '原问题', status: 'stopped', text: '' },
+    { said: '第二个问题', status: 'done', text: reply.reply, action: 'give_hint', emotion: 'happy' },
+  ])
+})
+
+test('流式合并到 50 毫秒，重试清空文字，停止保留已推送的部分，结束立即推送', async () => {
+  vi.useFakeTimers()
+  const { talk, ask, publish } = setup()
+  const done = Promise.withResolvers<typeof success>()
+  ask.mockReturnValue(done.promise)
+  const first = talk.ask('chat', '怎么看？')
+  const stream = ask.mock.calls[0][1].onReply
+  for (let i = 0; i < 49; i++) {
+    vi.advanceTimersByTime(1)
+    stream?.(String(i))
+  }
+  expect(publish).toHaveBeenCalledOnce()
+  vi.advanceTimersByTime(1)
+  expect(publish).toHaveBeenCalledTimes(2)
+  expect(talk.snapshot()[0]).toMatchObject({ status: 'typing', text: '48' })
+  stream?.('')
+  vi.advanceTimersByTime(50)
+  expect(talk.snapshot()[0]).toMatchObject({ status: 'thinking', text: '' })
+  stream?.('新')
+  vi.advanceTimersByTime(50)
+  stream?.('新文字')
+  talk.stop()
+  stream?.('迟到')
+  vi.advanceTimersByTime(100)
+  expect(talk.snapshot()[0]).toMatchObject({ status: 'stopped', text: '新' })
+  const second = talk.ask('chat', '再试试')
+  ask.mock.calls[1][1].onReply?.('快了')
+  publish.mockClear()
+  done.resolve(success)
+  await Promise.all([first, second])
+  expect(publish).toHaveBeenCalledOnce()
+  expect(talk.snapshot()[1].text).toBe(reply.reply)
+  vi.advanceTimersByTime(100)
+  expect(publish).toHaveBeenCalledOnce()
+})
+
+test('错误可重试，沿用原提示级别，采用最新检查结论，错误详情不进状态', async () => {
+  const { talk, ask, data } = setup()
+  data.state.hints = 1
+  ask.mockRejectedValueOnce(Error('内部异常详情'))
+  await talk.ask('hint', '')
+  const first = talk.snapshot()[0]
+  expect(first).toMatchObject({ status: 'error', reason: 'api' })
+  expect(JSON.stringify(first)).not.toContain('内部异常详情')
+  data.state.hints = 2
+  data.conclusion = '型号不同'
+  await talk.ask('hint', '')
+  await talk.retry(first.id)
+  expect(ask.mock.calls[2][0]).toMatchObject({
+    conclusion: '型号不同',
+    hint: { level: 1, text: lesson.rounds[0].hints[0] },
+    said: '',
+  })
+  expect(talk.snapshot().map((m) => m.status)).toEqual(['done', 'done'])
+  await talk.retry(first.id)
+  expect(ask).toHaveBeenCalledTimes(3)
+  ask.mockResolvedValueOnce({ ok: false, reason: 'network' })
+  await talk.ask('chat', '问题')
+  expect(talk.snapshot().at(-1)?.reason).toBe('network')
+  await talk.retry()
+  expect(talk.snapshot().at(-1)).toMatchObject({ said: '问题', status: 'done' })
+})
+
+test.each(['工程', '回合', '步骤', '重新开始'])('换%s会清空对话，中止尚未返回的请求', async (change) => {
+  const { talk, data, ask } = setup()
+  const pending = talk.ask('chat', '在吗')
+  if (change === '工程') data.projectId = '另一个'
+  if (change === '回合') data.state.round++
+  if (change === '步骤') data.state.step++
+  if (change === '重新开始') data.state = initial()
+  expect(talk.snapshot()).toEqual([])
+  expect(ask.mock.calls[0][1].signal?.aborted).toBe(true)
+  await pending
+  expect(talk.snapshot()).toEqual([])
+})
+
+test('最多保留 20 条，切换来源或密钥释放旧实例，关闭 AI 和无效输入都不发请求', async () => {
+  const { talk, ask, create, dispose, data, check } = setup()
+  for (const input of [2, null, {}, '  ', '问'.repeat(201)]) await talk.ask('chat', input)
+  data.state.phase = 'intent'
+  await talk.ask('chat', '还没说打算')
+  expect(create).not.toHaveBeenCalled()
+  data.state.phase = 'ask'
+  for (let i = 0; i < 22; i++) await talk.ask('chat', String(i))
+  expect(talk.snapshot()).toHaveLength(20)
+  expect(talk.snapshot()[0].said).toBe('2')
+  expect(create).toHaveBeenCalledOnce()
+  talk.configure('claude')
+  await talk.ask('intent', '主控')
+  talk.configure('claude')
+  expect(dispose).toHaveBeenCalledTimes(2)
+  await talk.ask('chat', '问题')
+  talk.configure('off')
+  expect(dispose).toHaveBeenCalledTimes(3)
+  ask.mockClear()
+  create.mockClear()
+  for (const kind of ['chat', 'intent', 'hint'] as const) await talk.ask(kind, '问题')
+  await talk.test()
+  expect([ask, check, create].every((fn) => fn.mock.calls.length === 0)).toBe(true)
+  expect(talk.snapshot()).toEqual([])
+})
+
+test('连接测试可停，切换来源中止，30 秒超时，过期结果不返回', async () => {
+  vi.useFakeTimers()
+  const { talk, check, dispose } = setup()
+  const late = Promise.withResolvers<{ ok: true; passed: number; total: number }>()
+  check.mockReturnValue(late.promise)
+  const first = talk.test()
+  talk.stopTest()
+  expect(check.mock.calls[0][1]?.aborted).toBe(true)
+  expect(await first).toBeNull()
+  const second = talk.test()
+  talk.configure('deepseek')
+  expect(await second).toBeNull()
+  const third = talk.test()
+  vi.advanceTimersByTime(30000)
+  expect(await third).toEqual({ ok: false, reason: 'timeout' })
+  expect(check.mock.calls[2][1]?.aborted).toBe(true)
+  late.resolve({ ok: true, passed: 2, total: 3 })
+  expect(await talk.test()).toEqual({ ok: true, passed: 2, total: 3 })
+  talk.dispose()
+  talk.dispose()
+  expect(dispose).toHaveBeenCalledTimes(2)
+})
+
+test.each([
+  [' 我想先画板框 ', false],
+  [' 试试 STM32 ', true],
+] as const)('课程接受打算后才提问，%s 不写盘', async (text, matches) => {
+  const saved: Saved = {
+    version: 2,
+    projectId: 'a',
+    projectName: '板',
+    state: { ...initial(), step: 3, choices: [] },
+  }
+  const save = vi.fn()
+  const course = controller(
+    { load: () => saved, save },
+    async () => ({ ...fixture.raw, projectId: 'a' }),
+    vi.fn(),
+  )
+  course.connect({
+    kind: 'connected',
+    projectId: 'a',
+    project: '板',
+    version: '4.1',
+    page: '1',
+    unsaved: false,
+  })
+  const send = (type: string, fields = {}) =>
+    course.dispatch({ revision: course.snapshot().lesson.revision, action: { type, ...fields } })
+  send('resume')
+  const action = send('intent', { text })
+  expect(action).toEqual({ type: 'intent', text: text.trim() })
+  expect(send('intent', { text })).toBeUndefined()
+  expect(course.snapshot().lesson.current?.round?.phase).toBe('ask')
+  expect(JSON.stringify(save.mock.calls)).not.toContain(text.trim())
+  const round = lesson.rounds[0]
+  expect(context(course.material(), 'intent', text)).toEqual({
+    goal: `${round.title} · ${round.task}`,
+    kind: 'intent',
+    said: text.trim(),
+    conclusion: '还没检查',
+    matches,
+    passed: false,
+    later: lesson.rounds.slice(1).map((r) => r.title),
+  })
+  send('answer', { value: 0 })
+  send('draw')
+  for (const [i, hint] of round.hints.entries()) {
+    expect(send('hint')).toEqual({ type: 'hint' })
+    expect(context(course.material(), 'hint', '')?.hint).toEqual({ level: i + 1, text: hint })
+  }
+  expect(send('hint')).toBeUndefined()
+  send('manual')
+  await Promise.resolve()
+  const result = context(course.material(), 'chat', '哪颗？')
+  expect(result).toMatchObject({ conclusion: '型号也对！', passed: true })
+  expect(result?.circuit).toContain('U1 STM32F103C8T6')
+  expect(result?.circuit).not.toContain('680Ω')
+  send('next')
+  expect(context(course.material(), 'chat', '下一步')).toBeUndefined()
+  send('intent', { text: '供电' })
+  expect(context(course.material(), 'chat', '哪颗？')).toMatchObject({
+    conclusion: '还没检查',
+    passed: false,
+  })
+  course.connect({ kind: 'connecting' })
+  expect(course.material()).toBeNull()
+})
+
+test('只给相关电路和规则结论，整图按步骤取目标，电路限长', () => {
+  const data = sample()
+  const raw = structuredClone(fixture.raw)
+  data.circuit = buildCircuit(raw)
+  data.state.round = 4
+  const chat = () => context(data, 'chat', '看看')
+  const text = chat()?.circuit
+  expect(text).toContain('R1 0603WAF6800T5E 680Ω')
+  expect(text).toContain('D1')
+  expect(text).toContain('PA5→')
+  expect(text).not.toMatch(/PA0|10kΩ|SW1 TS|J2 B-|primitiveId/)
+  data.state.step = 4
+  expect(chat()?.conclusion).toBe('还没检查')
+  data.state.report = {
+    at: 1,
+    warnings: 0,
+    issues: [
+      {
+        rule: 'R02',
+        title: '拉低启动脚',
+        message: '请接地',
+        primitiveIds: [],
+        id: '问题',
+      },
+    ],
+  }
+  for (const goal of ['找问题', '弄懂原因', '动手修', '复检']) {
+    expect(chat()).toMatchObject({ goal, passed: false, conclusion: '拉低启动脚：请接地', later: [] })
+    expect(chat()?.circuit).toContain('10kΩ')
+    expect(chat()?.circuit).not.toContain('680Ω')
+    data.state.step++
+  }
+  expect(chat()).toBeUndefined()
+  data.state.step = 7
+  data.state.report.issues = []
+  expect(chat()?.passed).toBe(true)
+  expect(chat()?.circuit).toContain('680Ω')
+  expect(chat()?.circuit).not.toContain('10kΩ')
+  data.state.step = 3
+  for (const p of raw.pages[0].parts) p.name = '长'.repeat(2000)
+  expect(chat()?.circuit).toHaveLength(1500)
+})
+
+test('假服务也走真实边界检查，不能代替规则判定', async () => {
+  const data = sample()
+  const talk = conversation(
+    () => data,
+    vi.fn(),
+    () => fakeAI,
+  )
+  talk.configure('codex')
+  vi.stubEnv('XINDONG_FAKE_AI', undefined)
+  await talk.ask('chat', '你好')
+  expect(talk.snapshot().at(-1)?.text).toBe('一起看看这一步吧！')
+  vi.stubEnv('XINDONG_FAKE_AI', JSON.stringify({ ...reply, reply: '你通过了！' }))
+  await talk.ask('chat', '通过了吗')
+  expect(talk.snapshot().at(-1)?.text).not.toContain('你通过了')
+  expect(data.state.phase).toBe('draw')
+  vi.stubEnv('XINDONG_FAKE_AI', JSON.stringify(reply))
+  await talk.ask('chat', '看看型号')
+  expect(talk.snapshot().at(-1)?.text).toBe(reply.reply)
+  expect(await talk.test()).toEqual({ ok: true, passed: 3, total: 3 })
+})
+
+test('假服务累计 JSON 经真实小芯解析后逐字显示，停止后不再补全', async () => {
+  const data = sample()
+  const text = '找找型号末尾的字母。'.repeat(12)
+  vi.stubEnv('XINDONG_FAKE_AI', JSON.stringify({ ...reply, reply: text, delay: 2 }))
+  const talk = conversation(
+    () => data,
+    () => {
+      if (talk.snapshot()[0]?.status === 'typing') talk.stop()
+    },
+    () => fakeAI,
+  )
+  talk.configure('codex')
+  await talk.ask('chat', '看看型号')
+  const first = talk.snapshot()[0]
+  expect(first.status).toBe('stopped')
+  expect(first.text.length).toBeGreaterThan(0)
+  expect(first.text.length).toBeLessThan(text.length)
+  expect(text.startsWith(first.text)).toBe(true)
+})

@@ -7,6 +7,18 @@ test('主进程校验来源，移动只跟随一次，拖出暂停，腾位置�
   let frame = { ...area }
   const events = new EventEmitter()
   const ipc = new EventEmitter()
+  const handlers = new Map<string, (event: object, ...args: unknown[]) => unknown>()
+  const dispose = vi.fn()
+  const createProvider = vi.fn(() =>
+    Object.assign(
+      async () => ({
+        ok: true,
+        value: { reply: '看看芯片的型号吧！', action: 'none', emotion: 'happy' },
+      }),
+      { dispose },
+    ),
+  )
+  vi.doMock('../../backend/src/ai/provider.ts', () => ({ createProvider }))
   const web = Object.assign(new EventEmitter(), {
     mainFrame: { url: '' },
     send: vi.fn(),
@@ -44,6 +56,7 @@ test('主进程校验来源，移动只跟随一次，拖出暂停，腾位置�
   vi.doMock('../src/main/windows', () => native)
   vi.doMock('../src/main/eda-monitor', () => ({ monitor: () => vi.fn() }))
   vi.doMock('electron', () => ({
+    safeStorage: {},
     app: Object.assign(new EventEmitter(), {
       isPackaged: true,
       requestSingleInstanceLock: () => true,
@@ -59,11 +72,28 @@ test('主进程校验来源，移动只跟随一次，拖出暂停，腾位置�
       screenToDipRect: identity,
       dipToScreenRect: identity,
     },
-    ipcMain: Object.assign(ipc, { handle: vi.fn() }),
+    ipcMain: Object.assign(ipc, { handle: handlers.set.bind(handlers) }),
   }))
   try {
     await import('../src/main/index')
     const trusted = { sender: web, senderFrame: web.mainFrame }
+    const other = { ...trusted, senderFrame: { ...web.mainFrame } }
+    const testAI = handlers.get('testAI')
+    expect(testAI?.(other)).toBeNull()
+    expect(testAI?.(trusted, 1)).toBeNull()
+    expect(handlers.get('saveKey')?.(other, 'claude', 'unused')).toBe('无效请求')
+    expect(handlers.get('clearKey')?.(trusted, 'codex')).toBe('无效请求')
+    ipc.emit('ask', other, '问题')
+    ipc.emit('ask', trusted, {})
+    expect(createProvider).not.toHaveBeenCalled()
+    const pending = testAI?.(trusted)
+    ipc.emit('stopTest', other)
+    ipc.emit('stopTest', trusted, 1)
+    expect(await pending).toEqual({ ok: true, passed: 3, total: 3 })
+    const stopped = testAI?.(trusted)
+    ipc.emit('stopTest', trusted)
+    expect(await stopped).toBeNull()
+    expect(createProvider).toHaveBeenCalledOnce()
     vi.advanceTimersByTime(500)
     expect(win.setBounds).toHaveBeenCalledTimes(1)
     expect(win.moveTop).toHaveBeenCalledTimes(1)
@@ -111,4 +141,5 @@ test('主进程校验来源，移动只跟随一次，拖出暂停，腾位置�
     win.emit('closed')
     vi.useRealTimers()
   }
+  expect(dispose).toHaveBeenCalledOnce()
 })

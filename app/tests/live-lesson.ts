@@ -107,7 +107,7 @@ try {
   await start()
   await page.evaluate(async () => {
     const { settings } = await window.panel.read()
-    await window.panel.save({ ...settings, interval: '30' })
+    await window.panel.save({ ...settings, interval: '30', ai: 'off' })
   })
   await click('开始第一课')
   for (const item of lesson.steps.needs) await click(item.options[0])
@@ -173,7 +173,8 @@ try {
   await delay(1500)
   report.检查没有存盘 = before === (await hash())
   report.原理图保存触发ms = await checked(() => invoke(session, saveSchematic))
-  report.第二次还没出示范 = (await page.getByRole('button', { name: '示范这一步' }).count()) === 0
+  const demo = page.getByRole('button', { name: '示范这一步 · 还没开放', exact: true })
+  report.第二次还没出示范 = (await demo.count()) === 0
   const uuid = await invoke<string>(session, openCopyPage, { pcb: true })
   report.PCB保存触发ms = await checked(async () => {
     // 先让面板看到“未保存”，再保存，和学生手动操作的节奏一样。
@@ -181,8 +182,8 @@ try {
     await delay(800)
     await invoke(session, editAndSave, { pcb: true, uuid })
   })
-  await page.getByRole('button', { name: '示范这一步', exact: true }).waitFor()
-  report.连续三次出现示范 = true
+  await demo.waitFor()
+  report.连续三次出现禁用示范 = await demo.isDisabled()
   await shot('bypass')
   report.定时触发ms = await checked(() => {}, 40000)
   await invoke(session, openCopyPage, { pcb: false })

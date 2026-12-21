@@ -18,6 +18,7 @@ async function start() {
     env: {
       ...process.env,
       XINDONG_FAKE_EDA: '1',
+      XINDONG_FAKE_AI: '',
       XINDONG_USER_DATA: data,
       XINDONG_FAKE_STATUS: 'green',
     },
@@ -28,9 +29,137 @@ async function start() {
   await page.getByText('嘉立创已连接 · 点灯板').waitFor()
 }
 const button = (name) => page.getByRole('button', { name, exact: true })
-const shot = (name) => page.screenshot({ path: join('.artifacts', `m3-${name}.png`) })
+const shot = (name) => page.screenshot({ path: join('.artifacts', `m4-${name}.png`) })
 const click = async (name) => button(name).click()
 const picture = shot
+const answer = { reply: '先看看芯片的完整型号吧！', emotion: 'happy', action: 'give_hint' }
+async function fakeAI(value) {
+  await app.evaluate((_, raw) => {
+    process.env.XINDONG_FAKE_AI = raw
+  }, JSON.stringify(value))
+}
+async function source(ai) {
+  await page.getByLabel('小芯的 AI 来源').selectOption(ai)
+  await page.waitForFunction(
+    (value) => document.querySelector('select option[value="codex"]').parentElement.value === value,
+    ai,
+  )
+}
+async function narrow(name) {
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(360, 760))
+  await page.waitForFunction(() => innerWidth === 360)
+  assert.ok(
+    await page.evaluate(() =>
+      [document.documentElement, ...document.querySelectorAll('.scroll, .action, article')].every(
+        (el) => el.scrollWidth <= el.clientWidth + 1,
+      ),
+    ),
+  )
+  await shot(name)
+}
+async function checkAI() {
+  const chat = page.getByLabel('问小芯')
+  const bubble = page.locator('.bubble:not(.student)').last()
+  const ask = async (text) => {
+    await chat.fill(text)
+    await chat.press('Enter')
+    assert.equal(await chat.inputValue(), '')
+  }
+  await page.getByText('先放主控', { exact: true }).waitFor()
+  await bubble.getByText(answer.reply, { exact: true }).waitFor()
+  assert.equal(await chat.getAttribute('maxlength'), '200')
+  await narrow('chat-light-360')
+  const slow = {
+    ...answer,
+    reply: '先看芯片上的字母，再核对每一位数字。留意型号末尾的字母，试着在元件库里找到同样的型号吧！',
+    delay: 60,
+  }
+  await fakeAI(slow)
+  await chat.fill('在哪里找型号？')
+  await chat.dispatchEvent('compositionstart')
+  await chat.press('Enter')
+  assert.equal(await chat.inputValue(), '在哪里找型号？')
+  await chat.dispatchEvent('compositionend')
+  await chat.press('Enter')
+  await bubble.getByText('小芯正在想…').waitFor()
+  await chat.fill('正在输入下一句')
+  await bubble.getByText(/^先看芯片/).waitFor()
+  assert.equal(await chat.inputValue(), '正在输入下一句')
+  await click('停止')
+  await bubble.getByText(/^先看芯片.*已停止/).waitFor()
+  await shot('stopped')
+  await fakeAI({ reason: 'network' })
+  await ask('还在吗？')
+  await bubble.getByText('小芯掉线了，网络连不上', { exact: true }).waitFor()
+  assert.equal(await button('去设置').count(), 0)
+  await fakeAI({ ...answer, reply: '可以继续问啦！' })
+  await click('重试')
+  await bubble.getByText('可以继续问啦！').waitFor()
+  await fakeAI({ reason: 'auth' })
+  await ask('怎么搜索？')
+  await bubble.getByText('小芯掉线了，登录或密钥无效').waitFor()
+  assert.ok(
+    await page.evaluate(
+      () => document.documentElement.scrollHeight <= document.documentElement.clientHeight,
+    ),
+  )
+  await shot('offline')
+  await click('去设置')
+  assert.equal(await page.getByLabel('小芯的 AI 来源').inputValue(), 'codex')
+  await page.getByLabel('主题').selectOption('dark')
+  await page.locator('main[data-theme=dark]').waitFor()
+  await source('claude')
+  const input = page.getByLabel('密钥', { exact: true })
+  assert.equal(await input.getAttribute('type'), 'password')
+  assert.equal(await input.getAttribute('autocomplete'), 'off')
+  assert.ok(await button('测试连接').isDisabled())
+  const key = 'fake-m4-key-12345678'
+  await input.fill(key)
+  await click('保存密钥')
+  await page.getByText('已保存密钥', { exact: true }).waitFor()
+  assert.equal(await input.inputValue(), '')
+  assert.ok(
+    await page.evaluate(async (secret) => {
+      const api = window.panel
+      return (
+        !('readKey' in api) &&
+        !JSON.stringify(await api.read()).includes(secret) &&
+        !document.body.innerHTML.includes(secret)
+      )
+    }, key),
+  )
+  for (const file of ['settings.json', 'keys.json', 'lesson.json']) {
+    const raw = await readFile(join(data, file), 'utf8')
+    assert.ok(!raw.includes(key))
+    if (file === 'keys.json') assert.ok(JSON.parse(raw).claude)
+    if (file === 'lesson.json') assert.ok(!raw.includes('怎么搜索？'))
+  }
+  await fakeAI(answer)
+  await click('测试连接')
+  await page.getByText('连接正常，边界测试 3/3 通过').waitFor()
+  await narrow('settings-dark-360')
+  await fakeAI(slow)
+  await click('测试连接')
+  await page.getByText('正在测试…').waitFor()
+  await click('停止测试')
+  await click('测试连接')
+  await source('deepseek')
+  await page.getByText('正在测试…').waitFor({ state: 'hidden' })
+  assert.ok(await button('测试连接').isDisabled())
+  await source('claude')
+  await page.getByText('已保存密钥', { exact: true }).waitFor()
+  await click('清除密钥')
+  await page.getByText('已保存密钥', { exact: true }).waitFor({ state: 'hidden' })
+  assert.ok(await button('测试连接').isDisabled())
+  await source('codex')
+  await click('测试连接')
+  await page.getByText('正在测试…').waitFor()
+  await click('返回')
+  await fakeAI(answer)
+  await ask('可以继续吗？')
+  await bubble.getByText(answer.reply).waitFor()
+  await narrow('chat-dark-360')
+}
 async function setCircuit(raw, drc = []) {
   await app.evaluate(
     (_, [circuit, items]) => {
@@ -104,8 +233,11 @@ try {
   await button('先放主控').waitFor()
   assert.ok(await button('帮我看看').isDisabled())
   await picture('intent')
+  assert.equal(await page.getByLabel('问小芯').count(), 0)
+  await fakeAI(answer)
   await click('先放主控')
   await button('主控 U1').waitFor()
+  await checkAI()
   await picture('ask')
   await click('主控 U1')
   await button('看完了，去画').waitFor()
@@ -126,6 +258,20 @@ try {
   await page.getByText('下次检查还有', { exact: false }).waitFor()
   assert.ok(await button('帮我看看').isEnabled())
   await picture('draw')
+  assert.ok(await button('给个提示').evaluate((el) => el.classList.contains('suggested')))
+  await fakeAI({ reason: 'network' })
+  await click('给个提示')
+  await page.getByText(`提示 1/3 · ${content.rounds[0].hints[0]}`).waitFor()
+  await button('重试').waitFor()
+  await click('设置')
+  await source('off')
+  await click('返回')
+  await page.getByText('小芯 · 预设讲解').waitFor()
+  assert.equal(await page.getByLabel('问小芯').count(), 0)
+  await click('给个提示')
+  await page.getByText(`提示 2/3 · ${content.rounds[0].hints[1]}`).waitFor()
+  assert.deepEqual(await page.evaluate(async () => (await window.panel.read()).messages), [])
+  await narrow('preset-360')
   const wrong = structuredClone(fixture.raw)
   wrong.pages[0].parts.find((p) => p.designator === 'U1').name = 'STM32F407'
   await setCircuit(wrong)
@@ -153,8 +299,8 @@ try {
     }
     if (i === 1) await picture('wrong')
   }
-  await click('示范这一步')
-  await page.getByText('「示范这一步」还在做', { exact: false }).waitFor()
+  assert.ok(await button('示范这一步 · 还没开放').isDisabled())
+  assert.equal(await page.getByText('「示范这一步」还在做', { exact: false }).count(), 0)
   await picture('help')
   await setCircuit(fixture.raw)
   await click('帮我看看')
@@ -175,7 +321,12 @@ try {
   await setCircuit(fixture.raw)
   for (const r of content.rounds.slice(1)) {
     await click('下一回合')
-    await click(r.intents[r.match])
+    if (r.goal === 'power') {
+      await page.getByLabel('我的打算').fill('先给主控供电')
+      await click('说好了')
+      await page.getByText('好，来猜一猜！').waitFor()
+      assert.equal(await page.getByLabel('问小芯').count(), 0)
+    } else await click(r.intents[r.match])
     await click(r.question.options[r.question.answer])
     await click('看完了，去画')
     await click('帮我看看')
@@ -184,6 +335,13 @@ try {
   }
   await click('进入找问题')
   await button('运行规则检查').waitFor()
+  await click('设置')
+  await source('codex')
+  await click('返回')
+  await fakeAI(answer)
+  await page.getByLabel('问小芯').fill('这里怎么检查？')
+  await click('发送')
+  await page.getByText(answer.reply, { exact: true }).waitFor()
   const file = join(data, 'lesson.json')
   const step4 = await readFile(file)
   const faults = structuredClone(fixture.raw)
@@ -210,6 +368,7 @@ try {
   await picture('report')
   await click('收起')
   await click('继续')
+  await page.locator('.bubble').first().waitFor({ state: 'detached' })
   for (const rule of ['R01', 'R02', 'R06']) {
     const item = content.steps.questions[rule]
     await select(item.options[item.answer])

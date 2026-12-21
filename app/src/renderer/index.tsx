@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { Command } from '../../../backend/src/lesson/protocol.ts'
 import { choices, type EdaStatus, type Panel, type Settings, type State } from '../shared/types'
+import { AISettings, Chat, Messages } from './xiaoxin'
 import './style.css'
 
 declare global {
@@ -70,8 +71,12 @@ function Connection({ status: s }: { status: EdaStatus }) {
   )
 }
 
-const labels = { interval: '自动检查间隔', depth: '讲解深度', theme: '主题' }
+const labels = { interval: '自动检查间隔', depth: '讲解深度', theme: '主题', ai: '小芯的 AI 来源' }
 const names = {
+  codex: 'Codex 命令行',
+  claude: 'Claude',
+  deepseek: 'DeepSeek',
+  off: '不用 AI',
   '30': '30 秒',
   '60': '60 秒',
   '120': '120 秒',
@@ -81,12 +86,12 @@ const names = {
   dark: '电路板深色',
   light: '白纸浅色',
 }
-function Preferences({ settings }: { settings: Settings }) {
+function Preferences({ settings, hasKey }: { settings: Settings; hasKey: boolean }) {
   const [failed, setFailed] = useState(false)
   return (
     <article>
       <h2>设置</h2>
-      {(['interval', 'depth', 'theme'] as const).map((key) => (
+      {(['interval', 'depth', 'theme', 'ai'] as const).map((key) => (
         <label key={key}>
           {labels[key]}
           <select
@@ -109,6 +114,7 @@ function Preferences({ settings }: { settings: Settings }) {
         </label>
       ))}
       {failed && <p role="alert">设置保存失败，请检查目录权限。</p>}
+      <AISettings key={settings.ai} ai={settings.ai} hasKey={hasKey} />
     </article>
   )
 }
@@ -183,7 +189,7 @@ function Countdown({ at }: { at: number }) {
   return <small>下次检查还有 {Math.max(0, Math.ceil((at - now) / 1000))} 秒</small>
 }
 
-function Lesson({ state }: { state: State }) {
+function Lesson({ state, settings }: { state: State; settings: () => void }) {
   const {
     current: c,
     revision,
@@ -198,6 +204,9 @@ function Lesson({ state }: { state: State }) {
   const connected = state.status.kind === 'connected'
   const available = state.status.kind === 'connected' && !!state.status.projectId
   const paused = !available || mismatch
+  const online = state.settings.ai !== 'off'
+  const intent = state.messages.find((m) => m.kind === 'intent')
+  const emphasize = state.messages.at(-1)?.action === 'give_hint'
   const [draft, setDraft] = useState('')
   const dialog = useRef<HTMLElement>(null)
   const opened = useRef<HTMLDivElement>(null)
@@ -207,6 +216,7 @@ function Lesson({ state }: { state: State }) {
     <button
       key={label}
       type="button"
+      className={action.type === 'hint' && emphasize ? 'suggested' : undefined}
       disabled={disabled}
       onClick={() => {
         if (action.type === 'intent') setDraft('')
@@ -250,7 +260,7 @@ function Lesson({ state }: { state: State }) {
       </section>
       <div className="scroll">
         <section aria-label="对话区" ref={dialog}>
-          <b>小芯 · 预设讲解</b>
+          <b>小芯 · {online ? 'AI 回答可能有误，对错以检查为准' : '预设讲解'}</b>
           {!c ? (
             <>
               <p>一起点亮第一盏灯吧！</p>
@@ -366,7 +376,9 @@ function Lesson({ state }: { state: State }) {
             )}
             {r?.question && (
               <>
-                <p>{r.reply}</p>
+                {(!intent || intent.status === 'error' || intent.status === 'stopped') && (
+                  <p>{r.reply}</p>
+                )}
                 <p>{r.question.text}</p>
                 <div className="options">
                   {r.question.options.map((v, i) => (
@@ -386,6 +398,7 @@ function Lesson({ state }: { state: State }) {
             )}
             {r?.help && <p role="status">小芯提醒你，{r.help}</p>}
           </fieldset>
+          {online && <Messages messages={state.messages} settings={settings} />}
         </section>
         <section aria-label="动画区" ref={watch}>
           <small>点灯电路 · 示意（不是你的图）</small>
@@ -473,14 +486,17 @@ function Lesson({ state }: { state: State }) {
                 {r.praise} {r.quiet ? '● ' : ''}
                 {r.message}
               </div>
-              {r.demo && <p role="status">「示范这一步」还在做，先照提示试试。</p>}
               {r.phase === 'passed' ? (
                 button(r.number === 8 ? '进入找问题' : '下一回合', { type: 'next' })
               ) : (
                 <>
                   <div className="options">
                     {r.task && button('给个提示', { type: 'hint' }, !r.drawing || r.hints.length === 3)}
-                    {r.canDemo && button('示范这一步', { type: 'demo' }, !r.drawing)}
+                    {r.canDemo && (
+                      <button type="button" disabled>
+                        示范这一步 · 还没开放
+                      </button>
+                    )}
                     {button('帮我看看', { type: 'manual' }, !r.drawing)}
                   </div>
                   {state.nextCheckAt !== null ? (
@@ -491,6 +507,11 @@ function Lesson({ state }: { state: State }) {
                 </>
               )}
             </>
+          )}
+          {online && c && c.step >= 3 && c.step <= 7 && !prompt && (
+            <Chat
+              key={`${c.step}/${r?.number}/${available && state.status.kind === 'connected' && state.status.projectId}`}
+            />
           )}
         </fieldset>
       </section>
@@ -552,7 +573,7 @@ function App({ state }: { state: State }) {
           </nav>
         )}
         {page === '设置' ? (
-          <Preferences settings={state.settings} />
+          <Preferences settings={state.settings} hasKey={state.hasKey} />
         ) : page !== '原理图' ? (
           <article>
             <h2>{page}</h2>
@@ -577,7 +598,7 @@ function App({ state }: { state: State }) {
           </article>
         ) : null}
         <div className="lesson" hidden={page !== '原理图'}>
-          <Lesson state={state} />
+          <Lesson state={state} settings={() => setPage('设置')} />
         </div>
       </div>
     </main>

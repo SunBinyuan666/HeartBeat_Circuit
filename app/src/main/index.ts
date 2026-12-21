@@ -2,14 +2,18 @@ import { spawn } from 'node:child_process'
 import { statSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { app, BrowserWindow, ipcMain, type Rectangle, screen } from 'electron'
+import { app, BrowserWindow, ipcMain, type Rectangle, safeStorage, screen } from 'electron'
+import { createProvider } from '../../../backend/src/ai/provider.ts'
 import { classifyDrc, type EdaAdapter } from '../../../backend/src/eda/adapter.ts'
 import type { EdaStatus, State } from '../shared/types'
 import { monitor } from './eda-monitor'
+import { fakeAI } from './fake-ai'
+import { keys } from './keys'
 import { dock } from './layout'
 import { controller, storage } from './lesson'
 import { readSettings, saveSettings } from './settings'
 import * as native from './windows'
+import { conversation } from './xiaoxin'
 
 const fake = !app.isPackaged && process.env.XINDONG_FAKE_EDA === '1'
 if (!app.isPackaged && process.env.XINDONG_USER_DATA)
@@ -38,6 +42,7 @@ function launch() {
 
 function start() {
   const file = join(app.getPath('userData'), 'settings.json')
+  const vault = keys(app.getPath('userData'), safeStorage)
   let read: EdaAdapter['readCircuit'] | undefined, drc: EdaAdapter['runDrc'] | undefined
   const course = controller(
     storage(app.getPath('userData')),
@@ -61,14 +66,28 @@ function start() {
       return drc()
     },
   )
+  const talk = conversation(course.material, send, (vendor) => {
+    const key = vendor === 'codex' ? undefined : vault.read(vendor)
+    if (vendor !== 'codex' && !key) return async () => ({ ok: false, reason: 'auth' })
+    if (!app.isPackaged && (fake || process.env.XINDONG_FAKE_AI !== undefined)) return fakeAI
+    return createProvider(vendor, key)
+  })
   const state: State = {
     ...course.snapshot(),
+    messages: [],
+    hasKey: false,
     settings: readSettings(file),
     status: { kind: 'connecting' },
     expanded: false,
     paused: false,
     overlap: false,
   }
+  function configureAI() {
+    const { ai } = state.settings
+    state.hasKey = (ai === 'claude' || ai === 'deepseek') && !!vault.read(ai)
+    talk.configure(ai)
+  }
+  configureAI()
   const win = new BrowserWindow({
     frame: false,
     show: false,
@@ -104,6 +123,7 @@ function start() {
   }
   function send() {
     Object.assign(state, course.snapshot())
+    state.messages = talk.snapshot()
     if (!win.isDestroyed()) web.send('state', state)
   }
   course.setInterval(state.settings.interval)
@@ -218,6 +238,8 @@ function start() {
     send()
   })
   const commands = {
+    stop: talk.stop,
+    stopTest: talk.stopTest,
     close: () => win.close(),
     minimize: () => win.minimize(),
     dock: attach,
@@ -248,7 +270,34 @@ function start() {
     })
   }
   ipcMain.on('lesson', (e, ...args) => {
-    if (trusted(e, args, 1)) course.dispatch(args[0])
+    if (!trusted(e, args, 1)) return
+    const action = course.dispatch(args[0])
+    if (action?.type === 'intent') void talk.ask('intent', action.text)
+    if (action?.type === 'hint') void talk.ask('hint', '')
+  })
+  ipcMain.on('ask', (e, ...args) => {
+    if (trusted(e, args, 1)) void talk.ask('chat', args[0])
+  })
+  ipcMain.on('retry', (e, ...args) => {
+    if (trusted(e, args, 1) && Number.isSafeInteger(args[0])) void talk.retry(args[0])
+  })
+  for (const method of ['saveKey', 'clearKey'] as const) {
+    ipcMain.handle(method, (e, ...args) => {
+      const save = method === 'saveKey'
+      const { ai } = state.settings
+      if (!trusted(e, args, save ? 2 : 1) || args[0] !== ai || (ai !== 'claude' && ai !== 'deepseek'))
+        return '无效请求'
+      const error = save ? vault.save(ai, args[1]) : vault.clear(ai)
+      if (!error) {
+        configureAI()
+        send()
+      }
+      return error
+    })
+  }
+  ipcMain.handle('testAI', (e, ...args) => {
+    if (!trusted(e, args) || (state.settings.ai !== 'codex' && !state.hasKey)) return null
+    return talk.test()
   })
   ipcMain.handle('read', (e, ...args) => {
     if (trusted(e, args)) return state
@@ -256,7 +305,9 @@ function start() {
   ipcMain.handle('openEda', (e, ...args) => trusted(e, args) && launch())
   ipcMain.handle('save', (e, ...args) => {
     if (!trusted(e, args, 1)) throw Error('无效请求')
+    const previous = state.settings.ai
     state.settings = saveSettings(file, args[0])
+    if (state.settings.ai !== previous) configureAI()
     course.setInterval(state.settings.interval)
     send()
   })
@@ -267,7 +318,11 @@ function start() {
   })
   tick()
   const timer = setInterval(tick, 100)
-  win.on('closed', () => clearInterval(timer))
+  app.once('before-quit', talk.dispose)
+  win.on('closed', () => {
+    clearInterval(timer)
+    talk.dispose()
+  })
   win.once('ready-to-show', () => {
     if (!hidden) win.showInactive()
   })
