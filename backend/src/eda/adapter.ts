@@ -1,4 +1,5 @@
 import type { RawCircuit } from '../circuit.ts'
+import type { Plan } from '../lesson/plan.ts'
 import type { Issue } from '../rules.ts'
 import { createHash } from 'node:crypto'
 import { EdaError, type Cli } from './cli.ts'
@@ -19,6 +20,11 @@ type DrcItem = {
   primitives:{primitiveId:string; sheet:string; designator:string|null; name:string}[]
 }
 type Placement = {designator:string; x:number; y:number; rotation:number}
+type Component = Placement & {id:string; mirror:boolean; device:{libraryUuid:string;uuid:string}; value:string|null}
+type Wire = {id:string; line:number[]; net:string|null}
+export type Undo = {
+  projectId:string; pageId:string; added:Component[]; removed:Component[]; before:Wire[]; after:Wire[]
+}
 type Demo = Omit<Placement,'rotation'> & {deviceName:string; nets:[string,string]}
 
 export function hashFingerprint(state:object) {
@@ -42,6 +48,14 @@ export class EdaAdapter {
 
   readCircuit() {
     return this.read<RawCircuit>(scripts.readCircuit,{},15000)
+  }
+
+  draw(projectId:string,plan:Plan) {
+    return this.read<{raw:RawCircuit;undo:Undo}>(scripts.draw,{projectId,plan},45000)
+  }
+
+  undo(items:Undo[]) {
+    return this.read<{raw:RawCircuit;kept:number}>(scripts.undo,{items},45000)
   }
 
   getContext() {

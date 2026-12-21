@@ -20,11 +20,12 @@ const result = z.discriminatedUnion('status',[
   z.strictObject({status:z.literal('problem'),id:z.string().min(1),message:z.string(),primitiveIds:z.array(z.string())})
 ])
 const eventSchema = z.union([action,
+  z.strictObject({type:z.literal('demoed'),round}),
   z.strictObject({type:z.literal('check'),round,token:index}),
   z.strictObject({type:z.literal('result'),round,token:index,result:result.nullable(),quiet:z.boolean()})
 ])
 export type Action = z.infer<typeof action>
-const mode = z.enum(['independent','hinted'])
+const mode = z.enum(['independent','hinted','demo'])
 const report = z.strictObject({
   at:index,warnings:index,issues:z.array(z.strictObject({
     rule,id:z.string(),title:z.string(),message:z.string(),primitiveIds:z.array(z.string())
@@ -50,7 +51,8 @@ export const progress = legacy.extend({report:report.nullable()}).refine(s=>{
   if (s.step!==3 && (s.phase!=='intent' || s.round!==(s.step<3?0:7))) return false
   if (s.scanned && s.step!==4 || s.opened.length && s.step!==2 && !s.scanned) return false
   if (s.step===2 && s.choices.some((v,i)=>v!==null && !s.opened.includes(i))) return false
-  if (s.phase==='help' && s.count<3 || s.hints && s.mode!=='hinted') return false
+  if (s.phase==='help' && s.count<3 || s.hints && s.mode==='independent') return false
+  if (s.mode==='demo' && (s.phase!=='passed' || s.completed.at(-1)!=='demo')) return false
   return s.choices.length===size && s.opened.every(i=>i<size) &&
     new Set(s.opened).size===s.opened.length &&
     s.completed.length===(s.step<3 ? 0 : s.step>3 ? 8 : s.round+Number(s.phase==='passed')) &&
@@ -110,7 +112,8 @@ export function reduce(s:State,event:unknown):State {
       break
     case 'hint': if (drawing(s) && s.hints<3) return {...s,hints:s.hints+1,mode:'hinted'}
       break
-    case 'demo': if (drawing(s) && (s.phase==='help'||s.hints===3) && !s.demo) return {...s,demo:true}
+    case 'demoed': if (drawing(s) && e.round===s.round)
+      return {...s,phase:'passed',mode:'demo',completed:[...s.completed,'demo'],quiet:false,message:'示范完成，元件和接线都对了！'}
       break
     case 'check': if (drawing(s) && e.round===s.round && e.token>s.token) return {...s,phase:'check',token:e.token}
       break
@@ -158,7 +161,7 @@ export function view(s:State) {
         feedback:s.answer===null?undefined:correct?'猜对了！'+q.right:q.wrong}:undefined,
       watch:s.answer!==null?r.watch:undefined,task:task?r.task:undefined,
       hints:r.hints.slice(0,s.hints),help:s.phase==='help'?r.hints[0]:undefined,
-      demo:s.demo && s.phase!=='passed',canDemo:s.hints===3||s.phase==='help',drawing:drawing(s),
+      demo:s.demo && s.phase!=='passed',canDemo:drawing(s),drawing:drawing(s),
       message:s.phase==='check'?'正在看你画…':s.message,quiet:s.quiet && drawing(s),
       praise:s.phase==='passed'?r.praise:undefined
     } : null

@@ -171,7 +171,7 @@ export function checks(c:Circuit) {
   return {chip,u,io,signal,low,touches,reaches,across,lamps,mcu,power,decoupling,led,boot0,reset,swd}
 }
 
-export {anode,cap,model,ref}
+export {anode,cap,cathode,model,ohms,pinName,rail,ref,resistor,small,supply}
 export const unknownChip = '认不出主控的引脚，请从元件库换一颗 STM32F103C8T6（立创编号 C8734）。'
 export function checkGoal(goal:typeof goals[number],c:Circuit):Result {
   const check = checks(c)

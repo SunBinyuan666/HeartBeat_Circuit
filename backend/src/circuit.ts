@@ -4,7 +4,7 @@ export type Part = {
 }
 type Wire = {primitiveId:string; net:string|null; points:number[][]}
 type Port = Omit<Wire,'points'> & {x:number; y:number}
-export type RawCircuit = {projectId:string; pages:{parts:Part[]; wires:Wire[]; ports:Port[]}[]}
+export type RawCircuit = {projectId:string; pages:{id?:string; parts:Part[]; wires:Wire[]; ports:Port[]}[]}
 export type Net = string|null
 
 export function buildCircuit(raw:RawCircuit) {

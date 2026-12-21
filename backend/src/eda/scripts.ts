@@ -65,7 +65,7 @@ ${unwrap}async function ensurePage() {
 await ensurePage()
 `
 
-// 仅供探针新开的副本使用。
+// 只用于刚打开的练习工程或探针副本。
 export const openCopyPage = consistent + `
 const pcb = __CLI__.args.pcb
 const deadline = Date.now()+10000
@@ -265,31 +265,231 @@ return true
 
 // 不用 getNetlist，它会替学生存盘。也不用画布接口，它们在 PCB 页读不到导线和引脚。
 // 这里只取坐标，连通关系在 circuit.ts 里算。
-export const readCircuit = `
+const read = unwrap + `
+async function readPages(projectId) {
+  const region = {minX:-1e6,minY:-1e6,maxX:1e6,maxY:1e6}
+  const pages = []
+  const names = new Map()
+  for (const info of await eda.dmt_Schematic.getAllSchematicPagesInfo() ?? []) {
+    const block = info.titleBlockData ?? {}
+    const id = info.parentSchematicUuid
+    if (id && !names.has(id)) {
+      const name = info.parentSchematicName || (await eda.dmt_Schematic.getSchematicInfo(id))?.name
+      names.set(id,name)
+    }
+    const ctx = {projectId,schematicName:info.parentSchematicName || names.get(id) || block['@Schematic Name']?.value,
+      pageName:info.name || block['@Page Name']?.value}
+    const page = {id:info.uuid,parts:[],wires:[],ports:[]}
+    for (const e of unwrap(await eda.sch_Document.getElementsInRegion({...ctx,region}))) {
+      const {primitiveId} = e
+      if (e.type === 'Wire') page.wires.push({primitiveId,net:e.net || null,points:e.line})
+      else if (e.type === 'NetFlag' || e.type === 'NetPort') page.ports.push({primitiveId,net:e.net || null,x:e.x,y:e.y})
+      else if (e.type === 'Component') {
+        const c = unwrap(await eda.sch_SourcePrimitiveComponent.get({...ctx,primitiveId}))
+        const p = c.properties ?? {}
+        page.parts.push({primitiveId,designator:c.designator || null,
+          name:p['Manufacturer Part'] || c.subPartName || null, value:p.Value || null,
+          // LED 的型号名里常常没有 LED 字样，元件库的发光参数更可靠。
+          led:!!p['Illumination Color'] || /发光|LED/i.test([p.Description,p['LCSC Part Name']].join(' ')),
+          pins:c.pins.map(q => ({id:q.pinId,number:String(q.pinNumber),name:q.pinName ?? '',x:q.x,y:q.y}))})
+      }
+    }
+    pages.push(page)
+  }
+  if ((await eda.dmt_Project.getCurrentProjectInfo())?.uuid !== projectId) throw Error('工程已切换')
+  return {projectId,pages}
+}
+`
+export const readCircuit = read + `
 const projectId = (await eda.dmt_Project.getCurrentProjectInfo())?.uuid
 if (!projectId) return null
-${unwrap}const region = {minX:-1e6,minY:-1e6,maxX:1e6,maxY:1e6}
-const pages = []
-for (const info of await eda.dmt_Schematic.getAllSchematicPagesInfo() ?? []) {
-  const block = info.titleBlockData ?? {}
-  const ctx = {projectId,schematicName:block['@Schematic Name']?.value,pageName:block['@Page Name']?.value}
-  const page = {parts:[],wires:[],ports:[]}
-  for (const e of unwrap(await eda.sch_Document.getElementsInRegion({...ctx,region}))) {
-    const {primitiveId} = e
-    if (e.type === 'Wire') page.wires.push({primitiveId,net:e.net || null,points:e.line})
-    else if (e.type === 'NetFlag' || e.type === 'NetPort') page.ports.push({primitiveId,net:e.net || null,x:e.x,y:e.y})
-    else if (e.type === 'Component') {
-      const c = unwrap(await eda.sch_SourcePrimitiveComponent.get({...ctx,primitiveId}))
-      const p = c.properties ?? {}
-      page.parts.push({primitiveId,designator:c.designator || null,
-        name:p['Manufacturer Part'] || c.subPartName || null, value:p.Value || null,
-        // LED 的型号名里常常没有 LED 字样，元件库的发光参数更可靠。
-        led:!!p['Illumination Color'] || /发光|LED/i.test([p.Description,p['LCSC Part Name']].join(' ')),
-        pins:c.pins.map(q => ({id:q.pinId,number:String(q.pinNumber),name:q.pinName ?? '',x:q.x,y:q.y}))})
-    }
-  }
-  pages.push(page)
+return await readPages(projectId)
+`
+
+// 只改画布。一次调用内完成切页、写入和回读，避免网表接口触发保存。
+const canvas = consistent + read + `
+const projectId = (await eda.dmt_Project.getCurrentProjectInfo())?.uuid
+if (!projectId) return null
+const components = eda.sch_PrimitiveComponent
+const wires = eda.sch_PrimitiveWire
+async function ensure(pageId,wait=true) {
+  if (wait) await sync()
+  const doc = await eda.dmt_SelectControl.getCurrentDocumentInfo()
+  if (doc?.uuid!==pageId || doc.documentType!==1 || doc.parentProjectUuid!==projectId ||
+    (await eda.dmt_Project.getCurrentProjectInfo())?.uuid!==projectId) throw Error('工程或页面已切换')
 }
-if ((await eda.dmt_Project.getCurrentProjectInfo())?.uuid !== projectId) throw Error('工程已切换')
-return {projectId,pages}
+async function selectPage(pageId) {
+  const doc = await eda.dmt_SelectControl.getCurrentDocumentInfo()
+  if (!pageId) pageId = (await eda.dmt_Schematic.getAllSchematicPagesInfo())?.[0]?.uuid
+  if (!pageId) throw Error('找不到原理图页')
+  if (doc?.uuid!==pageId || doc.documentType!==1) {
+    const tab = await eda.dmt_EditorControl.openDocument(pageId)
+    if (!tab || !(await eda.dmt_EditorControl.waitForDocumentReady(tab))) throw Error('打开原理图失败')
+  }
+  await ensure(pageId)
+  return pageId
+}
+async function snapshot() {
+  const parts = (await components.getAll(undefined,false)).filter(p=>p.getState_ComponentType?.()!=='sheet').map(p=>{
+    const device = p.getState_Device?.() ?? p.getState_Component?.()
+    return {id:p.getState_PrimitiveId(),designator:p.getState_Designator(),x:p.getState_X(),y:p.getState_Y(),
+      rotation:p.getState_Rotation(),mirror:p.getState_Mirror(),device:{uuid:device?.uuid,libraryUuid:device?.libraryUuid},
+      value:p.getState_OtherProperty?.()?.Value ?? null}
+  })
+  const lines = (await wires.getAll()).map(w=>({id:w.getState_PrimitiveId(),
+    line:w.getState_Line().flat(),net:w.getState_Net() ?? null}))
+  return {parts,lines}
+}
+// 命令行传回的 JSON 对象可能重排字段，按画布属性比较。
+function same(a,b) {
+  if (a.line) return a.net===b.net && a.line.length===b.line.length && a.line.every((n,i)=>n===b.line[i])
+  return a.designator===b.designator && a.x===b.x && a.y===b.y && a.rotation===b.rotation &&
+    a.mirror===b.mirror && a.device.uuid===b.device.uuid && a.device.libraryUuid===b.device.libraryUuid &&
+    a.value===b.value
+}
+function changes(pageId,before,after) {
+  const absent = (a,b)=>a.filter(x=>!b.some(y=>y.id===x.id))
+  const changed = (a,b)=>a.filter(x=>!b.some(y=>y.id===x.id && same(x,y)))
+  return {pageId,projectId,added:absent(after.parts,before.parts),removed:absent(before.parts,after.parts),
+    before:changed(before.lines,after.lines),after:changed(after.lines,before.lines)}
+}
+async function remove(api,ids) {
+  if (ids.length && await api.delete(ids)===false) throw Error('删除图元失败')
+}
+async function put(p) {
+  const {uuid,libraryUuid} = p.device
+  const part = await components.create({libraryUuid,uuid},p.x,p.y,'',p.rotation,p.mirror,true,true)
+  const id = part?.getState_PrimitiveId()
+  if (!id) throw Error('放置 '+p.designator+' 失败')
+  const props = {designator:p.designator}
+  if (p.value!=null && part.getState_OtherProperty?.()?.Value!==p.value) props.otherProperty = {Value:p.value}
+  if (await components.modify(id,props)===false) throw Error('设置位号失败')
+  return id
+}
+async function parallel(jobs) {
+  const results = await Promise.allSettled(jobs)
+  const failed = results.find(r=>r.status==='rejected')
+  if (failed) throw failed.reason
+}
+async function line(points,net) {
+  const w = await wires.create(points,net ?? '')
+  if (!w) throw Error('画线失败')
+  if (net && w.getState_Net?.()!==net && await wires.modify(w.getState_PrimitiveId(),{net})===false)
+    throw Error('设置网络名失败')
+  return w.getState_PrimitiveId()
+}
+// 撤销后重建的图元会换编号，更早回合的快照仍用原编号。
+const restored = new Map()
+const kept = new Set()
+function overlaps(a,b) {
+  for (let i=0;i<a.length;i+=2) for (let j=0;j<b.length;j+=2)
+    if (a[i]===b[j] && a[i+1]===b[j+1]) return true
+  return false
+}
+async function restore(item,now) {
+  const {pageId,added,removed,before,after} = item
+  const key = id=>pageId+':'+id
+  const actual = id=>restored.get(key(id)) ?? id
+  const changed = []
+  function unchanged(expected,all) {
+    const ids = []
+    for (const x of expected) {
+      const id = actual(x.id)
+      const live = all.find(y=>y.id===id)
+      if (live && !kept.has(key(id)) && same(x,live)) ids.push(id)
+      else {
+        // 学生续画后合线可能换号，同一图元跨回合只计一次。
+        const edited = live ?? (x.line && all.find(y=>overlaps(y.line,x.line)))
+        if (edited) kept.add(key(edited.id))
+        if (x.line) changed.push(x)
+      }
+    }
+    return ids
+  }
+  const wireIds = unchanged(after,now.lines)
+  const partIds = unchanged(added,now.parts)
+  await remove(wires,wireIds)
+  await remove(components,partIds)
+  await parallel(removed.map(async p=>{
+    // 替换件被学生改过且还在原处，不能把旧元件压在它上面。
+    if (now.parts.some(a=>!partIds.includes(a.id) && (a.designator===p.designator ||
+      kept.has(key(a.id)) && a.x===p.x && a.y===p.y))) return
+    restored.set(key(p.id),await put(p))
+  }))
+  for (const w of before) {
+    // 学生改过合并后的线，就不要在它上面再叠一根旧线。
+    if (changed.some(x=>x.id===w.id || overlaps(x.line,w.line))) continue
+    restored.set(key(w.id),await line(w.line,w.net))
+  }
+  await ensure(pageId)
+}
+`
+
+export const draw = canvas + `
+const {plan} = __CLI__.args
+if (projectId!==__CLI__.args.projectId) throw Error('工程已切换')
+const pageId = await selectPage(plan.pageId)
+const ids = [...new Set(plan.parts.map(p=>p.lcsc))]
+const devices = ids.length ? await eda.lib_Device.getByLcscIds(ids) : []
+const parts = plan.parts.map(p=>{
+  const device = devices.find(d=>d.otherProperty?.['Supplier Part']===p.lcsc)
+  if (!device?.uuid || !device.libraryUuid) throw Error('器件库找不到 '+p.lcsc)
+  return {...p,device,rotation:0,mirror:false}
+})
+await ensure(pageId)
+const before = await snapshot()
+if (parts.some(p=>before.parts.some(a=>a.designator?.toUpperCase()===p.designator.toUpperCase() &&
+  !plan.removeParts.includes(a.id)))) throw Error('位号已存在，请重新检查')
+for (const id of plan.removeParts) {
+  const p = before.parts.find(p=>p.id===id)
+  if (!p?.device.uuid || !p.device.libraryUuid) throw Error('无法还原原元件，请检查后再试')
+}
+if (plan.removeWires.some(id=>!before.lines.some(w=>w.id===id))) throw Error('导线已变，请重新检查')
+try {
+  await remove(wires,plan.removeWires)
+  await remove(components,plan.removeParts)
+  await parallel(parts.map(async p=>{
+    const id = await put(p)
+    const pins = await components.getAllPinsByPrimitiveId(id)
+    if (pins.length!==p.pins.length || !p.pins.every(q=>pins.some(a=>
+      String(a.getState_PinNumber())===q.number && a.getState_X()===q.x && a.getState_Y()===q.y)))
+      throw Error(p.designator+' 引脚坐标与计划不一致')
+  }))
+  await ensure(pageId)
+  for (const w of plan.wires) await line(w.points.flat(),w.net)
+  await ensure(pageId)
+  const after = await snapshot()
+  const undo = changes(pageId,before,after)
+  if (undo.added.length!==parts.length || undo.removed.length!==plan.removeParts.length ||
+      parts.some(p=>!undo.added.some(a=>a.designator===p.designator))) throw Error('元件回读不一致')
+  if (plan.removeWires.some(id=>!undo.before.some(w=>w.id===id)) ||
+      plan.wires.some(w=>!after.lines.some(a=>a.net===w.net && overlaps(a.line,w.points.flat()))))
+    throw Error('导线回读不一致')
+  const raw = await readPages(projectId)
+  if (!raw.pages.some(p=>p.id===pageId)) throw Error('没有读到示范所在页')
+  return {raw,undo}
+} catch (error) {
+  try {
+    await ensure(pageId,false)
+    const now = await snapshot()
+    await restore(changes(pageId,before,now),now)
+    const back = await snapshot()
+    const states = rows=>JSON.stringify(rows.map(({id,...s})=>JSON.stringify(s)).sort())
+    if (states(before.parts)!==states(back.parts) || states(before.lines)!==states(back.lines))
+      throw Error('画布与原图不一致')
+  } catch (failure) {
+    throw Error(String(error)+'；恢复不完整：'+String(failure))
+  }
+  throw error
+}
+`
+
+export const undo = canvas + `
+const {items} = __CLI__.args
+if (items.some(item=>item.projectId!==projectId)) throw Error('工程已切换')
+for (const item of items.reverse()) {
+  await selectPage(item.pageId)
+  await restore(item,await snapshot())
+}
+return {raw:await readPages(projectId),kept:kept.size}
 `
