@@ -138,7 +138,7 @@ function server(start: typeof launch, timeoutMs: number) {
     }
   })
 
-  const ask: Provider = ({ system, user, schema, signal, onText }) => new Promise(resolve => {
+  const ask: Provider = ({ system, user, history, schema, signal, onText }) => new Promise(resolve => {
     const { $schema, ...outputSchema } = z.toJSONSchema(schema)
     let threadId: string | undefined
     let turnId: string | undefined
@@ -202,8 +202,9 @@ function server(start: typeof launch, timeoutMs: number) {
         threadId = result.thread?.id
         if (error || !threadId) return fail(error ?? 'api')
         threads.set(threadId, notify)
+        const input = history?.length ? JSON.stringify({ history, user }) : user
         call('turn/start', {
-          threadId, effort: 'low', input: [{ type: 'text', text: user, text_elements: [] }], outputSchema,
+          threadId, effort: 'low', input: [{ type: 'text', text: input, text_elements: [] }], outputSchema,
         }, (result, error) => {
           turnId = result.turn?.id
           if (error || !turnId) return fail(error ?? 'api')

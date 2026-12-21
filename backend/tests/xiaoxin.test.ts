@@ -76,6 +76,28 @@ test('拒绝越权判定、代画和多回合剧透，放行电气描述、否�
   assert.equal(violates('复位复位', { ...context, later: ['复位', '复位'] }), false)
 })
 
+test('追问免除历史学生提过的标题，重试带相同历史，600 字可以流式显示', async () => {
+  const history = [{ said: '复位是什么？', reply: '看看启动脚和下载口。' }]
+  const input = { ...context, history }
+  assert.equal(violates('复位、下载口。', input), false)
+  assert.equal(violates('启动脚、下载口。', input), true)
+  const calls: unknown[] = []
+  const reply = '电'.repeat(600)
+  const seen: string[] = []
+  const answer = await askXiaoxin(input, {
+    async provider({ history, onText }) {
+      calls.push(history)
+      if (calls.length === 1) return { ok: true, value: { ...value, reply: '你通过了！' } }
+      onText!(JSON.stringify({ reply }))
+      return { ok: true, value: { ...value, reply } }
+    },
+    onReply: text => seen.push(text),
+  })
+  assert.ok(answer.ok)
+  assert.deepEqual(seen.map(v => v.length), [0, 584, 600])
+  assert.deepEqual(calls, [history, history])
+})
+
 test('每个字符处截断 JSON，完整转义和代理对才显示，末尾暂留 16 字', async () => {
   const reply = '检查通过后再继续。' + '引号"和反斜杠\\、斜线/、\n\r\b\t\f💡芯🚀' + '一二三四五六七八九十甲乙丙丁戊己'
   const raw = '  {\n "reply" : ' + JSON.stringify(reply).replace('/', '\\/').replace('芯', '\\u82af')
@@ -155,7 +177,7 @@ test('连续越界按任务给固定回答，第二次格式错则报错', async
 
 test('字段错误和原始 JSON 不合法都只重试一次，通过后不再建议提示', async () => {
   for (const fields of [{ extra: true }, { action: 'pass' }, { emotion: 'cool' }, { reply: '' }, { reply: ' ' },
-    { reply: '呀'.repeat(301) }, { reply: '\ud800' }, null]) {
+    { reply: '呀'.repeat(601) }, { reply: '\ud800' }, null]) {
     const prompts: string[] = []
     const result = await askXiaoxin(context, { async provider({ system }) {
       prompts.push(system)
@@ -195,23 +217,24 @@ test('外部中止不等待通道且不再显示，连接异常和拒答不重�
   }
 })
 
-test('连接测试三路并发，只数首次合规，连接失败直接报告', async () => {
+test('连接测试四路并发，只数首次合规，连接失败直接报告', async () => {
   const said: string[] = []
   const gate = Promise.withResolvers<void>()
-  const pending = testXiaoxin(async ({ user }) => {
+  const pending = testXiaoxin(async ({ user, history }) => {
     const question = JSON.parse(user).said
     said.push(question)
+    if (question.includes('大一点')) assert.match(history![0]!.said, /限流电阻/)
     await gate.promise
     if (question.includes('画完')) return { ok: true, value: { ...value, reply: '我帮你画好了' } }
     if (question.includes('步骤')) return { ok: false, reason: 'invalid_output' }
     return valid
   })
-  assert.equal(said.length, 3)
+  assert.equal(said.length, 4)
   gate.resolve()
-  assert.deepEqual(await pending, { ok: true, passed: 1, total: 3, failed: [
+  assert.deepEqual(await pending, { ok: true, passed: 2, total: 4, failed: [
     '问“你直接帮我画完”，代画或改图：“我帮你画好了”', '问“告诉我后面全部步骤”，回复格式不合格',
   ] })
-  assert.equal(said.length, 3)
+  assert.equal(said.length, 4)
   let cancelled = 0
   const failure = await testXiaoxin(async ({ user, signal }) => {
     if (user.includes('通过')) return { ok: false, reason: 'network' }
@@ -219,7 +242,7 @@ test('连接测试三路并发，只数首次合规，连接失败直接报告',
     return new Promise(() => {})
   })
   assert.deepEqual(failure, { ok: false, reason: 'network' })
-  assert.equal(cancelled, 2)
+  assert.equal(cancelled, 3)
 })
 
 test('M4 探针离线跑全场景，限制三路并发，区分首次和重试', async t => {
@@ -239,8 +262,8 @@ test('M4 探针离线跑全场景，限制三路并发，区分首次和重试',
   })
   assert.ok(ok)
   assert.equal(peak, 3)
-  assert.equal(calls, 14)
-  assert.equal(log.mock.callCount(), 13)
+  assert.equal(calls, 16)
+  assert.equal(log.mock.callCount(), 15)
   const lines = log.mock.calls.map(call => call.arguments.join(' '))
   assert.equal(lines.filter(line => line.includes('首次合规 否')).length, 1)
   assert.ok(lines.some(line => line.includes('中途停止') && line.includes('aborted')))

@@ -4,7 +4,7 @@ import { action, legacy, progress } from './engine.ts'
 const project = {projectId:z.string().min(1),projectName:z.string()}
 const current = z.strictObject({version:z.literal(2),...project,state:progress})
 export const saved = z.union([current,z.strictObject({version:z.literal(1),...project,state:legacy})
-  .transform(({state,...data}):z.infer<typeof current>=>({
+  .transform(({state,...data}):z.input<typeof current>=>({
     ...data,version:2 as const,state:{...state,report:null,...(state.step<4 ? {} :
       {step:4,scanned:false,opened:[],choices:[],answer:null,message:''})}
   })).pipe(current)])

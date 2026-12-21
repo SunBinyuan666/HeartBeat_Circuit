@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import type { Provider, Reason } from '../provider.ts'
+import { messages, type Provider, type Reason } from '../provider.ts'
 
 const errors: Record<number, Reason> = {
   401: 'auth', 402: 'balance', 429: 'rate_limit', 400: 'bad_request', 422: 'bad_request',
@@ -17,7 +17,7 @@ async function* lines(body: NonNullable<Response['body']>) {
 }
 
 function openAICompatible(baseUrl: string, model: string) {
-  return (key?: string): Provider => async ({ system, user, schema, signal, onText }) => {
+  return (key?: string): Provider => async ({ system, user, history, schema, signal, onText }) => {
     if (!key?.trim()) return { ok: false, reason: 'auth' }
     if (signal?.aborted) return { ok: false, reason: 'aborted' }
     const timeout = AbortSignal.timeout(60_000)
@@ -32,7 +32,7 @@ function openAICompatible(baseUrl: string, model: string) {
         signal: stop,
         body: JSON.stringify({
           model, stream: true, max_tokens: 2000,
-          messages: [{ role: 'system', content: system + format }, { role: 'user', content: user }],
+          messages: [{ role: 'system', content: system + format }, ...messages(user, history)],
           response_format: { type: 'json_object' }, thinking: { type: 'disabled' },
         }),
       })

@@ -15,7 +15,7 @@ const ruleCard = card.extend({why:text,steps:z.array(text).min(1),source:source.
 const question = z.strictObject({text,options:z.array(text).length(3),answer:z.int().min(0).max(2),right:text,wrong:text})
 export const rule = z.enum(['R01','R02','R03','R04','R05','R06','R07','R08','DRC'])
 const round = z.strictObject({
-  id:text,title:text,intents:z.array(text).min(2).max(3),match:z.int().nonnegative(),
+  id:text,title:text,hello:text,intents:z.array(text).min(2).max(3),match:z.int().nonnegative(),
   question,card:rule.optional(),
   watch:text,task:text,goal:z.enum(goals),hints:z.array(text).length(3),praise:text
 }).refine(r=>r.match<r.intents.length)

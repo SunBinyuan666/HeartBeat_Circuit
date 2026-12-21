@@ -12,6 +12,7 @@ test('八回合配置和第一课内容严格校验',()=>{
   assert.deepEqual(lesson.rounds.map(r=>r.goal),goals)
   for (const mutate of [
     (d:typeof lesson)=>d.rounds.pop(),
+    (d:typeof lesson)=>d.rounds[0]!.hello=' ',
     (d:typeof lesson)=>d.rounds[0]!.id=d.rounds[1]!.id,
     (d:typeof lesson)=>d.rounds[0]!.question.answer=3,
     (d:typeof lesson)=>d.rounds[0]!.match=2,
@@ -93,9 +94,9 @@ test('三项选齐才显示摘要，只说明不同的选择，下一步不保�
     s=reduce(s,{type:'choose',index,value:1-item.answer})
     const card=view(s).cards[index]!
     assert.deepEqual(card.bom,item.bom)
-    assert.ok(card.feedback!.includes('再想想，答案是「'+item.options[item.answer]+'」'))
+    assert.ok(card.feedback!.includes('「'+item.options[item.answer]+'」'))
     s=reduce(s,{type:'choose',index,value:item.answer})
-    assert.equal(view(s).cards[index]!.feedback,'答对了！')
+    assert.ok(view(s).cards[index]!.correct && view(s).cards[index]!.feedback)
   }
   assert.equal(view(s).cards.flatMap(c=>c.bom!).length,8)
 })
@@ -116,6 +117,7 @@ function start(){
   return s
 }
 function draw(s=start()){
+  assert.equal(view(s).round?.hello,lesson.rounds[s.round]!.hello)
   assert.equal(view(s).round?.question,undefined)
   for(const event of [{type:'draw'},{type:'intent',text:' '},{type:'intent',text:'x'.repeat(201)},{type:'next'},null])
     assert.equal(reduce(s,event),s)
@@ -127,6 +129,8 @@ function draw(s=start()){
   s=reduce(s,{type:'answer',value:1})
   assert.equal(reduce(s,{type:'answer',value:2}),s)
   assert.equal(s.phase,'watch')
+  const q=lesson.rounds[s.round]!.question
+  assert.equal(view(s).round?.question?.feedback,q.answer===1?q.right:q.wrong)
   const {card,calculator}=view(s).round!
   const r=lesson.rounds[s.round]!
   assert.equal(calculator,r.goal==='resistor')

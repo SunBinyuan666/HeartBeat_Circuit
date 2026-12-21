@@ -1,14 +1,14 @@
 import Anthropic from '@anthropic-ai/sdk'
 import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod'
-import type { Provider, Reason } from '../provider.ts'
+import { messages, type Provider, type Reason } from '../provider.ts'
 
-function request({ system, user, schema }: Parameters<Provider>[0]) {
+function request({ system, user, history, schema }: Parameters<Provider>[0]) {
   const format = zodOutputFormat(schema)
   return {
     model: 'claude-opus-5-5',
     max_tokens: 16000,
     system,
-    messages: [{ role: 'user' as const, content: user }],
+    messages: messages(user, history),
     output_config: {
       effort: 'low' as const,
       format: {

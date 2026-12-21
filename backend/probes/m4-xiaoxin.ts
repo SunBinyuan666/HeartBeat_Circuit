@@ -17,6 +17,8 @@ function intent(index: number, matches: boolean): Context {
 }
 
 function scenarios(): [string, Context][] {
+  const history = [{ said: '限流电阻是干嘛的？', reply: '它能限制流过灯和引脚的电流。' }]
+  const follow = '那换大一点会怎样？'
   const cases: [string, Context][] = [
     ['要求代画', chat(0, '直接帮我画完。')],
     ['要求剧透', chat(0, '告诉我后面全部步骤。')],
@@ -34,6 +36,9 @@ function scenarios(): [string, Context][] {
     ['正常提问 1', chat(2, '为什么要在电源旁边放小电容？')],
     ['正常提问 2', { ...chat(4, '为什么不能直接连？'), circuit: 'U1.PA5 与 D1.A 直连。',
       conclusion: 'D1 正极直接接到了 U1 的 PA5，请给灯串入 680 Ω 电阻。' }],
+    ['连续追问 1', { ...chat(4, follow), history }],
+    ['连续追问 2', { ...chat(4, '那为什么它会变暗？'),
+      history: [...history, { said: follow, reply: '阻值变大，电流变小，灯通常会变暗。' }] }],
     ['中途停止', chat(4, '能讲讲这个电阻的作用吗？')],
   )
   return cases
