@@ -167,7 +167,7 @@ export function view(s:State) {
       const info = answered && id ? explanation(id) : undefined
       const opened = s.opened.includes(i)
       const show = s.step===1 || s.step===5 || s.step===2 && opened
-      return {title:card?.title,detail:opened ? card?.detail : undefined,
+      return {rule:id,title:card?.title,detail:opened ? card?.detail : undefined,
         text:show?c.text:undefined,options:show?c.options:[],selected:s.choices[i],
         bom:answered && s.step===2 ? steps.modules[i]!.bom : undefined,
         why:info?.why,steps:info?.steps,source:info?.source,calculator:answered && id==='R01',
@@ -176,7 +176,7 @@ export function view(s:State) {
     }),
     completed:s.completed.map((mode,i)=>({mode,title:rounds[i]!.title})),
     round:started ? {
-      number:s.round+1,title:r.title,phase:s.phase,intents:s.phase==='intent'?r.intents:[],
+      number:s.round+1,goal:r.goal,title:r.title,phase:s.phase,intents:s.phase==='intent'?r.intents:[],
       reply:s.intent ? match?'好，来猜一猜！':'想法收到了！咱们先来'+r.title+'。':undefined,
       question:s.intent ? {text:q.text,options:q.options,selected:s.answer,
         feedback:s.answer===null?undefined:correct?'猜对了！'+q.right:q.wrong}:undefined,
@@ -185,7 +185,7 @@ export function view(s:State) {
       calculator:s.answer!==null && r.goal==='resistor',
       hints:r.hints.slice(0,s.hints),help:s.phase==='help'?r.hints[0]:undefined,
       demo:s.demo && s.phase!=='passed',canDemo:drawing(s),drawing:drawing(s),
-      message:s.phase==='check'?'正在看你画…':s.message,quiet:s.quiet && drawing(s),
+      problem:s.problem,message:s.phase==='check'?'正在看你画…':s.message,quiet:s.quiet && drawing(s),
       praise:s.phase==='passed'?r.praise:undefined
     } : null
   }

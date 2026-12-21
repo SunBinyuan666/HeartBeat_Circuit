@@ -91,13 +91,13 @@ export class EdaAdapter {
     }
   }
 
-  async locate(designator:string) {
+  async locate(primitiveIds:string[],pageId?:string):Promise<{located:boolean;missing?:boolean}> {
+    if (!primitiveIds.length) return {located:false,missing:true}
     try {
-      if (await this.read<boolean>(scripts.locate,{designator}) === true) return {located:true} as const
+      return await this.read(scripts.locate,{primitiveIds:[...new Set(primitiveIds)],pageId})
     } catch {
-      // 定位不可用时保留手动查找入口。
+      return {located:false}
     }
-    return {located:false, fallback:'复制位号 ' + designator} as const
   }
 
   async demonstrateResistor(input:Demo) {

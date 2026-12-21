@@ -47,8 +47,11 @@ export function checks(c:Circuit) {
   }
   const lamps = ()=>select(lamp)
 
+  const controllers = ()=>select(p=>/STM32/i.test(model(p)))
+  const keys = ()=>select(p=>/^(SW|KEY|S\d)/i.test(ref(p)) || /TS-|按键|KEY|SWITCH/i.test(model(p)))
+  const ground = (q:Pin)=>pinName(q).startsWith('VSS')
   function mcu() {
-    const models = select(p=>/STM32/i.test(model(p)))
+    const models = controllers()
     const ok = models.filter(p=>/STM32F103C8T6(?![A-Z0-9])/i.test(model(p)))
     if (ok.length>1) return problem('dup_mcu',ok.map(ref).join('、')+' 都是主控，只留一颗 STM32F103C8T6。',...ok)
     if (ok.length) return pass
@@ -64,10 +67,10 @@ export function checks(c:Circuit) {
       const name = q.name
       const n = net(q)
       if (high(n)) used.add(n)
-      const ground = pinName(q).startsWith('VSS')
-      if (ground ? low(n) : high(n)) continue
-      const target = ground ? 'GND' : '3V3'
-      if (ground ? high(n) : low(n)) return problem('power_swapped',u+' 的 '+name+' 接反了，请接到 '+target+'。',chip!)
+      const gnd = ground(q)
+      if (gnd ? low(n) : high(n)) continue
+      const target = gnd ? 'GND' : '3V3'
+      if (gnd ? high(n) : low(n)) return problem('power_swapped',u+' 的 '+name+' 接反了，请接到 '+target+'。',chip!)
       if (names(n).length) return problem('power_name',u+' 的 '+name+' 接到了 '+names(n).join('、')+'，请把电源名改成 '+target+'。',chip!)
       open.push(name)
     }
@@ -127,6 +130,7 @@ export function checks(c:Circuit) {
     }
     return low(y) ? pass : missing(id+' 负极还要接到 GND。')
   }
+  const pullDown = (p:Part)=>ohms(p)>=1000 && ohms(p)<=100000
   function boot0() {
     const n = signal('BOOT0')
     const bad = across(n,on(n)).find(short)
@@ -134,47 +138,46 @@ export function checks(c:Circuit) {
     const down = across(n,low)
     if (high(n) || !low(n) && !down.length && across(n,high).length)
       return problem('boot0_high',u+' 的 BOOT0 被拉高了，请改为接地或用 10 kΩ 下拉。',chip!)
-    return low(n) || down.some(r=>ohms(r)>=1000 && ohms(r)<=100000) ? pass :
+    return low(n) || down.some(pullDown) ? pass :
       missing(u+' 的 BOOT0 需要直接接地或经 1 到 100 kΩ 电阻接地。')
   }
   function reset() {
     const n = signal('NRST')
     if (low(n)) return problem('nrst_low',u+' 的 NRST 直接接地，芯片会一直处在复位状态。',chip!)
-    const keys = select(p=>/^(SW|KEY|S\d)/i.test(ref(p)) || /TS-|按键|KEY|SWITCH/i.test(model(p))).filter(p=>touches(p,n))
-    const bad = keys.find(p=>reaches(p,high))
+    const switches = keys().filter(p=>touches(p,n))
+    const bad = switches.find(p=>reaches(p,high))
     if (bad) return problem('key_high',ref(bad)+' 把 '+u+' 的 NRST 接到了 3V3，请把电源端改接 GND。',bad)
     const need = []
-    if (!keys.some(p=>reaches(p,low))) need.push('按键')
+    if (!switches.some(p=>reaches(p,low))) need.push('按键')
     if (!select(small).some(p=>touches(p,n) && reaches(p,low))) need.push('100 nF 电容')
     return need.length ? missing(u+' 的 NRST 和 GND 之间还缺'+need.join('和')+'。') : pass
+  }
+  function connector() {
+    const required = [high,low,on(signal('PA13')),on(signal('PA14'))]
+    const candidates = select(p=>/^(J|H|P\d|CN)/i.test(ref(p)))
+    return candidates.map(part=>{
+      const pins = required.map(test=>part.pins.find(q=>test(net(q))))
+      const connected = pins.map((q,i)=>!!q && pins.indexOf(q)===i)
+      return {part,connected,count:connected.filter(Boolean).length}
+    }).sort((a,b)=>b.count-a.count)[0]
   }
   function swd() {
     const a = signal('PA13'), b = signal('PA14')
     if (on(a)(b) || [a,b].some(n=>low(n)||high(n))) return problem('swd_short',u+' 的 PA13、PA14 不能互连或直接接电源、地。',chip!)
     if (names(a).includes('SWCLK') || names(b).includes('SWDIO'))
       return problem('swd_swapped',u+' 的下载信号接反了，PA13 接 SWDIO，PA14 接 SWCLK。',chip!)
-    const connectors = select(p=>/^(J|H|P\d|CN)/i.test(ref(p)))
-    const required = [high,low,on(a),on(b)]
+    const best = connector()
+    if (best?.count===4) return pass
     const labels = ['3V3','GND','PA13（SWDIO）','PA14（SWCLK）']
-    let best = '', need = labels
-    for (const p of connectors) {
-      const pins = required.map(test=>p.pins.find(q=>test(net(q))))
-      if (pins.every(Boolean) && new Set(pins).size===4) return pass
-      const open = labels.filter((_,i)=>!pins[i] || pins.indexOf(pins[i])!==i)
-      if (!best || open.length<need.length) {
-        best = ref(p)
-        need = open
-      }
-    }
-    return missing((best || '下载口')+' 还缺 '+need.join('、')+'，请把四条线接到同一接插件的不同引脚。')
+    const need = labels.filter((_,i)=>!best?.connected[i])
+    return missing((best ? ref(best.part) : '下载口')+' 还缺 '+need.join('、')+'，请把四条线接到同一接插件的不同引脚。')
   }
-  return {chip,u,io,signal,low,touches,reaches,across,lamps,mcu,power,decoupling,led,boot0,reset,swd}
+  return {chip,u,io,controllers,keys,ground,connector,pullDown,signal,high,low,on,touches,reaches,across,lamps,mcu,power,decoupling,led,boot0,reset,swd}
 }
 
 export {anode,cap,cathode,model,ohms,pinName,rail,ref,resistor,small,supply}
 export const unknownChip = '认不出主控的引脚，请从元件库换一颗 STM32F103C8T6（立创编号 C8734）。'
-export function checkGoal(goal:typeof goals[number],c:Circuit):Result {
-  const check = checks(c)
+export function checkGoal(goal:typeof goals[number],c:Circuit,check=checks(c)):Result {
   if (!check.chip && !['mcu','decoupling','led'].includes(goal)) return missing(unknownChip)
   if (goal!=='led' && goal!=='resistor') return check[goal]()
   const results = check.lamps().map(d=>check.led(d,goal))

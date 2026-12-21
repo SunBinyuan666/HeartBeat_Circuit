@@ -119,17 +119,6 @@ return rows.map(row => ({...row, primitives:row.primitives.map(p => ({
   ...p, designator:p.designator || names.get(p.primitiveId) || null
 }))}))
 `
-export const locate = current + `
-const {designator} = __CLI__.args
-const {primitiveId} = unwrap(await eda.sch_SourcePrimitiveComponent.get({...ctx,designator}))
-if (!primitiveId) return false
-await ensurePage()
-await eda.sch_SelectControl.doSelectPrimitives([primitiveId])
-const bounds = await eda.dmt_EditorControl.zoomToSelectedPrimitives()
-const ids = await eda.sch_SelectControl.getAllSelectedPrimitives_PrimitiveId()
-return !!bounds && ids.includes(primitiveId)
-`
-
 export const snapshot = current + `
 const parts = await eda.sch_PrimitiveComponent.getAll(undefined,false)
 return parts.map(p => ({designator:p.getState_Designator(), x:p.getState_X(),
@@ -307,7 +296,7 @@ return await readPages(projectId)
 `
 
 // 只改画布。一次调用内完成切页、写入和回读，避免网表接口触发保存。
-const canvas = consistent + read + `
+const pageControl = consistent + `
 const projectId = (await eda.dmt_Project.getCurrentProjectInfo())?.uuid
 if (!projectId) return null
 const components = eda.sch_PrimitiveComponent
@@ -329,6 +318,34 @@ async function selectPage(pageId) {
   await ensure(pageId)
   return pageId
 }
+`
+
+export const locate = pageControl + `
+const {primitiveIds,pageId} = __CLI__.args
+const active = await eda.dmt_SelectControl.getCurrentDocumentInfo()
+const page = await selectPage(pageId ?? (active?.documentType===1 ? active.uuid : undefined))
+// 选中列表里的导线会换编号、按拐角拆成几段，还带上网络名标签，所以导线按经过的坐标点核对。
+const points = w=>{
+  const line = w.getState_Line().flat()
+  return line.flatMap((x,i)=>i%2 ? [] : [x+','+line[i+1]])
+}
+const lines = new Map((await wires.getAll()).map(w=>[w.getState_PrimitiveId(),points(w)]))
+const live = new Set((await components.getAll(undefined,false)).map(p=>p.getState_PrimitiveId()))
+if (!primitiveIds.every(id=>live.has(id) || lines.has(id))) return {located:false,missing:true}
+await ensure(page,false)
+const selection = eda.sch_SelectControl
+await selection.clearSelected?.()
+await selection.doSelectPrimitives(primitiveIds)
+const bounds = await eda.dmt_EditorControl.zoomToSelectedPrimitives()
+const selected = (await selection.getAllSelectedPrimitives())
+  .filter(p=>p.getState_PrimitiveType()!=='Attribute')
+  .flatMap(p=>p.getState_PrimitiveType()==='Wire' ? points(p) : p.getState_PrimitiveId())
+const wanted = primitiveIds.flatMap(id=>lines.get(id) ?? id)
+await ensure(page,false)
+return {located:!!bounds && wanted.every(x=>selected.includes(x)) && selected.every(x=>wanted.includes(x))}
+`
+
+const canvas = pageControl + read + `
 async function snapshot() {
   const parts = (await components.getAll(undefined,false)).filter(p=>p.getState_ComponentType?.()!=='sheet').map(p=>{
     const device = p.getState_Device?.() ?? p.getState_Component?.()

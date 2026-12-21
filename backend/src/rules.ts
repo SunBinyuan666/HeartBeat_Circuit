@@ -74,6 +74,7 @@ function record(c:Circuit,queries:Query[]):Circuit {
     return value
   }
   return {
+    pageOf:c.pageOf,
     get parts(){return read(b=>b.parts)},
     named:name=>read(b=>b.named(name)),
     select:test=>read(b=>b.select(test)),

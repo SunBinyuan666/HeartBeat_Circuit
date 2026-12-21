@@ -258,10 +258,39 @@ test('保存探针分别改动和保存当前文档，PCB 使用文档 uuid',asy
     assert.deepEqual(calls,pcb?['line','doc']:['wire','sch'])
   }
 })
-test('选中回读失败、位号不存在均降级',async()=>{
-  assert.deepEqual(await editor().adapter.locate('D1'),{located:true})
-  assert.deepEqual(await editor('select').adapter.locate('D1'),{located:false,fallback:'复制位号 D1'})
-  assert.equal((await editor().adapter.locate("注入'")).located,false)
+test('从 PCB 切页，只读选中元件和导线，导线换编号、拆段后按坐标核对',async()=>{
+  const {adapter,eda,parts,events,reads}=editor()
+  const doc=eda.dmt_SelectControl.getCurrentDocumentInfo()
+  doc.documentType=3
+  const ids=[parts[0]!.id,'w1']
+  Object.assign(eda.dmt_EditorControl,{
+    openDocument:(id:string)=>{events.push(id);return id},
+    waitForDocumentReady:(uuid:string)=>Object.assign(doc,{uuid,documentType:1})
+  })
+  let selected:string[]=[]
+  // 真机的选中列表给导线另一套编号，并附带网络名标签。
+  const pick=(ids:string[])=>ids.flatMap(id=>{
+    const wire=eda.sch_PrimitiveWire.getAll().find((w:any)=>w.getState_PrimitiveId()===id)
+    // 按拐角拆成一段一段。
+    const line:number[]=wire?.getState_Line().flat() ?? []
+    const segments=Array.from({length:Math.max(0,line.length/2-1)},(_,i)=>line.slice(i*2,i*2+4))
+    const item=(type:string,key:string,line?:number[])=>({getState_PrimitiveType:()=>type,getState_PrimitiveId:()=>key,
+      getState_Line:()=>line})
+    return wire ? [item('Attribute','标签'),...segments.map(line=>item('Wire','另一套',line))] : [item('Component',id)]
+  })
+  Object.assign(eda.sch_SelectControl,{
+    doSelectPrimitives:(ids:string[])=>{selected=ids},
+    getAllSelectedPrimitives:()=>pick(selected.toReversed())
+  })
+  assert.deepEqual(await adapter.locate(ids,'other'),{located:true})
+  assert.deepEqual(selected,ids)
+  assert.deepEqual(events,['other'])
+  for (const actual of [['w1'],[...ids,'多选的']]) {
+    Object.assign(eda.sch_SelectControl,{getAllSelectedPrimitives:()=>pick(actual)})
+    assert.deepEqual(await adapter.locate(ids),{located:false})
+  }
+  assert.deepEqual(await adapter.locate(["注入'"]),{located:false,missing:true})
+  assert.deepEqual(reads,[])
 })
 test('按脚号布线且先查重',async()=>{
   const {adapter,events,lines} = editor()

@@ -1,6 +1,6 @@
 {
   "name": "@heartbeat-circuit/backend",
-  "version": "0.1.0",
+  "version": "0.5.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -20,7 +20,8 @@
     "m0:8": "node probes/m0-8-xiaoxin.ts",
     "m4": "node probes/m4-xiaoxin.ts",
     "m5:quotes": "node probes/m5-quotes.ts",
-    "m6": "node probes/m6-demo.ts"
+    "m6": "node probes/m6-demo.ts",
+    "m6:locate": "node probes/m6-locate.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.23.0",

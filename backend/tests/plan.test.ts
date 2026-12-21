@@ -4,6 +4,7 @@ import {buildCircuit,type RawCircuit} from '../src/circuit.ts'
 import {lesson} from '../src/lesson/content.ts'
 import {checkGoal,goals} from '../src/lesson/goals.ts'
 import {planGoal,type Plan} from '../src/lesson/plan.ts'
+import {sketch} from '../src/lesson/sketch.ts'
 import {runRules} from '../src/rules.ts'
 import {board,faults} from './board.ts'
 
@@ -67,6 +68,30 @@ test('空白图逐回合对照参考板，八回合全过，规则零问题',()=
   assert.deepEqual(runRules(c).issues,[])
   assert.equal(c.parts.length,10)
   assert.equal(raw.pages[0]!.wires.length,36)
+})
+test('未读和空图全虚，逐回合按示范画图，只有已画部分变实',()=>{
+  const raw=empty()
+  const blank=sketch(undefined)
+  assert.deepEqual(sketch(buildCircuit(raw)),blank)
+  assert.equal(Object.keys(blank.parts).length,10)
+  assert.ok(Object.values(blank.parts).every(p=>!p.present && !p.ids.length))
+  assert.ok(Object.values(blank.links).every(l=>!l.on))
+  assert.ok(Object.values(blank.goals).every(g=>g.status==='incomplete'))
+  const done=new Set<Goal>()
+  for (const goal of goals) {
+    draw(raw,goal)
+    done.add(goal)
+    const s=sketch(buildCircuit(raw))
+    assert.equal(s.goals[goal].status,'pass')
+    for (const [slot,p] of Object.entries(s.parts)) {
+      assert.equal(p.present,done.has(p.goal),slot)
+      assert.deepEqual(p.ids,p.present?[slot]:[])
+    }
+    for (const [name,l] of Object.entries(s.links)) assert.equal(l.on,done.has(l.goal),name)
+    assert.ok(!('bypass' in s.links))
+  }
+  raw.pages[0]!.parts=[]
+  assert.deepEqual(sketch(buildCircuit(raw)),blank)
 })
 test('物料清单按位号展开，数量、立创编号和八回合实际放置一致',()=>{
   const raw=empty()

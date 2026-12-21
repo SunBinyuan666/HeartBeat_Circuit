@@ -9,6 +9,7 @@ export type Net = string|null
 
 export function buildCircuit(raw:RawCircuit) {
   const parts = raw.pages.flatMap(p=>p.parts)
+  const pages = new Map<string,RawCircuit['pages'][number]>()
   const positions = new Map<string,string>()
   const graph = new Map<string,{id:string; nodes:string[]}[]>()
   const label = (net:string|null) => net && !net.startsWith('$') ? '#'+net.toUpperCase() : ''
@@ -20,6 +21,7 @@ export function buildCircuit(raw:RawCircuit) {
     }
   }
   raw.pages.forEach((page,i)=>{
+    for (const p of [...page.parts,...page.wires,...page.ports]) pages.set(p.primitiveId,page)
     const at = (x:number,y:number)=>i+':'+x+','+y
     for (const w of page.wires) {
       const nodes = w.points.map(p=>at(p[0]!,p[1]!))
@@ -80,6 +82,6 @@ export function buildCircuit(raw:RawCircuit) {
     return []
   }
   const select = (test:(p:Part)=>boolean)=>parts.filter(test)
-  return {parts,select,net,names,pins,path,named}
+  return {parts,select,net,names,pins,path,named,pageOf:(id:string)=>pages.get(id)}
 }
 export type Circuit = ReturnType<typeof buildCircuit>
