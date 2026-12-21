@@ -10,6 +10,8 @@ const api: Panel = {
   testAI: () => ipc.invoke('testAI'),
   stopTest: () => ipc.send('stopTest'),
   demo: (action, revision) => ipc.send(`demo:${action}`, { revision }),
+  locate: (key) => ipc.send('locate', key),
+  copyRef: () => ipc.send('copyRef'),
   lesson: (event) => ipc.send('lesson', event),
   read: () => ipc.invoke('read'),
   subscribe(listener) {

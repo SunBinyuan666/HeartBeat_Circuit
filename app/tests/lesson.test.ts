@@ -115,9 +115,15 @@ test('首页走到完成，错误三次提示，重启续学，档案保留', as
       expect(snap().current?.cards[index].calculator).toBe(index === 0)
     }
     send('next')
-    send('fix')
     page.parts = good.pages[0].parts
     page.wires.pop()
+    c.save()
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(snap().current?.step).toBe(6)
+    expect(snap().resolved).toEqual([snap().report?.issues[0].id])
+    expect(snap().report?.issues).toHaveLength(3)
+    expect(snap().sketch.links.bypass).toBeUndefined()
+    send('fix')
     await scan('review')
     expect(snap().current?.message).toBe('还剩 2 处')
     board = good
@@ -341,14 +347,148 @@ test.each([false, true])('整图超时后重试，迟到的结果无效，DRC �
   c.tick()
   expect(snap().error).toContain('超时')
   send('scan')
-  await Promise.resolve()
-  await Promise.resolve()
+  expect(read).toHaveBeenCalledOnce()
+  late.resolve(blank)
+  await vi.waitFor(() => expect(snap().checking).toBe(false))
   expect(snap().report?.warnings).toBe(1)
   expect(snap().current?.step).toBe(blocked ? 4 : 7)
   expect(snap().report?.issues.length).toBe(Number(blocked))
-  const before = snap()
-  late.resolve(blank)
-  await late.promise
-  expect(snap()).toEqual(before)
+  expect(read).toHaveBeenCalledTimes(2)
   expect(drc).toHaveBeenCalledTimes(1)
+})
+
+test('静默读只更新示意，不计次数，工程不符或失败时不显示旧图', async () => {
+  const saved = progress()
+  const before = structuredClone(saved.state)
+  const read = vi.fn(async (): Promise<RawCircuit> => ({ ...fixture.raw, projectId: 'a' }))
+  const save = vi.fn()
+  const c = controller({ load: () => saved, save }, read, vi.fn())
+  const snap = () => c.snapshot().lesson
+  c.connect({ ...connected, projectId: 'b' })
+  c.dispatch({ revision: snap().revision, action: { type: 'resume' } })
+  await Promise.resolve()
+  expect(read).not.toHaveBeenCalled()
+  read.mockRejectedValueOnce(Error('失败'))
+  c.connect(connected)
+  await new Promise((resolve) => setImmediate(resolve))
+  expect(read).toHaveBeenCalledOnce()
+  expect(snap().error).toBe('')
+  expect(snap().sketch.parts.U1.present).toBe(false)
+  c.connect({ kind: 'connecting' })
+  c.connect(connected)
+  const revision = snap().revision
+  await new Promise((resolve) => setImmediate(resolve))
+  const { sketch } = snap()
+  expect(sketch.parts.D1.present).toBe(true)
+  expect(snap().sketch).toBe(sketch)
+  expect(snap().revision).toBe(revision)
+  expect(saved.state).toEqual(before)
+  expect(save).toHaveBeenCalledOnce()
+  c.connect({ kind: 'connecting' })
+  expect(snap().sketch.parts.D1.present).toBe(false)
+})
+
+test('跨页问题仅选首个目标所在页，拒绝裸图元编号，失败提供实际位号，定位与读图互斥', async () => {
+  const saved = progress()
+  const raw: RawCircuit = { ...structuredClone(fixture.raw), projectId: 'a' }
+  const page = raw.pages[0]
+  page.id = 'first'
+  const led = page.parts.find((p) => p.designator === 'D1')
+  if (!led) throw Error()
+  led.designator = 'LED12'
+  const part = led.primitiveId
+  const wire = page.wires[0].primitiveId
+  raw.pages.push({
+    id: 'second',
+    parts: [],
+    ports: [],
+    wires: [{ primitiveId: 'far', net: null, points: [] }],
+  })
+  const issue = {
+    id: 'DRC:short',
+    rule: 'DRC' as const,
+    title: '短接',
+    message: '',
+    primitiveIds: [wire, 'far', part],
+  }
+  saved.state = {
+    ...initial(),
+    step: 6,
+    round: 7,
+    choices: [],
+    completed: Array(8).fill('demo'),
+    report: { issues: [issue], at: 0, warnings: 0 },
+  }
+  const focus = vi.fn(
+    async (_ids: string[], _page?: string): Promise<{ located: boolean; missing?: boolean }> => ({
+      located: true,
+    }),
+  )
+  const read = vi.fn(async () => raw)
+  const c = controller(
+    { load: () => saved, save: vi.fn() },
+    read,
+    vi.fn(),
+    Date.now,
+    undefined,
+    undefined,
+    focus,
+  )
+  const snap = () => c.snapshot().lesson
+  c.connect(connected)
+  c.dispatch({ revision: snap().revision, action: { type: 'resume' } })
+  await new Promise((resolve) => setImmediate(resolve))
+  for (const key of [part, wire, 'constructor', '__proto__', 'unknown']) await c.locate(key)
+  expect(focus).not.toHaveBeenCalled()
+  await c.locate(issue.id)
+  expect(focus).toHaveBeenCalledExactlyOnceWith([wire, part], 'first')
+  focus.mockRejectedValueOnce(Error())
+  await c.locate('D1')
+  expect(focus).toHaveBeenLastCalledWith([part], 'first')
+  expect(snap().location?.ref).toBe('LED12')
+  focus.mockResolvedValueOnce({ located: false, missing: true })
+  await c.locate('D1')
+  expect(snap().location?.message).toContain('图上已经没有它了')
+  const pending = Promise.withResolvers<{ located: boolean }>()
+  focus.mockReturnValueOnce(pending.promise)
+  const locate = c.locate('D1')
+  c.save()
+  await Promise.resolve()
+  expect(read).toHaveBeenCalledOnce()
+  pending.resolve({ located: true })
+  await locate
+  expect(read).toHaveBeenCalledTimes(2)
+  expect(snap().location).toBeUndefined()
+})
+
+test('已过回合丢线仅提示，静默预览与手动检查排队，补好后清除', async () => {
+  const saved = progress()
+  Object.assign(saved.state, { round: 2, completed: ['demo', 'independent'] })
+  const good = { ...fixture.raw, projectId: 'a' }
+  const bad = structuredClone(good)
+  bad.pages[0].wires = bad.pages[0].wires.filter((w) => w.points[0][1] !== 535)
+  const pending = Promise.withResolvers<RawCircuit>()
+  const read = vi
+    .fn(async (): Promise<RawCircuit> => good)
+    .mockReturnValueOnce(pending.promise)
+    .mockResolvedValueOnce(bad)
+  const c = controller({ load: () => saved, save: vi.fn() }, read, vi.fn())
+  const snap = () => c.snapshot().lesson
+  const send = (type: string) => c.dispatch({ revision: snap().revision, action: { type } })
+  c.connect(connected)
+  send('resume')
+  await Promise.resolve()
+  send('manual')
+  expect(read).toHaveBeenCalledOnce()
+  pending.resolve(good)
+  await new Promise((resolve) => setImmediate(resolve))
+  expect(snap().lost).toEqual(['接电源'])
+  expect(snap().lostTargets).toEqual(['U1'])
+  expect(snap().current?.round?.goal).toBe('decoupling')
+  expect(saved.state.completed).toEqual(['demo', 'independent', 'independent'])
+  send('next')
+  c.connect({ kind: 'connecting' })
+  c.connect(connected)
+  await new Promise((resolve) => setImmediate(resolve))
+  expect(snap().lost).toEqual([])
 })

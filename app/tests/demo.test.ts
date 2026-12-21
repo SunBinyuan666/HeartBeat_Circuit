@@ -44,6 +44,7 @@ function setup(start: 'draw' | 'home' | 'first' = 'draw') {
     Date.now,
     drc,
     editor,
+    board.locate,
   )
   const snap = () => c.snapshot().lesson
   const send = (type: string) => c.dispatch({ revision: snap().revision, action: { type } })
@@ -68,7 +69,8 @@ test('不必求助就能示范，写图时不检查，成功后撤销，重新�
   expect(c.material()).toBeNull()
   expect(c.snapshot().nextCheckAt).toBeNull()
   await wait(150)
-  expect(read).toHaveBeenCalledOnce()
+  // 恢复进度时静默读一次，示范前再读最新画布。
+  expect(read).toHaveBeenCalledTimes(2)
   expect(editor.draw).toHaveBeenCalledOnce()
   expect(snap().completed[0].mode).toBe('demo')
   expect(snap().current?.round?.message).toContain('示范完成')
@@ -273,4 +275,35 @@ test('新建等待上限 75 秒，过期和伪造请求无效，可重试只新�
   expect(snap().current?.step).toBe(1)
   expect(snap().busy).toBeUndefined()
   expect(read).not.toHaveBeenCalled()
+})
+
+test('示范与自动演示时禁用定位，结束后按图元定位，删除后提示刷新', async () => {
+  const { c, send, demo, env, snap } = setup()
+  send('demo')
+  await wait(150)
+  await c.locate('U1')
+  expect(JSON.parse(env.XINDONG_FAKE_LOCATE ?? '')).toEqual({
+    pageId: 'P1',
+    primitiveIds: snap().sketch.parts.U1.ids,
+  })
+  delete env.XINDONG_FAKE_LOCATE
+  send('next')
+  const dispatch = (action: object) => c.dispatch({ revision: snap().revision, action })
+  dispatch({ type: 'intent', text: '接电源' })
+  dispatch({ type: 'answer', value: 0 })
+  send('draw')
+  send('demo')
+  await c.locate('U1')
+  expect(env.XINDONG_FAKE_LOCATE).toBeUndefined()
+  await wait(150)
+  demo('auto')
+  await c.locate('U1')
+  expect(env.XINDONG_FAKE_LOCATE).toBeUndefined()
+  await wait(6000)
+  env.XINDONG_FAKE_LOCATE_ERROR = '1'
+  await c.locate('D1')
+  expect(snap().location?.ref).toBe('D1')
+  delete env.XINDONG_FAKE_CIRCUIT
+  await c.locate('D1')
+  expect(snap().location?.message).toContain('图上已经没有它了')
 })

@@ -2,7 +2,16 @@ import { spawn } from 'node:child_process'
 import { statSync } from 'node:fs'
 import { basename, isAbsolute, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { app, BrowserWindow, ipcMain, type Rectangle, safeStorage, screen, shell } from 'electron'
+import {
+  app,
+  BrowserWindow,
+  clipboard,
+  ipcMain,
+  type Rectangle,
+  safeStorage,
+  screen,
+  shell,
+} from 'electron'
 import { createProvider } from '../../../backend/src/ai/provider.ts'
 import { classifyDrc, type EdaAdapter } from '../../../backend/src/eda/adapter.ts'
 import { createPractice, openPractice } from '../../../backend/src/eda/practice.ts'
@@ -46,7 +55,7 @@ function launch() {
 function start() {
   const file = join(app.getPath('userData'), 'settings.json')
   const vault = keys(app.getPath('userData'), safeStorage)
-  let adapter: Partial<Pick<EdaAdapter, 'readCircuit' | 'runDrc' | 'draw' | 'undo'>> = {}
+  let adapter: Partial<Pick<EdaAdapter, 'readCircuit' | 'runDrc' | 'draw' | 'undo' | 'locate'>> = {}
   const board = fake ? fakeEda() : undefined
   const store = storage(app.getPath('userData'))
   const course = board
@@ -57,6 +66,7 @@ function start() {
         Date.now,
         async () => classifyDrc(JSON.parse(process.env.XINDONG_FAKE_DRC ?? '[]')),
         board,
+        board.locate,
       )
     : controller(
         store,
@@ -89,6 +99,7 @@ function start() {
             return adapter.undo(items)
           },
         },
+        async (ids, page) => (await adapter.locate?.(ids, page)) ?? { located: false },
       )
   const talk = conversation(course.material, send, (vendor) => {
     const key = vendor === 'codex' ? undefined : vault.read(vendor)
@@ -250,6 +261,10 @@ function start() {
     send()
   })
   const commands = {
+    copyRef() {
+      const ref = state.lesson.location?.ref
+      if (ref) clipboard.writeText(ref)
+    },
     stop: talk.stop,
     stopTest: talk.stopTest,
     close: () => win.close(),
@@ -286,6 +301,9 @@ function start() {
       if (trusted(e, args, 1)) course.demo(action, args[0])
     })
   }
+  ipcMain.on('locate', (e, ...args) => {
+    if (trusted(e, args, 1) && typeof args[0] === 'string') void course.locate(args[0])
+  })
   ipcMain.on('lesson', (e, ...args) => {
     if (!trusted(e, args, 1)) return
     const action = course.dispatch(args[0])

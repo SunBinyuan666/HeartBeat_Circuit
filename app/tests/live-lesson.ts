@@ -174,7 +174,27 @@ try {
     found.status === 'problem' &&
     found.id === 'bypass' &&
     shorted.wires.some((w) => found.primitiveIds.includes(w.primitiveId))
+  assert.ok(found.status === 'problem')
+  await page.locator('.action [role=status] .locate').click()
+  const selected = async () =>
+    invoke<string[]>(
+      session,
+      // 选中列表里的导线换了编号，还按拐角拆段，按起点对回原编号。
+      `const wires = await eda.sch_PrimitiveWire.getAll()
+      const has = (w, [x, y]) => w.getState_Line().some((v, i, line) => i % 2 === 0 && v === x && line[i + 1] === y)
+      const ids = (await eda.sch_SelectControl.getAllSelectedPrimitives()).filter(p => p.getState_PrimitiveType() !== 'Attribute')
+        .map(p => p.getState_PrimitiveType() === 'Wire' ? wires.find(w => has(w, p.getState_Line())).getState_PrimitiveId() : p.getState_PrimitiveId())
+      return [...new Set(ids)]`,
+    )
+  const expected = [...new Set(found.primitiveIds)].sort()
+  const startLocate = Date.now()
+  while (JSON.stringify((await selected()).sort()) !== JSON.stringify(expected)) {
+    if (Date.now() - startLocate > 15000) throw Error('定位旁路后选中集合不符')
+    await delay(200)
+  }
+  report.旁路选中集合 = expected
   await delay(1500)
+  assert.equal((await page.evaluate(() => window.panel.read())).lesson.location, undefined)
   report.检查没有存盘 = before === (await hash())
   report.原理图保存触发ms = await checked(() => invoke(session, saveSchematic))
   const demo = page.getByRole('button', { name: '示范这一步', exact: true })

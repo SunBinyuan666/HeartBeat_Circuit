@@ -69,10 +69,53 @@ export function Why({
 export function Calculator() {
   const [input, setInput] = useState('680')
   const result = ledCurrent(input)
+  const level = result.ok ? result.level : 0
+  const hot = result.ok && result.milliamps > 8
   const slider = result.ok ? Math.max(100, Math.min(10000, result.ohms)) : 680
   return (
     <div className="learning calculator">
       <b>限流电阻计算器</b>
+      <svg
+        className={hot ? 'branch hot' : 'branch'}
+        viewBox="0 0 280 54"
+        role="img"
+        aria-label="PA5 经限流电阻和灯接地，流速和亮度随电流变化"
+      >
+        <title>灯支路 · 相对亮度</title>
+        <g stroke="currentColor" strokeWidth="2" fill="none">
+          <path d="M21 20H76M120 20H178M206 20H259M76 11h44v18H76z" />
+          <circle cx="192" cy="20" r="14" />
+          <circle
+            className="bulb"
+            fill="currentColor"
+            cx="192"
+            cy="20"
+            r="12"
+            opacity={Math.sqrt(level)}
+          />
+          {level > 0 && (
+            <path
+              className="flow"
+              d="M21 20H76M120 20H178M206 20H259"
+              style={{ animationDuration: `${2.4 / (1 + 6 * level)}s` }}
+            />
+          )}
+        </g>
+        <g fill="currentColor" textAnchor="middle">
+          <text x="21" y="50">
+            PA5
+          </text>
+          <text x="98" y="50">
+            R
+          </text>
+          <text x="192" y="50">
+            灯
+          </text>
+          <text x="259" y="50">
+            GND
+          </text>
+        </g>
+      </svg>
       <label>
         阻值（Ω）
         <input value={input} placeholder="680 或 1k" onChange={(e) => setInput(e.target.value)} />
@@ -101,9 +144,7 @@ export function Calculator() {
             </div>
           </>
         )}
-        <span className={!result.ok || result.milliamps > 8 ? 'warning' : undefined}>
-          {result.message}
-        </span>
+        <span className={!result.ok || hot ? 'warning' : undefined}>{result.message}</span>
       </output>
       <small>灯压降按 2.0 V 估算，亮度只是示意</small>
     </div>

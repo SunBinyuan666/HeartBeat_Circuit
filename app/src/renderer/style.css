@@ -576,3 +576,126 @@ input {
     max-height: none;
   }
 }
+
+.sketch {
+  color: var(--muted);
+  font-size: 13px;
+  text-anchor: middle;
+  dominant-baseline: central;
+  margin: 10px auto 0;
+  overflow: visible;
+}
+.sheet .sketch {
+  width: 100%;
+  margin: 24px auto;
+  max-width: 660px;
+  min-width: 270px;
+}
+.sketch text {
+  fill: currentColor;
+}
+.sketch .pins {
+  color: var(--muted);
+  font-weight: normal;
+}
+.sketch .part {
+  font-weight: bold;
+}
+.sketch rect,
+.trace {
+  stroke-width: 1.7;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  fill: none;
+}
+.sketch .part rect {
+  fill: var(--surface);
+  stroke: currentColor;
+}
+.trace:not(.flow) {
+  stroke: currentColor;
+}
+.sketch .off {
+  stroke-dasharray: 4 4;
+}
+.sketch .off:not(.fault) {
+  opacity: 0.75;
+}
+.sketch .on {
+  color: var(--green);
+}
+.sketch .fault {
+  color: var(--red);
+}
+.sketch .mark circle {
+  fill: var(--red);
+}
+.sketch .mark text {
+  color: var(--bg);
+}
+.sketch .target {
+  stroke: var(--orange);
+  stroke-dasharray: 6 4;
+  fill: color-mix(in srgb, var(--orange) 7%, transparent);
+}
+.sketch .lit {
+  color: var(--gold);
+}
+.sketch .lit rect,
+.branch .bulb {
+  filter: drop-shadow(0 0 5px currentColor);
+}
+.sketch .lit rect {
+  fill: #ffe477;
+  stroke: #ffc340;
+}
+.sketch .lit text {
+  color: #503300;
+}
+.sketch .flow {
+  stroke: #ffca28;
+  stroke-width: 3;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .sketch .on {
+    animation: connect 350ms ease-out;
+  }
+}
+@keyframes connect {
+  from {
+    opacity: 0.3;
+  }
+}
+.branch {
+  color: var(--muted);
+  margin-top: 10px;
+  font-size: 14px;
+}
+.branch .bulb {
+  color: var(--gold);
+}
+.branch.hot .bulb,
+.branch.hot .flow {
+  color: var(--red);
+  stroke: var(--red);
+}
+.locate {
+  margin: 4px 6px 4px 0;
+  padding: 4px 7px;
+  font-size: 13px;
+}
+.sketch .slot {
+  display: block;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  background: transparent;
+  border: 0;
+}
+.sketch .slot:is(:hover, :focus-visible) {
+  outline: 2px solid var(--gold);
+  outline-offset: -2px;
+}
+.sketch .mark {
+  pointer-events: none;
+}

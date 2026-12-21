@@ -22,6 +22,8 @@ async function start() {
       XINDONG_FAKE_DRAW_ERROR: '',
       XINDONG_FAKE_CIRCUIT: '',
       XINDONG_FAKE_DRC: '[]',
+      XINDONG_FAKE_LOCATE: '',
+      XINDONG_FAKE_LOCATE_ERROR: '',
       XINDONG_FAKE_MANUAL: '',
       XINDONG_SLOW_READ: '0',
       XINDONG_USER_DATA: data,
@@ -51,7 +53,7 @@ async function source(ai) {
     ai,
   )
 }
-async function narrow(name, target) {
+async function narrow(name, target, prefix = target ? 'm5' : 'm6') {
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(360, 760))
   await page.waitForFunction(() => innerWidth === 360)
   if (target) await target.scrollIntoViewIfNeeded()
@@ -62,7 +64,48 @@ async function narrow(name, target) {
       ),
     ),
   )
-  await shot(name, target ? 'm5' : 'm6')
+  await shot(name, prefix)
+}
+const sketch = () => page.locator('.lesson .sketch')
+async function visual(name) {
+  await narrow(name, sketch(), 'm6v')
+  assert.ok(
+    await sketch()
+      .locator('text')
+      .evaluateAll((nodes) =>
+        nodes.every(
+          (node) => Number.parseFloat(getComputedStyle(node).fontSize) * node.getScreenCTM().a >= 11,
+        ),
+      ),
+  )
+}
+async function checkLocate() {
+  const d1 = button('在嘉立创里看 D1')
+  await d1.click()
+  await page.evaluate(() => window.panel.read())
+  const id = fixture.raw.pages[0].parts.find((p) => p.designator === 'D1').primitiveId
+  assert.deepEqual(await app.evaluate(() => JSON.parse(process.env.XINDONG_FAKE_LOCATE).primitiveIds), [
+    id,
+  ])
+  await app.evaluate(() => {
+    process.env.XINDONG_FAKE_LOCATE_ERROR = '1'
+  })
+  await d1.press('Enter')
+  await page.getByText(/没能定位，试试在嘉立创里按 Ctrl\+F 搜 D1/).waitFor()
+  await visual('locate-dark-360')
+  const old = await app.evaluate(({ clipboard }) => clipboard.readText())
+  try {
+    await click('复制位号')
+    await page.evaluate(() => window.panel.read())
+    assert.equal(await app.evaluate(({ clipboard }) => clipboard.readText()), 'D1')
+  } finally {
+    await app.evaluate(({ clipboard }, text) => {
+      clipboard.writeText(text)
+      delete process.env.XINDONG_FAKE_LOCATE_ERROR
+    }, old)
+  }
+  await d1.press('Space')
+  await button('复制位号').waitFor({ state: 'hidden' })
 }
 async function checkResistor() {
   const box = page.locator('.calculator')
@@ -73,21 +116,31 @@ async function checkResistor() {
   await output.getByText('1.91 mA').waitFor()
   await narrow('calculator-dark-360', box)
   const brightness = () => box.locator('progress').evaluate((bar) => bar.value)
+  const speed = () => box.locator('.flow').evaluate((line) => parseFloat(line.style.animationDuration))
+  const glow = () => box.locator('.bulb').evaluate((lamp) => Number(lamp.getAttribute('opacity')))
   const original = await brightness()
+  const duration = await speed()
+  const light = await glow()
   await input.fill('1k')
   await output.getByText('1.30 mA').waitFor()
   assert.ok((await brightness()) < original)
+  assert.ok((await speed()) > duration && (await glow()) < light)
   assert.equal(await slider.inputValue(), '3')
   await slider.press('Home')
   assert.equal(await input.inputValue(), '100')
   await output.getByText(/超出引脚常用上限/).waitFor()
+  await box.locator('.branch.hot').waitFor()
+  assert.ok((await speed()) < duration && (await glow()) > light)
+  await narrow('current-dark-360', box.locator('svg'), 'm6v')
   await slider.press('End')
   assert.equal(await input.inputValue(), '10000')
   await input.fill('0')
   await output.getByText(/电阻等于没装.*不能这样接/).waitFor()
-  assert.equal(await box.locator('progress').count(), 0)
+  assert.equal(await box.locator('progress, .flow').count(), 0)
+  assert.equal(await glow(), 0)
   await input.fill('')
   await output.getByText('先填一个阻值').waitFor()
+  assert.equal(await box.locator('.flow').count(), 0)
   await input.fill('680')
   await output.getByText('1.91 mA').waitFor()
 
@@ -322,6 +375,13 @@ try {
   await click('确认方案，开始画图')
   await button('先放主控').waitFor()
   assert.ok(await button('帮我看看').isDisabled())
+  await sketch().locator('[data-slot="U1"].off').waitFor()
+  const dash = () =>
+    sketch()
+      .locator('[data-slot="U1"] rect')
+      .evaluate((r) => getComputedStyle(r).strokeDasharray)
+  assert.notEqual(await dash(), 'none')
+  await visual('empty-light-360')
   await picture('intent')
   assert.equal(await page.getByLabel('问小芯').count(), 0)
   await fakeAI(answer)
@@ -372,6 +432,9 @@ try {
   assert.ok(await button('示范这一步').isDisabled())
   await shot('drawing')
   await page.getByText(/示范完成，元件和接线都对了/).waitFor()
+  await sketch().locator('[data-slot="U1"].on').waitFor()
+  assert.equal(await dash(), 'none')
+  await visual('mcu-dark-360')
   await shot('demo')
   await click('撤销这次示范')
   await page.getByText('已撤销。').waitFor()
@@ -418,6 +481,11 @@ try {
     if (i === 1) await picture('wrong')
   }
   assert.ok(await button('示范这一步').isEnabled())
+  await page.locator('.action .locate').click()
+  await page.evaluate(() => window.panel.read())
+  assert.deepEqual(await app.evaluate(() => JSON.parse(process.env.XINDONG_FAKE_LOCATE).primitiveIds), [
+    wrong.pages[0].parts.find((p) => p.designator === 'U1').primitiveId,
+  ])
   await picture('help')
   await setCircuit(fixture.raw)
   await click('帮我看看')
@@ -429,6 +497,7 @@ try {
     return [s.color, s.backgroundColor]
   })
   assert.notEqual(colors[0], colors[1])
+  await checkLocate()
   await picture('passed')
   await app.close()
   await start()
@@ -455,8 +524,20 @@ try {
     if (r.goal === 'power') await narrow('why-advanced-360', why.locator('summary'))
     if (r.goal === 'resistor') await checkResistor()
     await click('看完了，去画')
+    if (r.goal === 'decoupling') {
+      const lost = structuredClone(fixture.raw)
+      lost.pages[0].wires = lost.pages[0].wires.filter((w) => w.points[0][1] !== 535)
+      await setCircuit(lost)
+    }
     await click('帮我看看')
     await page.getByText(r.praise, { exact: false }).waitFor()
+    if (r.goal === 'decoupling') {
+      await page.getByText(/「接电源」的连接不见了，先补回来吧/).waitFor()
+      await sketch().locator('[data-link="supply"].off').waitFor()
+      await visual('lost-dark-360')
+      await setCircuit(fixture.raw)
+    }
+    if (r.goal === 'led') await page.getByText(/「接电源」的连接不见了/).waitFor({ state: 'hidden' })
     await picture(r.id)
   }
   await click('进入找问题')
@@ -487,10 +568,19 @@ try {
   await page.getByText('发现 3 处问题').waitFor()
   await page.getByText('另有 1 条嘉立创提醒，不影响通过').waitFor()
   for (const name of ['1. 检查灯的限流支路', '2. 拉低启动脚', '3. 检查下载口']) await click(name)
+  for (const n of [1, 2, 3]) await sketch().locator(`[data-issue="${n}"]`).waitFor()
+  await sketch().locator('[data-link="bypass"].fault').waitFor()
+  await visual('issues-dark-360')
   await picture('issues')
   await click('展开')
   await click('检查报告')
   await page.getByText('3 处问题 · 1 条嘉立创提醒', { exact: false }).waitFor()
+  await page.locator('article .locate').first().click()
+  const firstIssue = await page.evaluate(async () => (await window.panel.read()).lesson.report.issues[0])
+  assert.deepEqual(
+    await app.evaluate(() => JSON.parse(process.env.XINDONG_FAKE_LOCATE).primitiveIds),
+    firstIssue.primitiveIds,
+  )
   await picture('report')
   await click('收起')
   await click('继续')
@@ -517,6 +607,8 @@ try {
   await click('我修好了')
   await click('复检')
   await page.getByText('还剩 2 处').waitFor()
+  await sketch().locator('[data-slot="D1"].on:not(.fault)').waitFor()
+  assert.equal(await sketch().locator('[data-link="bypass"]').count(), 0)
   await picture('remaining')
   await setCircuit(fixture.raw)
   await click('我修好了')
@@ -526,6 +618,26 @@ try {
   const final = content.steps.explain
   await click(final.options[final.answer])
   await page.getByText('第一课完成 · 检查通过').waitFor()
+  await sketch().locator('[data-slot="D1"].lit').waitFor()
+  await sketch().locator('.flow').waitFor()
+  await visual('finished-dark-360')
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  assert.equal(
+    await sketch()
+      .locator('.flow')
+      .evaluate((el) => getComputedStyle(el).animationName),
+    'none',
+  )
+  await click('设置')
+  await page.getByLabel('主题').selectOption('light')
+  await page.locator('main[data-theme=light]').waitFor()
+  await click('返回')
+  await visual('finished-light-360')
+  await page.emulateMedia({ reducedMotion: null })
+  await click('设置')
+  await page.getByLabel('主题').selectOption('dark')
+  await page.locator('main[data-theme=dark]').waitFor()
+  await click('返回')
   await picture('finished')
   await click('展开')
   await click('学习档案')

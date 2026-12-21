@@ -102,5 +102,12 @@ export function fakeEda(env = process.env) {
     env.XINDONG_FAKE_CIRCUIT = JSON.stringify(raw)
     return { raw, kept }
   }
-  return { status, practice, readCircuit, draw, undo }
+  async function locate(primitiveIds: string[], pageId?: string) {
+    env.XINDONG_FAKE_LOCATE = JSON.stringify({ primitiveIds, pageId })
+    const page = read().pages.find((p) => p.id === pageId)
+    const live = page && [...page.parts, ...page.wires, ...page.ports]
+    const missing = !primitiveIds.every((id) => live?.some((p) => p.primitiveId === id))
+    return { located: !missing && !env.XINDONG_FAKE_LOCATE_ERROR, missing }
+  }
+  return { status, practice, readCircuit, draw, undo, locate }
 }

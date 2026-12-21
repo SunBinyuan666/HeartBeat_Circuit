@@ -4,8 +4,8 @@ import { buildCircuit, type Circuit, type RawCircuit } from '../../../backend/sr
 import { drcIssues, type EdaAdapter, type Undo } from '../../../backend/src/eda/adapter.ts'
 import { lesson } from '../../../backend/src/lesson/content.ts'
 import { checked, drawing, initial, reduce, view } from '../../../backend/src/lesson/engine.ts'
-import { checkGoal } from '../../../backend/src/lesson/goals.ts'
 import { command, type Saved, saved } from '../../../backend/src/lesson/protocol.ts'
+import { type Goal, sketch } from '../../../backend/src/lesson/sketch.ts'
 import { type Cache, runRules } from '../../../backend/src/rules.ts'
 import type { DemoAction, EdaStatus, Settings } from '../shared/types'
 import { type DemoEditor, drawRound, keptText, prepare } from './demo'
@@ -54,6 +54,7 @@ export function controller<T = Undo>(
   now = Date.now,
   drc?: EdaAdapter['runDrc'],
   editor?: DemoEditor<T>,
+  focus?: EdaAdapter['locate'],
 ) {
   let data = store.load()
   if (data?.state.phase === 'check') data.state.phase = 'draw'
@@ -72,6 +73,54 @@ export function controller<T = Undo>(
   let checking = false
   let cache: Cache | undefined
   let circuit: Circuit | undefined
+  let diagram = sketch(undefined)
+  let resolved: string[] = []
+  let location: { message: string; ref?: string } | undefined
+  let pending: Promise<unknown> | undefined
+  // 读图、定位和示范共用一个队列，超时的旧请求退出后才允许下一次操作。
+  function serial<R>(task: () => Promise<R>): Promise<R> {
+    const id = generation
+    const start = () => {
+      if (id !== generation) throw Error('请求已过期')
+      return task()
+    }
+    const run = pending ? pending.then(start, start) : start()
+    pending = run
+    const clear = () => {
+      if (pending === run) pending = undefined
+    }
+    run.then(clear, clear)
+    return run
+  }
+  function show(graph?: Circuit) {
+    location = undefined
+    if (circuit === graph) return
+    circuit = graph
+    diagram = sketch(graph)
+    resolved = []
+  }
+  function preview(refresh = false) {
+    const id = generation
+    queueMicrotask(async () => {
+      if (id !== generation || !active || !matches() || (!refresh && circuit) || job || checking) return
+      try {
+        const raw = await serial(read)
+        if (id !== generation || job || raw.projectId !== data?.projectId) return
+        const graph = buildCircuit(raw)
+        show(graph)
+        // 只更新旧报告在图上的标记，DRC 问题等正式复检再消除。
+        if (data.state.report?.issues.length && data.state.step >= 6) {
+          const { issues } = runRules(graph, cache)
+          resolved = data.state.report.issues
+            .filter((i) => i.rule !== 'DRC' && !issues.some((current) => current.id === i.id))
+            .map((i) => i.id)
+        }
+        publish()
+      } catch {
+        // 预览失败时保持虚线，等学生主动检查。
+      }
+    })
+  }
   let conclusion = data?.state.message ?? ''
   let scanError = ''
   let notice = ''
@@ -103,14 +152,65 @@ export function controller<T = Undo>(
     }
     publish()
   }
+  function target(goal: Goal) {
+    const result = diagram.goals[goal]
+    if (result.status === 'problem' && result.primitiveIds.length) return result.id
+    const slot = Object.entries(diagram.parts).find(([, p]) => p.goal === goal && p.present)
+    return slot?.[0] ?? (diagram.parts.U1.present ? 'U1' : undefined)
+  }
+  async function locate(key: string) {
+    if (!active || !matches() || !circuit || !focus || job || checking || data?.state.phase === 'check')
+      return
+    const slot = Object.entries(diagram.parts).find(([name]) => name === key)?.[1]
+    const issue = data?.state.report?.issues.find((i) => i.id === key)
+    const problem = Object.values(diagram.goals).find((r) => r.status === 'problem' && r.id === key)
+    const ids =
+      slot?.ids ?? issue?.primitiveIds ?? (problem?.status === 'problem' ? problem.primitiveIds : [])
+    if (!ids.length) return
+    const graph = circuit
+    const page = ids.map(graph.pageOf).find(Boolean)
+    const local = ids.filter((id) => graph.pageOf(id) === page)
+    const ref =
+      page?.parts.find((p) => local.includes(p.primitiveId))?.designator ??
+      slot?.ref ??
+      (diagram.parts.U1.present ? diagram.parts.U1.ref : undefined)
+    const id = generation
+    const result = page
+      ? await serial(() => focus(local, page.id)).catch(() => ({ located: false, missing: false }))
+      : { located: false, missing: true }
+    if (id !== generation || job || graph !== circuit) return
+    location = result.located
+      ? undefined
+      : result.missing
+        ? { message: '图上已经没有它了，先点「帮我看看」刷新' }
+        : {
+            message: ref
+              ? `没能定位，试试在嘉立创里按 Ctrl+F 搜 ${ref}`
+              : '没能定位，请在嘉立创里查看连线',
+            ref,
+          }
+    publish()
+  }
   function snapshot() {
     const current = data ? view(data.state) : null
+    // 找问题之后由问题清单说明，不再重复提示。
+    const lost =
+      active && circuit && current?.step === 3
+        ? lesson.rounds
+            .slice(0, current?.completed.length)
+            .filter(({ goal }) => diagram.goals[goal].status !== 'pass')
+        : []
     const last = history.at(-1)
     const single = last && !last.auto && current?.step === 3 && data?.state.round === last.before.round
     return {
       nextCheckAt,
       lesson: {
         revision,
+        sketch: diagram,
+        resolved,
+        location,
+        lost: lost.map((r) => r.title),
+        lostTargets: lost.map((r) => target(r.goal)),
         confirming,
         error: [error, scanError].filter(Boolean).join(' '),
         notice,
@@ -130,7 +230,7 @@ export function controller<T = Undo>(
     const id = status.kind === 'connected' ? status.projectId : null
     projectName = status.kind === 'connected' ? (status.project ?? id ?? '') : ''
     if (id === projectId) return
-    circuit = undefined
+    show()
     checking = false
     history.length = 0
     cache = undefined
@@ -147,6 +247,7 @@ export function controller<T = Undo>(
       opened()
       return
     }
+    if (active && matches()) preview()
     if (data?.state.phase === 'check') {
       data.state.phase = data.state.count >= 3 ? 'help' : 'draw'
       update(true)
@@ -168,12 +269,10 @@ export function controller<T = Undo>(
     if (id !== generation || !data || data.state.phase !== 'check') return
     const { round, token } = data.state
     const graph = parts?.projectId === data.projectId ? buildCircuit(parts) : null
-    const result = graph ? checkGoal(lesson.rounds[round].goal, graph) : null
+    if (graph) show(graph)
+    const result = graph ? diagram.goals[lesson.rounds[round].goal] : null
     data.state = reduce(data.state, { type: 'result', round, token, result, quiet })
-    if (graph) {
-      circuit = graph
-      conclusion = data.state.message
-    }
+    if (graph) conclusion = data.state.message
     const again = queued
     queued = false
     schedule()
@@ -192,11 +291,13 @@ export function controller<T = Undo>(
     const id = ++generation
     deadline = now() + 15000
     update(true)
-    read()
+    serial(read)
       .then((parts) => complete(id, now() >= deadline ? null : parts, quiet))
       .catch(() => complete(id, null, false))
   }
   function begin(kind: Job['kind']) {
+    generation++
+    location = undefined
     scanError = notice = ''
     queued = false
     const run: Job = {
@@ -218,7 +319,8 @@ export function controller<T = Undo>(
   }
   function resetCourse(id: string) {
     history.length = 0
-    cache = circuit = undefined
+    cache = undefined
+    show()
     conclusion = notice = scanError = ''
     data = { version: 2, projectId: id, projectName, state: initial() }
     active = true
@@ -277,21 +379,23 @@ export function controller<T = Undo>(
         update(true)
         if (!raw) {
           try {
-            raw = await read()
+            raw = await serial(read)
           } catch {
             throw Error('没读到图，请切回原理图页再试。')
           }
           if (job !== run) return
           if (raw.projectId !== data.projectId) throw Error('工程已切换，示范已中止。')
+          show(buildCircuit(raw))
         }
         run.writing = true
-        const drawn = await drawRound(editor, raw, round, run.abort.signal)
+        const source = raw
+        const drawn = await serial(() => drawRound(editor, source, round, run.abort.signal))
         if (job !== run) return
         run.writing = false
         if (!batch.items.length) history.push(batch)
         batch.items.push(drawn.undo)
         raw = drawn.raw
-        circuit = drawn.graph
+        show(drawn.graph)
         data.state = reduce(data.state, { type: 'demoed', round })
         conclusion = data.state.message
         if (!auto) return finish(saveTip)
@@ -314,10 +418,10 @@ export function controller<T = Undo>(
     update(true)
     try {
       // 适配器按倒序处理，传入时保持绘图顺序。
-      const { raw, kept } = await editor.undo(batch.items)
+      const { raw, kept } = await serial(() => editor.undo(batch.items))
       if (job !== run) return
       if (raw.projectId !== data.projectId) throw Error()
-      circuit = buildCircuit(raw)
+      show(buildCircuit(raw))
       history.pop()
       data.state = batch.auto ? batch.before : { ...batch.before, phase: 'draw' }
       conclusion = data.state.message
@@ -354,16 +458,16 @@ export function controller<T = Undo>(
     revision++
     publish()
     try {
-      const raw = await read()
+      const raw = await serial(read)
       if (id !== generation) return
       if (!drc || raw.projectId !== data.projectId) throw Error()
       const graph = buildCircuit(raw)
+      show(graph)
       const result = runRules(graph, cache)
-      const extra = drcIssues(await drc(), result.issues)
+      const extra = drcIssues(await serial(drc), result.issues)
       if (id !== generation) return
       if (now() >= deadline) return fail('检查超时，请再试一次。')
       cache = result.cache
-      circuit = graph
       data.state = checked(data.state, {
         at: now(),
         warnings: extra.warnings,
@@ -409,6 +513,7 @@ export function controller<T = Undo>(
         resetCourse(projectId)
       } else return
       update(true)
+      if (e.type === 'resume') preview()
       return
     }
     if (!data || !projectId) return
@@ -416,11 +521,12 @@ export function controller<T = Undo>(
       if (e.type === 'bind') {
         cache = undefined
         conclusion = ''
-        circuit = undefined
+        show()
         if (data.state.step >= 4)
           data.state = { ...initial(), step: 4, round: 7, completed: data.state.completed, choices: [] }
         data.projectId = projectId
         data.projectName = projectName
+        preview()
         update(true)
       }
       return
@@ -453,9 +559,15 @@ export function controller<T = Undo>(
       next.intent = matches ? correct : round.intents[round.match === 0 ? 1 : 0]
     }
     scanError = notice = ''
+    if (next.step === 3 && data.state.step === 2) preview()
+    location = undefined
     data.state = next
     update(before !== drawing(next))
     if (e.type === 'intent' || e.type === 'hint') return e
   }
-  return { snapshot, material, dispatch, demo, connect, setInterval, tick, save: () => trigger() }
+  function save() {
+    if (data && (data.state.step >= 6 || data.state.phase === 'passed')) preview(true)
+    else trigger()
+  }
+  return { snapshot, material, locate, dispatch, demo, connect, setInterval, tick, save }
 }

@@ -52,6 +52,8 @@ export type Panel = {
   clearKey: (vendor: KeyVendor) => Promise<string>
   testAI: () => Promise<TestResult | null>
   stopTest: () => void
+  locate: (key: string) => void
+  copyRef: () => void
   lesson: (event: Command) => void
   read: () => Promise<State>
   subscribe: (listener: (state: State) => void) => () => void

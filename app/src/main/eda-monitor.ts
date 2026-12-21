@@ -14,7 +14,7 @@ export async function connect(title: string) {
 type Connection = {
   version: string
   adapter: Pick<EdaAdapter, 'watchStatus'> &
-    Partial<Pick<EdaAdapter, 'readCircuit' | 'runDrc' | 'draw' | 'undo'>>
+    Partial<Pick<EdaAdapter, 'readCircuit' | 'runDrc' | 'draw' | 'undo' | 'locate'>>
 }
 export function monitor(
   getWindow: () => { id: number; title: string } | null,

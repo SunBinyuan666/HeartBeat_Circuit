@@ -10,6 +10,7 @@ import {
   type State,
 } from '../shared/types'
 import { Calculator, Materials, Why } from './learning'
+import { Sketch } from './sketch'
 import { AISettings, Chat, Messages } from './xiaoxin'
 import './style.css'
 
@@ -168,7 +169,31 @@ const intro = [
   '第一课完成！',
 ]
 
-function Report({ report }: { report: State['lesson']['report'] }) {
+function Locate({ name, disabled }: { name: string; disabled?: boolean }) {
+  return (
+    <button className="locate" type="button" disabled={disabled} onClick={() => api.locate(name)}>
+      在嘉立创里看
+    </button>
+  )
+}
+
+function Location({ lesson }: { lesson: State['lesson'] }) {
+  const { location } = lesson
+  if (!location) return null
+  return (
+    <div role="alert">
+      {location.message}
+      {location.ref && (
+        <button type="button" className="locate" onClick={api.copyRef}>
+          复制位号
+        </button>
+      )}
+    </div>
+  )
+}
+
+function Report({ lesson }: { lesson: State['lesson'] }) {
+  const { report } = lesson
   if (!report) return <p>还没有检查过</p>
   return (
     <>
@@ -176,12 +201,17 @@ function Report({ report }: { report: State['lesson']['report'] }) {
         {new Date(report.at).toLocaleString()} · {report.issues.length} 处问题 · {report.warnings}{' '}
         条嘉立创提醒
       </p>
+      <Location lesson={lesson} />
       {report.issues.map((issue, i) => (
         <div className="card" key={issue.id}>
           <b>
             {i + 1}. {issue.title}
           </b>
           <p>{issue.message}</p>
+          <Locate
+            name={issue.id}
+            disabled={!!lesson.busy || !lesson.current || lesson.mismatch || !issue.primitiveIds.length}
+          />
         </div>
       ))}
     </>
@@ -258,7 +288,9 @@ function Lesson({ state, settings }: { state: State; settings: () => void }) {
   const online = state.settings.ai !== 'off' && !busy
   const locked = paused || !!busy
   const actionArea = useRef<HTMLElement>(null)
-  const feedback = busy?.kind || error || notice
+  const { location, lost, lostTargets, sketch } = state.lesson
+  const problem = r && sketch.goals[r.goal]
+  const feedback = busy?.kind || error || location?.message || notice || lost.join()
   useEffect(() => {
     if (feedback) actionArea.current?.scrollTo(0, 0)
   }, [feedback])
@@ -356,6 +388,7 @@ function Lesson({ state, settings }: { state: State; settings: () => void }) {
                               c.opened.includes(i),
                             )}
                             {c.opened.includes(i) && <p>{issue.message}</p>}
+                            <Locate name={issue.id} disabled={!issue.primitiveIds.length} />
                           </div>
                         ))}
                       </>
@@ -363,10 +396,13 @@ function Lesson({ state, settings }: { state: State; settings: () => void }) {
                     {c.step === 6 && (
                       <>
                         <b>{c.message || `需要修改 ${c.report.issues.length} 处`}</b>
-                        {c.report.issues.map((issue) => (
+                        {c.report.issues.map((issue, i) => (
                           <div key={issue.id} className="card">
-                            <b>{issue.title}</b>
+                            <b>
+                              {i + 1}. {issue.title}
+                            </b>
                             <p>{issue.message}</p>
+                            <Locate name={issue.id} disabled={!issue.primitiveIds.length} />
                           </div>
                         ))}
                       </>
@@ -393,7 +429,20 @@ function Lesson({ state, settings }: { state: State; settings: () => void }) {
                     {card.title &&
                       c.step !== 5 &&
                       button(card.title, { type: 'open', index: i }, !!card.detail)}
-                    {c.step === 5 && <b>{card.title}</b>}
+                    {c.step === 5 && (
+                      <>
+                        <b>{card.title}</b>
+                        {c.report?.issues.map(
+                          (issue, n) =>
+                            issue.rule === card.rule && (
+                              <div key={issue.id}>
+                                {n + 1}. {issue.message}
+                                <Locate name={issue.id} disabled={!issue.primitiveIds.length} />
+                              </div>
+                            ),
+                        )}
+                      </>
+                    )}
                     {card.detail && <p>{card.detail}</p>}
                     {card.text && (
                       <>
@@ -492,8 +541,17 @@ function Lesson({ state, settings }: { state: State; settings: () => void }) {
           {online && <Messages messages={state.messages} settings={settings} />}
         </section>
         <section aria-label="动画区" ref={watch}>
-          <small>点灯电路 · 示意（不是你的图）</small>
-          <Diagram />
+          {c && c.step >= 3 ? (
+            <>
+              <small>你的电路 · 简化示意</small>
+              <Sketch lesson={state.lesson} />
+            </>
+          ) : (
+            <>
+              <small>点灯电路 · 示意（不是你的图）</small>
+              <Diagram />
+            </>
+          )}
           {r?.watch && <p>{r.watch}</p>}
           {r?.phase === 'watch' && button('看完了，去画', { type: 'draw' }, locked)}
         </section>
@@ -506,6 +564,16 @@ function Lesson({ state, settings }: { state: State; settings: () => void }) {
       </div>
       <section className="action" aria-label="行动区" ref={actionArea}>
         {busy && <DemoProgress state={state} />}
+        <Location lesson={state.lesson} />
+        {!locked &&
+          lost.map((title, i) => (
+            <div key={title} className="warning">
+              「{title}」的连接不见了，先补回来吧。
+              {lostTargets[i] && (
+                <Locate name={lostTargets[i]} disabled={checking || r?.phase === 'check'} />
+              )}
+            </div>
+          ))}
         {error && <p role="alert">{error}</p>}
         {notice && <p role="status">{notice}</p>}
         {state.overlap && (
@@ -591,6 +659,9 @@ function Lesson({ state, settings }: { state: State; settings: () => void }) {
               <div role="status" className={r.quiet ? 'quiet' : ''}>
                 {r.praise} {r.quiet ? '● ' : ''}
                 {r.message}
+                {r.drawing && problem?.status === 'problem' && problem.id === r.problem && (
+                  <Locate name={problem.id} disabled={!problem.primitiveIds.length} />
+                )}
               </div>
               {r.phase === 'passed' ? (
                 button(r.number === 8 ? '进入找问题' : '下一回合', { type: 'next' })
@@ -704,13 +775,22 @@ function App({ state }: { state: State }) {
                 '还没有完成的回合。'
               )
             ) : (
-              <Report report={state.lesson.report} />
+              <Report lesson={state.lesson} />
             )}
           </article>
         ) : expanded ? (
           <article className="sheet">
-            <h2>原理图 · 点灯电路示意</h2>
-            <Diagram />
+            {state.lesson.current && state.lesson.current.step >= 3 ? (
+              <>
+                <h2>你的电路 · 简化示意</h2>
+                <Sketch lesson={state.lesson} />
+              </>
+            ) : (
+              <>
+                <h2>点灯电路 · 示意（不是你的图）</h2>
+                <Diagram />
+              </>
+            )}
           </article>
         ) : null}
         <div className="lesson" hidden={page !== '原理图'}>
