@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {readFileSync} from 'node:fs'
-import {EdaAdapter,type Parts} from '../src/eda/adapter.ts'
-import {readParts} from '../src/eda/scripts.ts'
+import {saved} from '../src/lesson/protocol.ts'
+import {EdaAdapter} from '../src/eda/adapter.ts'
+import {readCircuit} from '../src/eda/scripts.ts'
 import {lesson,schema} from '../src/lesson/content.ts'
-import {checkGoal,goals} from '../src/lesson/goals.ts'
-import {initial,progress,reduce,view} from '../src/lesson/engine.ts'
+import {goals} from '../src/lesson/goals.ts'
+import {checked,initial,progress,reduce,view} from '../src/lesson/engine.ts'
 
 test('八回合配置和示例内容严格校验',()=>{
   assert.deepEqual(lesson.rounds.map(r=>r.goal),goals)
@@ -17,7 +17,7 @@ test('八回合配置和示例内容严格校验',()=>{
     (d:typeof lesson)=>d.rounds[0]!.hints.pop(),
     (d:typeof lesson)=>d.steps.modules.pop(),
     (d:typeof lesson)=>d.steps.modules[0]!.answer=2,
-    (d:typeof lesson)=>Object.assign(d.steps.issues[0]!,{extra:1})
+    (d:typeof lesson)=>Object.assign(d.steps.questions.R01,{extra:1})
   ]) {
     const copy=structuredClone(lesson)
     mutate(copy)
@@ -25,50 +25,17 @@ test('八回合配置和示例内容严格校验',()=>{
   }
 })
 
-test('读图不依赖当前页面，不保存，跳过图框，允许缺字段',async()=>{
-  const run=new Function('eda','return (async()=>{'+readParts+'})()')
-  const project={getCurrentProjectInfo:()=>({uuid:'p'})}
-  assert.equal(await run({dmt_Project:{getCurrentProjectInfo:()=>undefined}}),null)
-  assert.doesNotMatch(readParts,/getNetlist|save\(/)
-  const data=await run({dmt_Project:project,
-    sch_PrimitiveComponent:{getAll:(...args:unknown[])=>{
-      assert.deepEqual(args,[undefined,true])
-      return [{getState_ComponentType:()=>'sheet'},
-        {getState_PrimitiveId:()=>'u',getState_Component:()=>({name:'U'}),getState_OtherProperty:()=>({Value:'x','Illumination Color':'红色'}),getState_Net:()=>'ignored'},
-        {getState_ComponentType:()=>'Ground',getState_Net:()=>' GND ',getState_Component:()=>undefined}]
-    }},
-    sch_PrimitiveWire:{getAll:()=>['3V3','3V3','',undefined].map(n=>({getState_Net:()=>n}))}})
-  assert.deepEqual(data,{projectId:'p',parts:[
-    {primitiveId:'u',name:'U',type:null,value:'x',designator:null,led:true},
-    {primitiveId:'',name:null,type:'Ground',value:null,designator:null,led:false}],nets:['3V3','GND']})
-  await assert.rejects(new EdaAdapter('x',async<T>()=>null as T).readParts(),{code:'NO_PROJECT'})
-})
-
-type Component={props:Record<string,string>;pinInfoMap:Record<string,{net:string}>}
-const fixture=JSON.parse(readFileSync(new URL('./fixtures/blink.jlceda.json',import.meta.url),'utf8'))
-const components=Object.entries<Component>(fixture.components)
-const blink:Parts={projectId:'p',parts:components.map(([primitiveId,{props:p}])=>({
-  primitiveId,type:null,designator:p.Designator!,name:p.DeviceName!,value:p.Value??null,led:!!p['Illumination Color']
-})),nets:[...new Set(components.flatMap(([,c])=>Object.values(c.pinInfoMap).map(p=>p.net).filter(Boolean)))]}
-const empty:Parts={projectId:'p',parts:[],nets:[]}
-for(const goal of goals)test(goal+' 点灯板与未完成',()=>{
-  assert.equal(checkGoal(goal,blink).status,'pass')
-  assert.equal(checkGoal(goal,empty).status,'incomplete')
-})
-test('不同位号、单位、型号与缺少的数量',()=>{
-  const one=(designator:string,value:string):Parts=>({...empty,parts:[{primitiveId:'1',designator,value,type:null,name:null,led:false}]})
-  for(const v of ['330','680Ω','680R','0.68k','1K'])assert.equal(checkGoal('resistor',one('R22',v)).status,'pass')
-  assert.equal(checkGoal('boot0',one('R22','10kΩ')).status,'pass')
-  assert.equal(checkGoal('led',one('D4','1N4148')).status,'incomplete')
-  assert.equal(checkGoal('led',{...empty,parts:[{...one('D9','').parts[0]!,name:'KT-0603R',led:true}]}).status,'pass')
-  for(const v of ['3V3','3.3V','+3V3','vcc3v3','vdd'])assert.equal(checkGoal('power',{...empty,nets:[v,'gnd']}).status,'pass')
-  const parts=['100n','0.1µF'].flatMap(v=>one('C9',v).parts)
-  assert.deepEqual(checkGoal('decoupling',{...empty,parts}),{status:'incomplete',message:'还差 1 个 100 nF 电容。'})
-  for(const [goal,data,id] of [['mcu',one('U2','STM32F407'),'wrong_mcu'],['resistor',one('R3','4k7'),'r_value']] as const){
-    const r=checkGoal(goal,data)
-    assert.ok(r.status==='problem' && r.id===id)
-    assert.deepEqual(r.primitiveIds,['1'])
-  }
+test('读图不依赖当前页面，不保存，允许缺字段',async()=>{
+  const run=new Function('eda','return (async()=>{'+readCircuit+'})()')
+  assert.doesNotMatch(readCircuit,/getNetlist|save\(/)
+  const result=await run({
+    dmt_Project:{getCurrentProjectInfo:()=>({uuid:'a'})},
+    dmt_Schematic:{getAllSchematicPagesInfo:()=>[{}]},
+    sch_Document:{getElementsInRegion:()=>({ok:true,value:[{type:'Component',primitiveId:'a'}]})},
+    sch_SourcePrimitiveComponent:{get:()=>({ok:true,value:{pins:[]}})}
+  })
+  assert.equal(result.pages[0].parts[0].name,null)
+  await assert.rejects(new EdaAdapter('x',async<T>()=>null as T).readCircuit(),{code:'NO_PROJECT'})
 })
 
 test('方案和问题卡的小问题给出对错，答错也能继续',()=>{
@@ -132,20 +99,32 @@ test('七步和八回合，提示按级显示，答案锁定',()=>{
     }
     s=check(s,{status:'pass'})
     assert.equal(s.completed[i],i?'independent':'hinted')
-    assert.match(s.message,/接线检查还没接入/)
+    assert.match(s.message,/元件和接线都对了！|型号也对！/)
     s=reduce(s,{type:'next'})
   }
   assert.equal(s.step,4)
   assert.equal(view(s).cards.length,0)
-  s=reduce(s,{type:'scan'})
+  const old={version:1,projectId:'a',projectName:'板',state:{...s,step:6,report:undefined}}
+  assert.deepEqual(saved.parse(JSON.parse(JSON.stringify(old))).state,s)
+  const clear={issues:[],warnings:0,at:1}
+  const direct=progress.parse(checked(s,clear))
+  assert.equal(view(direct).step,7)
+  assert.equal(view(reduce(direct,{type:'answer',value:2})).finished,true)
+  s=progress.parse(checked(s,{...clear,issues:['a','b','c'].map(id=>({
+    id,rule:id==='a'?'R02':'DRC',message:'接线',primitiveIds:[],title:'问题'
+  }))}))
   for(const type of ['open','choose']){
-    for(const index of [0,1]){
+    for(const index of type==='open'?[0,1,2]:[0,1]){
       assert.equal(reduce(s,{type:'next'}),s)
       s=reduce(s,type==='open'?{type,index}:{type,index,value:0})
     }
     s=reduce(s,{type:'next'})
   }
-  assert.equal(view(reduce(reduce(s,{type:'fix'}),{type:'review'})).finished,true)
+  assert.equal(s.step,6)
+  s=progress.parse(reduce(s,{type:'fix'}))
+  assert.equal(reduce(s,{type:'review'}),s)
+  s=progress.parse(checked(s,clear))
+  assert.equal(view(progress.parse(reduce(s,{type:'answer',value:1}))).finished,true)
 })
 test('同题累计、换题重置、失败保留、未完成清零',()=>{
   let s=draw()

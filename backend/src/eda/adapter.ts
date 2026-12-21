@@ -1,3 +1,5 @@
+import type { RawCircuit } from '../circuit.ts'
+import type { Issue } from '../rules.ts'
 import { createHash } from 'node:crypto'
 import { EdaError, type Cli } from './cli.ts'
 import { invoke } from './session.ts'
@@ -6,12 +8,6 @@ import * as scripts from './scripts.ts'
 export type EditorStatus = {
   projectId:string|null; projectName:string|null; documentType:number|null
   pageName:string|null; unsaved:boolean; unsavedTabs:string[]
-}
-
-export type Parts = {
-  projectId:string
-  parts:{primitiveId:string; type:string|null; designator:string|null; name:string|null; value:string|null; led:boolean}[]
-  nets:string[]
 }
 
 type Context = {
@@ -44,8 +40,8 @@ export class EdaAdapter {
     return result
   }
 
-  readParts():Promise<Parts> {
-    return this.read<Parts>(scripts.readParts,{},15000)
+  readCircuit() {
+    return this.read<RawCircuit>(scripts.readCircuit,{},15000)
   }
 
   getContext() {
@@ -72,11 +68,13 @@ export class EdaAdapter {
   }
 
   async runDrc() {
-    const items = await this.read<DrcItem[]>(scripts.drc)
-    if (!Array.isArray(items)) throw new EdaError('INVALID_DRC','未返回 DRC 列表')
-    // 客户端只给电源短路警告，教学检查必须阻断。
-    return {items, blocking:items.filter(item =>
-      item.type === 'fatalError' || item.type === 'error' || item.rule === 'GLOBALNETSHORTED')}
+    try {
+      return classifyDrc(await this.read<DrcItem[]>(scripts.drc,{},15000))
+    } catch (error) {
+      if (/not support check sch drc|请切换到原理图/i.test(String(error)))
+        throw new EdaError('NEED_SCHEMATIC','先切回原理图页，再点一次')
+      throw error
+    }
   }
 
   async locate(designator:string) {
@@ -104,4 +102,25 @@ export class EdaAdapter {
   snapshotComponents() {
     return this.read<Placement[]>(scripts.snapshot)
   }
+}
+
+export function classifyDrc(items:DrcItem[]) {
+  if (!Array.isArray(items)) throw new EdaError('INVALID_DRC','未返回 DRC 列表')
+  // 客户端只给电源短路警告，教学检查必须阻断。
+  return {items,blocking:items.filter(item =>
+    item.type==='fatalError' || item.type==='error' || item.rule==='GLOBALNETSHORTED')}
+}
+
+export function drcIssues({items,blocking}:ReturnType<typeof classifyDrc>,rules:Issue[]) {
+  const short = rules.find(i=>i.rule==='R07' && i.id.endsWith(':power_short'))
+  const issues:Issue[] = []
+  for (const {rule,primitives,net} of blocking) {
+    const primitiveIds = primitives.map(p=>p.primitiveId).sort()
+    if (rule==='GLOBALNETSHORTED' && primitiveIds.some(id=>short?.primitiveIds.includes(id))) continue
+    const title = rule==='OVERLAPPIN' ? '引脚重叠' : rule==='GLOBALNETSHORTED' ?
+      '不同电源网络连在一起' : '嘉立创报告的错误（'+rule+'）'
+    const where = primitives.map(p=>p.designator && p.name && p.name!==p.designator ? p.designator+' 的 '+p.name : p.designator || p.name || p.primitiveId).join('、') || net || '原理图'
+    issues.push({rule:'DRC',id:['DRC',rule,...primitiveIds].join(':'),title,message:where+' 出现'+title+'，请检查接线。',primitiveIds})
+  }
+  return {issues,warnings:items.length-blocking.length}
 }

@@ -47,14 +47,17 @@ async function sync() {
 }
 `
 
-const current = context + consistent + `
-if (info.documentType !== 1) throw Error('请切换到原理图')
-const ctx = {projectId:info.projectId, schematicName:info.schematicName, pageName:info.pageName}
+const unwrap = `
 function unwrap(result) {
   if (!result?.ok) throw Error(result?.error?.message || '源数据操作失败')
   return result.value
 }
-async function ensurePage() {
+`
+
+const current = context + consistent + `
+if (info.documentType !== 1) throw Error('请切换到原理图')
+const ctx = {projectId:info.projectId, schematicName:info.schematicName, pageName:info.pageName}
+${unwrap}async function ensurePage() {
   await sync()
   const active = await eda.dmt_SelectControl.getCurrentDocumentInfo()
   if (active?.uuid !== info.documentId || active.parentProjectUuid !== info.projectId) throw Error('页面已切换')
@@ -151,7 +154,7 @@ async function addPart(designator,name,x,y,beforeAdd) {
 
 export const demonstrate = current + addComponent + `
 const {designator,deviceName,x,y,nets} = __CLI__.args
-async function readParts() {
+async function findDesignator() {
   await ensurePage()
   return Object.values(JSON.parse(await eda.sch_Netlist.getNetlist()).components)
     .filter(p => p.props.Designator?.toUpperCase() === designator.toUpperCase())
@@ -163,7 +166,7 @@ let primitiveId
 const wires = []
 try {
   primitiveId = await addPart(designator,deviceName,x,y,async () => {
-    const existing = await readParts()
+    const existing = await findDesignator()
     const pageParts = await eda.sch_PrimitiveComponent.getAll(undefined,false)
     if (existing.length || pageParts.some(p => p.getState_Designator()?.toUpperCase() === designator.toUpperCase()))
       throw Error('位号已存在')
@@ -180,7 +183,7 @@ try {
     wires.push(wire.primitiveId)
   }
   await persist()
-  const parts = await readParts()
+  const parts = await findDesignator()
   if (parts.length !== 1 || nets.some((net,i) => parts[0].pinInfoMap[i+1]?.net !== net))
     throw Error('电阻连接回读不一致')
   return {primitiveId,nets}
@@ -260,29 +263,33 @@ await ensurePage()
 return true
 `
 
-export const readParts = `
+// 不用 getNetlist，它会替学生存盘。也不用画布接口，它们在 PCB 页读不到导线和引脚。
+// 这里只取坐标，连通关系在 circuit.ts 里算。
+export const readCircuit = `
 const projectId = (await eda.dmt_Project.getCurrentProjectInfo())?.uuid
 if (!projectId) return null
-const components = await eda.sch_PrimitiveComponent.getAll(undefined,true)
-const wires = await eda.sch_PrimitiveWire.getAll()
+${unwrap}const region = {minX:-1e6,minY:-1e6,maxX:1e6,maxY:1e6}
+const pages = []
+for (const info of await eda.dmt_Schematic.getAllSchematicPagesInfo() ?? []) {
+  const block = info.titleBlockData ?? {}
+  const ctx = {projectId,schematicName:block['@Schematic Name']?.value,pageName:block['@Page Name']?.value}
+  const page = {parts:[],wires:[],ports:[]}
+  for (const e of unwrap(await eda.sch_Document.getElementsInRegion({...ctx,region}))) {
+    const {primitiveId} = e
+    if (e.type === 'Wire') page.wires.push({primitiveId,net:e.net || null,points:e.line})
+    else if (e.type === 'NetFlag' || e.type === 'NetPort') page.ports.push({primitiveId,net:e.net || null,x:e.x,y:e.y})
+    else if (e.type === 'Component') {
+      const c = unwrap(await eda.sch_SourcePrimitiveComponent.get({...ctx,primitiveId}))
+      const p = c.properties ?? {}
+      page.parts.push({primitiveId,designator:c.designator || null,
+        name:p['Manufacturer Part'] || c.subPartName || null, value:p.Value || null,
+        // LED 的型号名里常常没有 LED 字样，元件库的发光参数更可靠。
+        led:!!p['Illumination Color'] || /发光|LED/i.test([p.Description,p['LCSC Part Name']].join(' ')),
+        pins:c.pins.map(q => ({id:q.pinId,number:String(q.pinNumber),name:q.pinName ?? '',x:q.x,y:q.y}))})
+    }
+  }
+  pages.push(page)
+}
 if ((await eda.dmt_Project.getCurrentProjectInfo())?.uuid !== projectId) throw Error('工程已切换')
-const nets = new Set()
-function collect(p) {
-  const net = p.getState_Net?.()?.trim()
-  if (net) nets.add(net)
-}
-wires.forEach(collect)
-const parts = []
-for (const p of components) {
-  const type = p.getState_ComponentType?.() ?? null
-  if (type === 'sheet') continue
-  if (/^(power|ground|netflag)$/i.test(type)) collect(p)
-  const props = p.getState_OtherProperty?.() ?? {}
-  parts.push({primitiveId:p.getState_PrimitiveId?.() ?? '', type,
-    designator:p.getState_Designator?.() ?? null, name:p.getState_Component?.()?.name ?? null,
-    value:props.Value ?? null,
-    // LED 的型号名里常常没有 LED 字样，元件库的发光参数更可靠。
-    led:!!props['Illumination Color'] || /发光|LED/i.test([props.Description,props['LCSC Part Name']].join(' '))})
-}
-return {projectId,parts,nets:[...nets]}
+return {projectId,pages}
 `

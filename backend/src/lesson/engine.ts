@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { lesson } from './content.ts'
+import { lesson, rule } from './content.ts'
 import type { Result } from './goals.ts'
 
 const {steps,rounds} = lesson
@@ -9,8 +9,8 @@ const round = index.max(7)
 const intent = z.string().max(200).trim().min(1)
 export const action = z.discriminatedUnion('type',[
   z.strictObject({type:z.enum(['next','scan','demo','hint','draw','fix','review'])}),
-  z.strictObject({type:z.literal('open'),index:index.max(4)}),
-  z.strictObject({type:z.literal('choose'),index:index.max(4),value:choice}),
+  z.strictObject({type:z.literal('open'),index}),
+  z.strictObject({type:z.literal('choose'),index,value:choice}),
   z.strictObject({type:z.literal('intent'),text:intent}),
   z.strictObject({type:z.literal('answer'),value:index.max(2)})
 ])
@@ -25,14 +25,28 @@ const eventSchema = z.union([action,
 ])
 export type Action = z.infer<typeof action>
 const mode = z.enum(['independent','hinted'])
-export const progress = z.strictObject({
+const report = z.strictObject({
+  at:index,warnings:index,issues:z.array(z.strictObject({
+    rule,id:z.string(),title:z.string(),message:z.string(),primitiveIds:z.array(z.string())
+  }))
+})
+export type Report = z.infer<typeof report>
+function topics(r:Report|null) {
+  return [...new Set(r?.issues.map(i=>i.rule))]
+}
+export const legacy = z.strictObject({
   step:z.int().min(1).max(8),round,phase:z.enum(['intent','ask','watch','draw','check','help','passed']),
-  choices:z.array(choice.nullable()).max(5),opened:z.array(index.max(4)).max(5),scanned:z.boolean(),
+  choices:z.array(choice.nullable()),opened:z.array(index),scanned:z.boolean(),
   intent:z.string().max(200),answer:index.max(2).nullable(),hints:index.max(3),demo:z.boolean(),
   token:index,count:index,problem:z.string(),message:z.string(),quiet:z.boolean(),
   mode,completed:z.array(mode).max(8)
-}).refine(s=>{
-  const size = [0,3,5,0,2,2,0,0,0][s.step]!
+})
+export const progress = legacy.extend({report:report.nullable()}).refine(s=>{
+  const count = s.report?.issues.length ?? 0
+  const size = [0,3,5,0,count,topics(s.report).length,0,0,0][s.step]!
+  if (s.step<4 && s.report || s.step>4 && !s.report) return false
+  if (s.step===4 && s.scanned!==!!s.report || s.step>=4 && s.step<=6 && s.report && !count) return false
+  if (s.step===8 && (count || s.answer===null) || s.step===7 && s.answer!==null) return false
   if (s.step!==3 && (s.phase!=='intent' || s.round!==(s.step<3?0:7))) return false
   if (s.scanned && s.step!==4 || s.opened.length && s.step!==2 && !s.scanned) return false
   if (s.step===2 && s.choices.some((v,i)=>v!==null && !s.opened.includes(i))) return false
@@ -44,16 +58,21 @@ export const progress = z.strictObject({
 })
 export type State = z.infer<typeof progress>
 export function initial():State {
-  return {step:1,round:0,phase:'intent',choices:[null,null,null],opened:[],scanned:false,
+  return {report:null,step:1,round:0,phase:'intent',choices:[null,null,null],opened:[],scanned:false,
     intent:'',answer:null,hints:0,demo:false,token:0,count:0,problem:'',message:'',quiet:false,
     mode:'independent',completed:[]}
 }
 function advance(s:State,step:number,round=s.round):State {
-  const size = step===2 ? 5 : step===4 || step===5 ? 2 : 0
-  return {...initial(),step,round,choices:Array(size).fill(null),completed:s.completed,token:s.token}
+  const size = step===2 ? 5 : step===5 ? topics(s.report).length : 0
+  return {...initial(),report:s.report,step,round,choices:Array(size).fill(null),completed:s.completed,token:s.token}
+}
+export function checked(s:State,report:Report):State {
+  if (!report.issues.length) return {...advance(s,7),report}
+  if (s.step===7) return {...advance(s,6),report,message:'还剩 '+report.issues.length+' 处'}
+  return {...advance(s,4),report,scanned:true,choices:report.issues.map(()=>null)}
 }
 function ready(s:State) {
-  return s.step===4 ? s.scanned && s.opened.length===2 :
+  return s.step===4 ? s.scanned && s.opened.length===s.choices.length :
     [1,2,5].includes(s.step) && !s.choices.includes(null)
 }
 export function drawing(s:State) {
@@ -62,7 +81,7 @@ export function drawing(s:State) {
 function finishCheck(s:State,r:Result|null,quiet:boolean):State {
   if (!r) return {...s,phase:s.count>=3?'help':'draw',quiet:false,message:'这次没读到图，稍后再试'}
   if (r.status==='pass') return {...s,phase:'passed',completed:[...s.completed,s.mode],
-    message:'元件放对了。接线检查还没接入，请先对照任务自己核对',quiet:false}
+    message:s.round ? '元件和接线都对了！' : '型号也对！',quiet:false}
   const problem = r.status==='problem' ? r.id : ''
   const count = !problem ? 0 : s.problem===problem ? s.count+1 : 1
   return {...s,problem,count,quiet,message:r.message,phase:count>=3?'help':'draw',
@@ -73,9 +92,8 @@ export function reduce(s:State,event:unknown):State {
   if (!e) return s
   if (s.step!==3) {
     if (e.type==='next' && ready(s)) return advance(s,s.step+1)
-    if (e.type==='scan' && s.step===4 && !s.scanned) return {...s,scanned:true}
     if (e.type==='fix' && s.step===6) return advance(s,7)
-    if (e.type==='review' && s.step===7) return advance(s,8)
+    if (e.type==='answer' && s.step===7 && s.report?.issues.length===0) return {...advance(s,8),answer:e.value}
     if (e.type==='open' && (s.step===2 || s.scanned) && e.index<s.choices.length && !s.opened.includes(e.index))
       return {...s,opened:[...s.opened,e.index]}
     if (e.type==='choose' && (s.step===1 || s.step===5 || s.step===2 && s.opened.includes(e.index))
@@ -110,20 +128,27 @@ export function view(s:State) {
   const q = r.question
   const correct = s.answer===q.answer
   const match = r.intents.includes(s.intent) ? s.intent===r.intents[r.match] : keywords[s.round]!.test(s.intent)
-  const cards = s.step===2 ? steps.modules : (s.scanned || s.step===5) ? steps.issues : []
+  const cards = s.step===2 ? steps.modules : s.step===5 ? topics(s.report).map(rule=>steps.questions[rule]) : []
+  const final = steps.explain
   const questions = s.step===1 ? steps.needs : cards
   const started = s.step===3
   const task = started && !['intent','ask','watch'].includes(s.phase)
   return {
     step:s.step,finished:s.step===8,ready:ready(s),scanned:s.scanned,lastOpened:s.opened.at(-1),
+    message:s.message,report:s.report,
+    explain:s.step>=7 && s.report?.issues.length===0 ? {
+      text:final.text,options:final.options,feedback:s.answer===null ? undefined :
+        s.answer===final.answer ? '答对了！'+final.right : final.wrong
+    } : null,
+    opened:s.opened,
     cards:questions.map((c,i)=>{
       const card = cards[i]
       const opened = s.opened.includes(i)
       const show = s.step===1 || s.step===5 || s.step===2 && opened
-      return {title:card?.title,detail:opened || s.step===5 ? card?.detail : undefined,
+      return {title:card?.title,detail:opened ? card?.detail : undefined,
         text:show?c.text:undefined,options:show?c.options:[],selected:s.choices[i],
         feedback:!card || s.choices[i]==null ? undefined :
-          s.choices[i]===card.answer ? '答对了！' : '再想想，答案是「'+card.options[card.answer]+'」。'}
+          (s.choices[i]===card.answer ? '答对了！' : '再想想，答案是「'+card.options[card.answer]+'」。')+(s.step===5?card.detail:'')}
     }),
     completed:s.completed.map((mode,i)=>({mode,title:rounds[i]!.title})),
     round:started ? {
