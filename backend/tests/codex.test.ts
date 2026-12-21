@@ -1,90 +1,236 @@
 import assert from 'node:assert/strict'
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { EventEmitter } from 'node:events'
+import { existsSync, readdirSync } from 'node:fs'
+import { PassThrough } from 'node:stream'
 import test from 'node:test'
+import { z } from 'zod'
 import { codexProvider } from '../src/ai/providers/codex.ts'
-import { askXiaoxin } from '../src/ai/xiaoxin.ts'
 
-const input = { goal: '点亮 LED', conclusion: '缺电阻', intention: '学生文字 & echo %PATH%' }
-const value = { reply: '想想怎么限流？', emotion: 'think', action: 'ask_question' }
-const message = (text: string, phase?: string) =>
-  JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text, phase } })
-const done = '{"type":"turn.completed"}'
-const final = message(JSON.stringify(value))
-const commentary = message('思考中', 'commentary')
+const input = { system: '你是小芯', user: '学生文字 & echo %PATH%', schema: z.strictObject({ reply: z.string() }) }
+const reply = { reply: '先看电阻！' }
+const raw = JSON.stringify(reply)
 
-test('Codex 隔离工具与输入，只取最后一条回复', async () => {
-  let dir = ''
-  const result = await askXiaoxin(input, codexProvider(async (args, cwd, stdin, timeout) => {
-    dir = cwd
-    assert.equal(timeout, 60_000)
-    assert.equal(args.join(' '), 'exec --ignore-user-config --ignore-rules -s read-only --skip-git-repo-check '
-      + '--ephemeral --color never --json --output-schema schema.json -c model_reasoning_effort=low '
-      + '-c web_search=disabled --disable shell_tool --disable unified_exec --disable apps --disable plugins '
-      + '--disable hooks --disable multi_agent --disable browser_use --disable computer_use --disable image_generation -')
-    assert.match(stdin, /你是小芯/)
-    assert.ok(stdin.endsWith(JSON.stringify(input)))
-    assert.deepEqual(readdirSync(cwd), ['schema.json'])
-    const schema = JSON.parse(readFileSync(join(cwd, 'schema.json'), 'utf8'))
-    assert.equal(schema.additionalProperties, false)
-    assert.deepEqual(schema.required, Object.keys(value))
-    assert.ok(!('$schema' in schema))
-    const stdout = [message('{}'), commentary, '非 JSON', final, done].join('\r\n')
-    return { code: 0, stdout, stderr: '' }
-  }))
-  assert.deepEqual(result, { ok: true, value })
-  assert.ok(!existsSync(dir))
-})
+class Fake extends EventEmitter {
+  stdin = new PassThrough()
+  stdout = new PassThrough()
+  stderr = new PassThrough()
+  pid = undefined
+  exitCode = null
+  signalCode = null
+  killed = 0
+  messages: ReturnType<typeof JSON.parse>[] = []
+  cwd = ''
+  args: string[] = []
 
-for (const [reason, stdout, code = 0, stderr = '敏感内容'] of [
-  ['auth', '{"type":"turn.failed","error":{"message":"401 敏感内容"}}'],
-  ['auth', '', 1, 'Not logged in'],
-  ['rate_limit', '{"type":"error","message":"usage limit"}\n' + done],
-  ['rate_limit', '', 1, 'HTTP 429'],
-  ['network', '{"type":"error","message":"stream disconnected"}'],
-  ['network', '', 1, 'network error'],
-  ['not_installed', '', 1, "'codex' 不是内部或外部命令"],
-  ['not_installed', '', 9009, "'codex' is not recognized as an internal or external command"],
-  ['api', final],
-  ['api', final + '\n' + done, 1],
-  ['api', '{"type":"turn.failed","error":"敏感内容"}\n' + done],
-  ['invalid_output', commentary + '\n' + done],
-  ['invalid_output', message('{') + '\n' + done],
-  ['invalid_output', message('{}') + '\n' + done],
-] as const) {
-  test('Codex 只返回 ' + reason + ' / ' + (stdout || stderr).slice(0, 35), async () => {
-    const result = await askXiaoxin(input, codexProvider(async () => ({ code, stdout, stderr })))
-    assert.deepEqual(result, { ok: false, reason })
-  })
+  start = (args: string[], cwd: string) => {
+    this.cwd = cwd
+    this.args = args
+    this.stdin.on('data', chunk => this.messages.push(JSON.parse(chunk.toString())))
+    return this
+  }
+
+  kill() {
+    this.killed++
+    this.emit('close', null)
+    return true
+  }
+
+  send(message: unknown) {
+    this.stdout.write(JSON.stringify(message) + '\r\n')
+  }
+
+  respond(id: number, result: unknown) {
+    this.send({ id, result })
+  }
+
+  ready() {
+    this.respond(1, { userAgent: 'fake' })
+  }
+
+  begin() {
+    this.ready()
+    this.respond(2, { thread: { id: 't' } })
+    this.respond(3, { turn: { id: 'u' } })
+  }
+
+  event(method: string, data: object, threadId = 't') {
+    this.send({ method, params: { threadId, ...data } })
+  }
+
+  complete(text = raw, threadId = 't', id = 'u') {
+    this.event('item/completed', { turnId: id, item: { id: 'b', type: 'agentMessage', text } }, threadId)
+    this.event('turn/completed', { turn: { id, status: 'completed' } }, threadId)
+  }
 }
 
-test('识别 GBK 编码的“不是内部或外部命令”', async () => {
-  const stderr = Buffer.from('b2bbcac7c4dab2bfbbf2cde2b2bfc3fcc1ee', 'hex')
-  const result = await askXiaoxin(input, codexProvider(async () => ({ code: 1, stdout: '', stderr })))
-  assert.deepEqual(result, { ok: false, reason: 'not_installed' })
+test('首次提问才启动，参数固定，握手后只读临时会话，拒绝任何服务端请求', async t => {
+  const fake = new Fake()
+  const provider = codexProvider(fake.start)
+  t.after(provider.dispose)
+  assert.equal(fake.cwd, '')
+  const texts: string[] = []
+  const pending = provider({ ...input, onText: text => texts.push(text) })
+  assert.deepEqual(readdirSync(fake.cwd), [])
+  assert.equal(fake.args.join(' '), 'app-server -c model=gpt-6.3-astra -c web_search=disabled -c mcp_servers={} '
+    + '--disable shell_tool --disable unified_exec --disable apps --disable plugins --disable hooks '
+    + '--disable multi_agent --disable browser_use --disable computer_use --disable image_generation')
+  assert.deepEqual([...fake.messages], [{ id: 1, method: 'initialize',
+    params: { clientInfo: { name: 'xiaoxin', title: '芯动回路', version: '0.1.0' } } }])
+  fake.ready()
+  assert.deepEqual(fake.messages[1], { method: 'initialized' })
+  assert.deepEqual(fake.messages[2], { id: 2, method: 'thread/start', params: {
+    cwd: fake.cwd, sandbox: 'read-only', approvalPolicy: 'never', ephemeral: true, baseInstructions: input.system,
+  } })
+  fake.send({ id: 2, method: 'item/commandExecution/requestApproval', params: { command: '敏感内容' } })
+  assert.equal(fake.messages[3].id, 2)
+  assert.ok(fake.messages[3].error.code < 0)
+  assert.doesNotMatch(JSON.stringify(fake.messages[3]), /敏感内容/)
+  fake.respond(2, { thread: { id: 't' } })
+  const turn = fake.messages[4]
+  const { $schema, ...outputSchema } = z.toJSONSchema(input.schema)
+  assert.deepEqual(turn, { id: 3, method: 'turn/start', params: {
+    threadId: 't', effort: 'low', input: [{ type: 'text', text: input.user, text_elements: [] }], outputSchema,
+  } })
+  fake.respond(3, { turn: { id: 'u' } })
+  fake.stdout.write('非 JSON\n')
+  fake.event('warning', { message: '无害' })
+  fake.event('error', { willRetry: true, error: { message: 'network' } })
+  fake.event('item/started', { item: { id: 'a', type: 'agentMessage', phase: 'commentary' } })
+  fake.event('item/agentMessage/delta', { itemId: 'a', delta: '思考中' })
+  fake.event('item/completed', { item: { id: 'a', type: 'agentMessage', phase: 'commentary', text: '思考中' } })
+  fake.event('item/agentMessage/delta', { turnId: 'other', itemId: 'b', delta: '错误' })
+  for (const delta of [raw.slice(0, 5), raw.slice(5)]) {
+    fake.event('item/agentMessage/delta', { turnId: 'u', itemId: 'b', delta })
+  }
+  fake.complete()
+  assert.deepEqual(await pending, { ok: true, value: reply })
+  assert.deepEqual(texts, [raw.slice(0, 5), raw])
+  assert.ok(existsSync(fake.cwd))
+  provider.dispose()
+  provider.dispose()
+  assert.equal(fake.killed, 1)
+  assert.ok(!existsSync(fake.cwd))
 })
 
-for (const reason of ['timeout', 'not_installed']) {
-  test('Codex 清理临时目录 ' + reason, async () => {
-    let dir = ''
-    const result = await askXiaoxin(input, codexProvider(async (_, cwd, stdin, timeout) => {
-      dir = cwd
-      if (reason === 'not_installed') throw Object.assign(Error('敏感内容'), { code: 'ENOENT' })
-      return { timedOut: timeout === 10, code: null, stdout: '', stderr: stdin }
-    }, 10))
-    assert.deepEqual(result, { ok: false, reason })
-    assert.ok(dir && !existsSync(dir))
-  })
-}
+test('并发时逆序建会话、交错增量不串线，下次复用进程', async t => {
+  const fake = new Fake()
+  const provider = codexProvider(fake.start)
+  t.after(provider.dispose)
+  const a: string[] = []
+  const b: string[] = []
+  const one = provider({ ...input, onText: text => a.push(text) })
+  const two = provider({ ...input, user: '二', onText: text => b.push(text) })
+  fake.ready()
+  fake.respond(3, { thread: { id: 'two' } })
+  fake.respond(2, { thread: { id: 'one' } })
+  assert.equal(fake.messages[4].params.input[0].text, '二')
+  fake.respond(5, { turn: { id: '1' } })
+  fake.respond(4, { turn: { id: '2' } })
+  fake.event('item/agentMessage/delta', { itemId: 'b', delta: '{' }, 'one')
+  fake.event('item/agentMessage/delta', { itemId: 'b', delta: '{"' }, 'two')
+  fake.complete('{"reply":"二"}', 'two', '2')
+  fake.complete(raw, 'one', '1')
+  assert.deepEqual(await one, { ok: true, value: reply })
+  assert.deepEqual(await two, { ok: true, value: { reply: '二' } })
+  assert.deepEqual(a, ['{', raw])
+  assert.deepEqual(b, ['{"', '{"reply":"二"}'])
+  const three = provider(input)
+  assert.equal(fake.messages.at(-1).method, 'thread/start')
+  assert.equal(fake.messages.filter(m => m.method === 'initialize').length, 1)
+  provider.dispose()
+  assert.deepEqual(await three, { ok: false, reason: 'aborted' })
+})
 
-test('Codex 重连后正常完成仍算成功', async () => {
-  const value = { reply: '想想怎么限流？', emotion: 'think', action: 'ask_question' }
-  const stdout = [
-    { type: 'error', message: 'Reconnecting... 1/5' },
-    { type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify(value) } },
-    { type: 'turn.completed' },
-  ].map(event => JSON.stringify(event)).join('\n')
-  const provider = codexProvider(async () => ({ code: 0, stdout, stderr: '' }))
-  const result = await askXiaoxin({ goal: '点亮 LED', conclusion: '缺限流电阻', intention: '直接接' }, provider)
-  assert.deepEqual(result, { ok: true, value })
+test('进程退出时释放所有等待者，下次重新握手，保留 GBK 命令缺失分类', async t => {
+  const first = new Fake()
+  const second = new Fake()
+  const servers = [first, second]
+  const provider = codexProvider((...args) => servers.shift()!.start(...args))
+  t.after(provider.dispose)
+  const pending = [provider(input), provider(input)]
+  first.ready()
+  first.stderr.write(Buffer.from('b2bbcac7c4dab2bfbbf2cde2b2bfc3fcc1ee', 'hex'))
+  first.emit('close', 1)
+  for (const result of pending) assert.deepEqual(await result, { ok: false, reason: 'not_installed' })
+  assert.ok(!existsSync(first.cwd))
+  const next = provider(input)
+  second.begin()
+  second.complete()
+  assert.deepEqual(await next, { ok: true, value: reply })
+  assert.notEqual(first.cwd, second.cwd)
+})
+
+test('启动失败、进程崩溃和协议错误只返回分类', async () => {
+  const missing = codexProvider(() => { throw Object.assign(Error('敏感内容'), { code: 'ENOENT' }) })
+  assert.deepEqual(await missing(input), { ok: false, reason: 'not_installed' })
+  for (const [reason, trigger] of [
+    ['network', (f: Fake) => { f.stderr.write('network error'); f.emit('close', 1) }],
+    ['auth', (f: Fake) => f.send({ id: 1, error: { message: '401 敏感内容' } })],
+    ['auth', (f: Fake) => { f.ready(); f.send({ id: 2, error: { message: 'not logged in' } }) }],
+    ['rate_limit', (f: Fake) => { f.begin(); f.event('error', { error: { message: 'usage limit' }, willRetry: false }) }],
+    ['network', (f: Fake) => { f.begin(); f.event('turn/completed', { turn: { status: 'failed', error: 'disconnect' } }) }],
+    ['aborted', (f: Fake) => { f.begin(); f.event('turn/completed', { turn: { status: 'interrupted' } }) }],
+    ['api', (f: Fake) => { f.begin(); f.emit('close', 1) }],
+    ['api', (f: Fake) => { f.begin(); f.stdout.emit('error', Error('敏感内容')) }],
+    ['invalid_output', (f: Fake) => { f.begin(); f.complete('{') }],
+    ['invalid_output', (f: Fake) => {
+      f.begin()
+      f.event('item/completed', { item: { type: 'agentMessage', text: raw, phase: 'commentary' } })
+      f.event('turn/completed', { turn: { status: 'completed' } })
+    }],
+  ] as const) {
+    const fake = new Fake()
+    const provider = codexProvider(fake.start)
+    const pending = provider(input)
+    trigger(fake)
+    assert.deepEqual(await pending, { ok: false, reason })
+    provider.dispose()
+    assert.ok(!existsSync(fake.cwd))
+  }
+})
+
+test('停止不等回包，turn id 迟到也只中断一次，丢弃迟到的输出', async () => {
+  for (const late of [true, false]) {
+    const fake = new Fake()
+    const provider = codexProvider(fake.start)
+    const controller = new AbortController()
+    const pending = provider({ ...input, signal: controller.signal, onText: () => assert.fail() })
+    fake.ready()
+    fake.respond(2, { thread: { id: 't' } })
+    if (!late) fake.respond(3, { turn: { id: 'u' } })
+    controller.abort()
+    assert.deepEqual(await pending, { ok: false, reason: 'aborted' })
+    if (late) fake.respond(3, { turn: { id: 'u' } })
+    fake.complete()
+    assert.deepEqual(fake.messages.filter(m => m.method === 'turn/interrupt'),
+      [{ id: 4, method: 'turn/interrupt', params: { threadId: 't', turnId: 'u' } }])
+    provider.dispose()
+  }
+})
+
+test('启动前已停止不创建进程，超时中断单次提问', async t => {
+  const fake = new Fake()
+  const provider = codexProvider(fake.start, 15)
+  t.after(provider.dispose)
+  assert.deepEqual(await provider({ ...input, signal: AbortSignal.abort() }), { ok: false, reason: 'aborted' })
+  assert.equal(fake.cwd, '')
+  const pending = provider(input)
+  fake.begin()
+  assert.deepEqual(await pending, { ok: false, reason: 'timeout' })
+  assert.equal(fake.messages.at(-1).method, 'turn/interrupt')
+  assert.equal(fake.killed, 0)
+})
+
+test('握手时取消一路不影响另一路，握手超时则释放进程和目录', async () => {
+  const fake = new Fake()
+  const provider = codexProvider(fake.start, 15)
+  const controller = new AbortController()
+  const first = provider({ ...input, signal: controller.signal })
+  const second = provider(input)
+  controller.abort()
+  assert.deepEqual(await first, { ok: false, reason: 'aborted' })
+  assert.equal(fake.killed, 0)
+  assert.deepEqual(await second, { ok: false, reason: 'timeout' })
+  assert.equal(fake.killed, 1)
+  assert.ok(!existsSync(fake.cwd))
 })

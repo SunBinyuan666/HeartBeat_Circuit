@@ -1,52 +1,49 @@
-import { execFile, spawn } from 'node:child_process'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { createInterface } from 'node:readline'
 import { z } from 'zod'
 import type { Provider, Reason } from '../provider.ts'
 
 const args = [
-  'exec', '--ignore-user-config', '--ignore-rules', '-s', 'read-only',
-  '--skip-git-repo-check', '--ephemeral', '--color', 'never', '--json',
-  '--output-schema', 'schema.json', '-c', 'model_reasoning_effort=low', '-c', 'web_search=disabled',
+  'app-server', '-c', 'model=gpt-6.3-astra', '-c', 'web_search=disabled', '-c', 'mcp_servers={}',
   ...['shell_tool', 'unified_exec', 'apps', 'plugins', 'hooks', 'multi_agent',
     'browser_use', 'computer_use', 'image_generation'].flatMap(tool => ['--disable', tool]),
-  '-',
 ]
 
-type Output = { code: number | null; stdout: string; stderr: string | Buffer; timedOut?: boolean }
+type Child = Pick<ChildProcessWithoutNullStreams, 'stdin' | 'stdout' | 'stderr' | 'pid' | 'kill' | 'exitCode' | 'signalCode'> & {
+  on(event: 'error', listener: (error: NodeJS.ErrnoException) => void): void
+  on(event: 'close', listener: (code: number | null) => void): void
+}
+type Result = Awaited<ReturnType<Provider>>
+type Event = {
+  threadId: string
+  turnId?: string
+  itemId?: string
+  delta?: string
+  item?: { id: string; type: string; phase?: string; text?: string }
+  turn?: { id: string; status: string; error?: unknown }
+  willRetry?: boolean
+}
+type Response = { thread?: { id: string }; turn?: { id: string } }
 
-function run(argv: string[], cwd: string, stdin: string, timeoutMs: number): Promise<Output> {
-  return new Promise((resolve, reject) => {
-    const windows = process.platform === 'win32'
-    // Windows 的 codex.cmd 需要 shell，命令和参数全是常量，学生输入只走 stdin。
-    const child = windows
-      ? spawn(['codex', ...argv].join(' '), { cwd, shell: true, windowsHide: true })
-      : spawn('codex', argv, { cwd })
-    let stdout = ''
-    const stderr: Buffer[] = []
-    let timedOut = false
-    const timer = setTimeout(() => {
-      timedOut = true
-      if (windows && child.pid) {
-        execFile('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }, error => {
-          if (error) child.kill()
-        })
-      } else {
-        child.kill('SIGKILL')
-      }
-    }, timeoutMs)
-    child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk })
-    child.stderr.on('data', chunk => stderr.push(chunk))
-    child.on('error', reject)
-    child.on('close', code => {
-      clearTimeout(timer)
-      resolve({ code, stdout, timedOut, stderr: Buffer.concat(stderr) })
+function launch(argv: string[], cwd: string): Child {
+  // Windows 的 codex.cmd 需要 shell，命令和参数全是常量，学生输入只走 stdin。
+  return process.platform === 'win32'
+    ? spawn(['codex', ...argv].join(' '), { cwd, shell: true, windowsHide: true })
+    : spawn('codex', argv, { cwd })
+}
+
+function kill(child: Child) {
+  if (child.exitCode != null || child.signalCode != null) return
+  if (process.platform === 'win32' && child.pid) {
+    execFile('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }, error => {
+      if (error) child.kill()
     })
-    // 命令提前退出时可能出现 EPIPE，仍需按退出码和 stderr 分类。
-    child.stdin.on('error', () => {})
-    child.stdin.end(stdin)
-  })
+  } else {
+    child.kill('SIGKILL')
+  }
 }
 
 function classify(message: string): Reason {
@@ -56,52 +53,196 @@ function classify(message: string): Reason {
   return 'api'
 }
 
-function parse({ code, stdout, stderr: raw, timedOut }: Output): Awaited<ReturnType<Provider>> {
-  if (timedOut) return { ok: false, reason: 'timeout' }
+function exitReason(code: number | null, raw: Buffer): Reason {
   let stderr = raw.toString()
   // 中文 Windows 的 cmd 可能用 GBK 报告命令不存在。
-  if (Buffer.isBuffer(raw) && stderr.includes('\uFFFD')) stderr = new TextDecoder('gbk').decode(raw)
+  if (stderr.includes('\uFFFD')) stderr = new TextDecoder('gbk').decode(raw)
   if ((code === 1 || code === 9009) && /not recognized|command not found|不是内部或外部命令|找不到指定的文件|不是內部或外部命令/i.test(stderr)) {
-    return { ok: false, reason: 'not_installed' }
+    return 'not_installed'
   }
-  let completed = false
-  let text: unknown
-  const errors = []
-  for (const line of stdout.split('\n')) {
-    let event
-    try {
-      event = JSON.parse(line)
-    } catch {
-      continue
-    }
-    if (event?.type === 'error' || event?.type === 'turn.failed') errors.push(line)
-    if (event?.type === 'turn.completed') completed = true
-    if (event?.type === 'item.completed' && event.item?.type === 'agent_message'
-      && event.item.phase !== 'commentary') text = event.item.text
-  }
-  // 断线重连也会发 error，已有最终回复就不算失败。
-  if (code !== 0 || !completed || (errors.length && text === undefined)) {
-    return { ok: false, reason: classify([...errors, stderr].join('\n')) }
-  }
-  if (typeof text !== 'string') return { ok: false, reason: 'invalid_output' }
+  return classify(stderr)
+}
+
+function server(start: typeof launch, timeoutMs: number) {
+  const cwd = mkdtempSync(join(tmpdir(), 'xiaoxin-'))
+  const cleanup = () => rmSync(cwd, { recursive: true, force: true, maxRetries: 3 })
+  let child: Child
   try {
-    return { ok: true, value: JSON.parse(text) }
-  } catch {
-    return { ok: false, reason: 'invalid_output' }
+    child = start(args, cwd)
+  } catch (error) {
+    cleanup()
+    throw error
+  }
+
+  let closed = false
+  let ready = false
+  let id = 0
+  let stderr = Buffer.alloc(0)
+  const pending = new Set<{ begin: () => void; fail: (reason: Reason) => void }>()
+  const calls = new Map<number, (result: Response, error?: Reason) => void>()
+  const threads = new Map<string, (method: string, params: Event) => void>()
+
+  function close(reason: Reason) {
+    if (closed) return
+    closed = true
+    for (const job of pending) job.fail(reason)
+    calls.clear()
+    threads.clear()
+  }
+
+  function terminate(reason: Reason) {
+    if (closed) return
+    close(reason)
+    kill(child)
+  }
+
+  function send(message: unknown) {
+    if (!closed) child.stdin.write(JSON.stringify(message) + '\n')
+  }
+
+  function call(method: string, params: unknown, receive?: (result: Response, error?: Reason) => void) {
+    id++
+    if (receive) calls.set(id, receive)
+    send({ id, method, params })
+  }
+
+  child.stderr.on('data', chunk => { stderr = Buffer.concat([stderr, chunk]).subarray(-8192) })
+  // 命令提前退出时 stdin 可能先报 EPIPE，等 close 再按 stderr 分类。
+  child.stdin.on('error', () => {})
+  child.on('error', error => close(error.code === 'ENOENT' ? 'not_installed' : 'api'))
+  child.on('close', code => {
+    close(exitReason(code, stderr))
+    cleanup()
+  })
+  const lines = createInterface({ input: child.stdout })
+  lines.on('error', () => terminate('api'))
+  child.stderr.on('error', () => terminate('api'))
+  lines.on('line', line => {
+    if (closed) return
+    let msg
+    try {
+      msg = JSON.parse(line)
+    } catch {
+      return
+    }
+    if (msg?.id != null) {
+      if (msg.method != null) {
+        send({ id: msg.id, error: { code: -32601, message: '拒绝服务端请求' } })
+        return
+      }
+      const receive = calls.get(msg.id)
+      calls.delete(msg.id)
+      receive?.(msg.result ?? {}, msg.error ? classify(JSON.stringify(msg.error)) : undefined)
+    } else if (msg?.params?.threadId) {
+      threads.get(msg.params.threadId)?.(msg.method, msg.params)
+    }
+  })
+
+  const ask: Provider = ({ system, user, schema, signal, onText }) => new Promise(resolve => {
+    const { $schema, ...outputSchema } = z.toJSONSchema(schema)
+    let threadId: string | undefined
+    let turnId: string | undefined
+    let text: string | undefined
+    const deltas = new Map<string, string>()
+    const commentary = new Set<string>()
+    const job = { begin, fail }
+    const timer = setTimeout(() => cancel('timeout'), timeoutMs)
+    const abort = () => cancel('aborted')
+
+    function finish(result: Result) {
+      if (!pending.delete(job)) return
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', abort)
+      if (threadId) threads.delete(threadId)
+      resolve(result)
+    }
+
+    function fail(reason: Reason) {
+      finish({ ok: false, reason })
+    }
+
+    function cancel(reason: Reason) {
+      fail(reason)
+      if (turnId) call('turn/interrupt', { threadId, turnId })
+      if (!ready && !pending.size) terminate(reason)
+    }
+
+    function notify(method: string, event: Event) {
+      const { item, itemId, turn } = event
+      const eventTurn = event.turnId ?? turn?.id
+      if (turnId && eventTurn && eventTurn !== turnId) return
+      if (method === 'error' && !event.willRetry) return fail(classify(JSON.stringify(event)))
+      if (method === 'item/started' && item?.phase === 'commentary') commentary.add(item.id)
+      if (method === 'item/agentMessage/delta' && itemId && !commentary.has(itemId) && typeof event.delta === 'string') {
+        const raw = (deltas.get(itemId) ?? '') + event.delta
+        deltas.set(itemId, raw)
+        onText?.(raw)
+      }
+      if (method === 'item/completed' && item?.type === 'agentMessage' && item.phase !== 'commentary'
+        && !commentary.has(item.id) && typeof item.text === 'string') {
+        text = item.text
+        if (text !== deltas.get(item.id)) onText?.(text)
+      }
+      if (method !== 'turn/completed' || !turn) return
+      if (turn.status === 'interrupted') return fail('aborted')
+      if (turn.status !== 'completed') return fail(classify(JSON.stringify(turn.error ?? '')))
+      if (!text) return fail('invalid_output')
+      try {
+        finish({ ok: true, value: JSON.parse(text) })
+      } catch {
+        fail('invalid_output')
+      }
+    }
+
+    function begin() {
+      call('thread/start', {
+        cwd, sandbox: 'read-only', approvalPolicy: 'never', ephemeral: true, baseInstructions: system,
+      }, (result, error) => {
+        if (!pending.has(job)) return
+        threadId = result.thread?.id
+        if (error || !threadId) return fail(error ?? 'api')
+        threads.set(threadId, notify)
+        call('turn/start', {
+          threadId, effort: 'low', input: [{ type: 'text', text: user, text_elements: [] }], outputSchema,
+        }, (result, error) => {
+          turnId = result.turn?.id
+          if (error || !turnId) return fail(error ?? 'api')
+          // 停止可能先于 turn/start 的回包，拿到编号后补发中断。
+          if (!pending.has(job)) call('turn/interrupt', { threadId, turnId })
+        })
+      })
+    }
+
+    pending.add(job)
+    signal?.addEventListener('abort', abort, { once: true })
+    if (ready) begin()
+    else if (!id) {
+      call('initialize', { clientInfo: { name: 'xiaoxin', title: '芯动回路', version: '0.1.0' } }, (_, error) => {
+        if (error) return terminate(error)
+        send({ method: 'initialized' })
+        ready = true
+        for (const job of pending) job.begin()
+      })
+    }
+  })
+
+  return {
+    ask,
+    dispose: () => terminate('aborted'),
+    get closed() { return closed || child.exitCode != null || child.signalCode != null },
   }
 }
 
-export function codexProvider(execute = run, timeoutMs = 60_000): Provider {
-  return async ({ system, user, schema }) => {
-    const cwd = await mkdtemp(join(tmpdir(), 'xiaoxin-'))
+export function codexProvider(start = launch, timeoutMs = 60_000) {
+  let current: ReturnType<typeof server> | undefined
+  const provider: Provider = async request => {
+    if (request.signal?.aborted) return { ok: false, reason: 'aborted' }
     try {
-      const { $schema, ...json } = z.toJSONSchema(schema)
-      await writeFile(join(cwd, 'schema.json'), JSON.stringify(json))
-      return parse(await execute(args, cwd, system + '\n\n' + user, timeoutMs))
+      if (!current || current.closed) current = server(start, timeoutMs)
+      return await current.ask(request)
     } catch (error) {
       return { ok: false, reason: (error as NodeJS.ErrnoException)?.code === 'ENOENT' ? 'not_installed' : 'api' }
-    } finally {
-      await rm(cwd, { recursive: true, force: true, maxRetries: 3 })
     }
   }
+  return Object.assign(provider, { dispose: () => current?.dispose() })
 }

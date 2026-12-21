@@ -26,31 +26,41 @@ function request({ system, user, schema }: Parameters<Provider>[0]) {
   }
 }
 
-type Client = {
-  messages: {
-    parse(params: ReturnType<typeof request>): Promise<{ stop_reason: string | null; parsed_output: unknown }>
-  }
-}
-
 function classify(error: unknown): Reason {
+  if (error instanceof Anthropic.APIUserAbortError) return 'aborted'
+  if (error instanceof Anthropic.APIConnectionTimeoutError) return 'timeout'
   if (error instanceof Anthropic.AuthenticationError || error instanceof Anthropic.CredentialsError
     || error instanceof Anthropic.PermissionDeniedError) return 'auth'
   if (error instanceof Anthropic.RateLimitError) return 'rate_limit'
   if (error instanceof Anthropic.APIConnectionError) return 'network'
-  if (error instanceof Anthropic.BadRequestError) return 'bad_request'
+  if (error instanceof Anthropic.APIError && error.status === 400) {
+    return /credit balance/i.test(error.apiMessage ?? error.message) ? 'balance' : 'bad_request'
+  }
   if (error instanceof Anthropic.APIError) return 'api'
   if (error instanceof Error && /could not resolve authentication|missing credentials|no credentials|expected .*apiKey/i.test(error.message)) return 'auth'
   return 'api'
 }
 
-export function anthropicProvider(client?: Client): Provider {
+export function anthropicProvider(key?: string): Provider {
+  let sdk: Anthropic | undefined
   return async input => {
+    if (!key?.trim()) return { ok: false, reason: 'auth' }
+    if (input.signal?.aborted) return { ok: false, reason: 'aborted' }
+    const timeout = AbortSignal.timeout(60_000)
+    const signal = input.signal ? AbortSignal.any([input.signal, timeout]) : timeout
     try {
-      const sdk: Client = client ?? new Anthropic()
-      const { stop_reason, parsed_output } = await sdk.messages.parse(request(input))
+      sdk ??= new Anthropic({ apiKey: key, timeout: 60_000, maxRetries: 1, logLevel: 'off' })
+      const stream = sdk.messages.stream(request(input), { signal })
+      stream.on('text', (_, raw) => {
+        if (!signal.aborted) input.onText?.(raw)
+      })
+      const { stop_reason, parsed_output } = await stream.finalMessage()
+      if (signal.aborted) return { ok: false, reason: timeout.aborted ? 'timeout' : 'aborted' }
       if (stop_reason === 'refusal' || stop_reason === 'max_tokens') return { ok: false, reason: stop_reason }
+      if (parsed_output == null) return { ok: false, reason: 'invalid_output' }
       return { ok: true, value: parsed_output }
     } catch (error) {
+      if (signal.aborted) return { ok: false, reason: timeout.aborted ? 'timeout' : 'aborted' }
       return { ok: false, reason: classify(error) }
     }
   }

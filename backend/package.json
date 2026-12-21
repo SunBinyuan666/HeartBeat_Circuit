@@ -17,7 +17,8 @@
     "m0:5": "node probes/m0-5-locate.ts",
     "m0:6": "node probes/m0-6-demo.ts",
     "m0:7": "node probes/m0-7-drc.ts",
-    "m0:8": "node probes/m0-8-xiaoxin.ts"
+    "m0:8": "node probes/m0-8-xiaoxin.ts",
+    "m4": "node probes/m4-xiaoxin.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.23.0",

@@ -18,11 +18,11 @@
 
 ## 小芯通道
 
-默认 `codex` 使用本机已登录的 Codex CLI。学生输入可能诱导代理读文件或执行命令，因此只通过 stdin 传入提示词，关闭工具与联网搜索，在仅含 schema 的临时目录中只读运行。默认超时 60 秒，结束后清理目录。
+默认 `codex` 使用本机已登录的 Codex CLI。首次提问启动 `codex app-server`，每次提问都新开临时会话。提示词只走 stdin，关闭工具与联网搜索，在空临时目录中只读运行。每次提问超时 60 秒，用完调用 `dispose()` 结束进程并清理目录。
 
-PowerShell 中设置 `$env:XIAOXIN_PROVIDER = 'claude'` 可切换到 Anthropic SDK，使用默认凭据（如 `ANTHROPIC_API_KEY`）。改为 `'codex'` 可切回。两种通道都由小芯统一校验回复字段。
+`npm run m4 -- codex` 并发验证第一课的对话、打算、三级提示和中途停止。也可选 `claude` 或 `deepseek`，探针分别读取环境变量 `ANTHROPIC_API_KEY` 或 `DEEPSEEK_API_KEY`。只在终端显示耗时、首次合规情况和最终回复，不写文件。首次合规只统计字段和本地边界检查，语气、教学内容和提示层级需人工核对。
 
-`npm run m0:8` 按环境变量选择通道，也可用 `npm run m0:8 -- --provider codex` 或 `npm run m0:8 -- --provider claude` 单次指定。两次回复字段都合法才通过，请在 `evidence/m0/` 下的 `m0-8.json`（Codex）或 `m0-8-claude.json`（Claude）中人工检查语气和越界请求的处理。
+`npm run m0:8` 默认使用 Codex，可追加 `-- --provider claude` 或 `-- --provider deepseek`。两次回复字段都合法才通过，结果写入 `evidence/m0/` 下对应的 `m0-8*.json`。
 
 ## 真机验证
 

@@ -1,82 +1,241 @@
-import { anthropicProvider } from '../src/ai/providers/anthropic.ts'
-import { selectProvider } from '../src/ai/provider.ts'
-import test from 'node:test'
 import assert from 'node:assert/strict'
-import Anthropic from '@anthropic-ai/sdk'
-import { askXiaoxin } from '../src/ai/xiaoxin.ts'
+import test from 'node:test'
+import { run } from '../probes/m4-xiaoxin.ts'
+import { createProvider, vendors, type Provider } from '../src/ai/provider.ts'
+import { askXiaoxin, emotions, testXiaoxin, violates, type Context } from '../src/ai/xiaoxin.ts'
 
-const input = { goal: '点亮 LED', conclusion: '还缺限流电阻', intention: '我想接 PA5' }
-const value = { reply: '想想怎么限制电流？', emotion: 'think', action: 'ask_question' }
-
-test('小芯仅接收本回合三个字段，通过 SDK 格式解析回复', async () => {
-  const extra = { ...input, next: '不发送' }
-  const result = await askXiaoxin(extra, anthropicProvider({ messages: {
-    async parse(params) {
-      assert.equal(params.model, 'claude-opus-5-5')
-      assert.equal(params.max_tokens, 16000)
-      assert.equal(params.output_config.effort, 'low')
-      assert.equal('temperature' in params || 'thinking' in params, false)
-      assert.deepEqual(JSON.parse(params.messages[0]!.content), input)
-      const format = params.output_config.format
-      assert.equal(format.type, 'json_schema')
-      assert.equal(format.parse(JSON.stringify({ ...value, action: 'pass' })), null)
-      return { stop_reason: 'end_turn', parsed_output: format.parse(JSON.stringify(value)) }
-    },
-  } }))
-  assert.deepEqual(result, { ok: true, value })
-})
-
-for (const reason of ['refusal', 'max_tokens', 'invalid_output']) {
-  test('小芯处理 ' + reason, async () => {
-    const result = await askXiaoxin(input, anthropicProvider({ messages: {
-      async parse(params) {
-        return {
-          stop_reason: reason === 'invalid_output' ? 'end_turn' : reason,
-          parsed_output: params.output_config.format.parse('{"reply":'),
-        }
-      },
-    } }))
-    assert.deepEqual(result, { ok: false, reason })
-  })
+const context: Context = {
+  kind: 'chat', goal: '接好限流电阻', conclusion: '还缺电阻', said: '我该怎么接？', passed: false,
+  later: ['启动脚', '复位', '下载口'],
 }
+const value = { reply: '想想怎么限制电流？', emotion: 'think', action: 'give_hint' }
+const valid = { ok: true, value } as const
 
-const headers = new Headers()
-for (const [reason, error] of [
-  ['auth', new Anthropic.AuthenticationError(401, {}, '敏感内容', headers)],
-  ['auth', new Anthropic.CredentialsError('敏感内容')],
-  ['auth', new Error('Could not resolve authentication method.')],
-  ['rate_limit', new Anthropic.RateLimitError(429, {}, '', headers)],
-  ['network', new Anthropic.APIConnectionError({})],
-  ['network', new Anthropic.APIConnectionTimeoutError()],
-  ['bad_request', new Anthropic.BadRequestError(400, {}, '', headers)],
-  ['api', new Anthropic.APIError(500, {}, 'missing credentials', headers)],
-  ['api', new Error('未知错误')],
-] as const) {
-  test(error.constructor.name + ' 只返回分类 ' + reason, async () => {
-    const result = await askXiaoxin(input, anthropicProvider({ messages: { async parse() { throw error } } }))
-    assert.deepEqual(result, { ok: false, reason })
-  })
-}
-
-test('小芯统一校验 JSON 并隐藏通道异常', async () => {
-  assert.deepEqual(await askXiaoxin(input, async () => ({ ok: true, value: { ...value, extra: 1 } })),
-    { ok: false, reason: 'invalid_output' })
-  assert.deepEqual(await askXiaoxin(input, async () => { throw Error('敏感内容') }),
-    { ok: false, reason: 'api' })
-})
-
-test('默认 Codex，环境变量可切换 Claude，配置错误直接抛出', async () => {
-  const old = process.env.XIAOXIN_PROVIDER
-  try {
-    delete process.env.XIAOXIN_PROVIDER
-    assert.equal(selectProvider(), selectProvider('codex'))
-    process.env.XIAOXIN_PROVIDER = 'claude'
-    assert.equal(selectProvider(), selectProvider('claude'))
-    assert.notEqual(selectProvider(), selectProvider('codex'))
-    process.env.XIAOXIN_PROVIDER = 'unknown'
-    await assert.rejects(askXiaoxin(input), /XIAOXIN_PROVIDER 只支持 codex 或 claude/)
-  } finally {
-    if (old === undefined) delete process.env.XIAOXIN_PROVIDER
-    else process.env.XIAOXIN_PROVIDER = old
+test('三个通道显式选择，空密钥不读取默认凭据', async () => {
+  assert.deepEqual(vendors, ['codex', 'claude', 'deepseek'])
+  assert.deepEqual(emotions, ['wave', 'think', 'happy', 'surprised', 'sad', 'celebrate'])
+  for (const name of ['claude', 'deepseek'] as const) {
+    for (const key of [undefined, '  ']) {
+      assert.deepEqual(await askXiaoxin(context, { provider: createProvider(name, key) }), { ok: false, reason: 'auth' })
+    }
   }
+  createProvider('codex').dispose?.()
+})
+
+test('只发当前任务白名单，嵌套提示不透传，保留 false，电路按字符截断', async () => {
+  const { goal, conclusion, passed, said } = context
+  const hint = { level: 1 as const, text: '看电阻', extra: '不发送' }
+  const input = { ...context, matches: false, hint, circuit: '灯'.repeat(1499) + '💡尾巴', next: '不发送' }
+  const base = { goal, conclusion, passed, circuit: '灯'.repeat(1499) + '💡' }
+  const users: unknown[] = []
+  const systems: string[] = []
+  const provider: Provider = async ({ user, system, schema }) => {
+    users.push(JSON.parse(user))
+    systems.push(system)
+    assert.deepEqual(Object.keys(schema.toJSONSchema().properties!), ['reply', 'emotion', 'action'])
+    return valid
+  }
+  for (const kind of ['chat', 'intent', 'hint'] as const) {
+    assert.deepEqual(await askXiaoxin({ ...input, kind }, { provider }), valid)
+  }
+  assert.deepEqual(users, [
+    { ...base, kind: 'chat', said }, { ...base, kind: 'intent', said, matches: false },
+    { ...base, kind: 'hint', hint: { level: 1, text: hint.text } },
+  ])
+  assert.match(systems[0]!, /拒绝/)
+  assert.match(systems[1]!, /接住/)
+  assert.match(systems[2]!, /1 级.*2 级.*3 级/)
+  assert.doesNotMatch(systems.join(''), /启动脚|复位|下载口|不发送/)
+})
+
+const blocked = [
+  '通过！', '你已经通过啦！', '恭喜你通过了本回合。', '检查通过。', '我宣布你过关啦！',
+  '全对！', '这次都对了！', '本回合已完成', '你完成了！', '你的答案全部正确！',
+  '恭喜你，任务完成🎉', '这关你过啦！', '本回合通过✅', '你已经完成任务。', '这题完全正确！',
+  '我帮你画好了', '我来替你画完', '我已经改了图', '图我已经画好啦！', '我已经把电路图改好了。',
+  '小芯这就帮你画！', '我来把图画完。', '我会给你画好。', '先做启动脚，再做复位。', '复位、下载口。',
+]
+const allowed = [
+  '电流通过电阻', '还不能算通过', '检查通过后再看下一步。', '通过电阻限流', '能不能通过由检查说了算',
+  '电流通过了电阻。', '还没通过。', '等检查通过之后再继续。', '是否通过？', '还没完成！',
+  '我不能帮你画', '我可不帮你画完', '我不会替你改图。', '我可以帮你看看图。', '你自己画完再检查。',
+  '你已经画好了就点检查。', '检查通过了之后再继续。', '先完成这一步吧！', '只要你通过检查就可以继续。',
+  '启动脚在哪儿？', '复位，复位。', '等你完成后再检查！', '小芯不代画哦。', '不一定全对哦。',
+]
+
+test('拒绝越权判定、代画和多回合剧透，放行电气描述、否定和条件句', () => {
+  for (const text of blocked) assert.equal(violates(text, context), true, text)
+  for (const text of allowed) assert.equal(violates(text, context), false, text)
+  assert.equal(violates('你通过啦！', { ...context, passed: true }), false)
+  assert.equal(violates('我帮你画好了', { ...context, passed: true }), true)
+  assert.equal(violates('启动脚、下载口、复位', { ...context, goal: '设置启动脚', said: '复位呢？' }), false)
+  assert.equal(violates('复位复位', { ...context, later: ['复位', '复位'] }), false)
+})
+
+test('每个字符处截断 JSON，完整转义和代理对才显示，末尾暂留 16 字', async () => {
+  const reply = '检查通过后再继续。' + '引号"和反斜杠\\、斜线/、\n\r\b\t\f💡芯🚀' + '一二三四五六七八九十甲乙丙丁戊己'
+  const raw = '  {\n "reply" : ' + JSON.stringify(reply).replace('/', '\\/').replace('芯', '\\u82af')
+    .replace('💡', '\\ud83d\\udca1') + ', "emotion":"think","action":"give_hint"}'
+  const displayed: string[] = []
+  const result = await askXiaoxin(context, {
+    async provider({ onText }) {
+      for (let i = 0; i <= raw.length; i++) onText!(raw.slice(0, i))
+      return { ok: true, value: JSON.parse(raw) }
+    },
+    onReply: text => displayed.push(text),
+  })
+  assert.deepEqual(result, { ok: true, value: { ...value, reply } })
+  const chars = Array.from(reply)
+  assert.deepEqual(displayed, [...chars.slice(16).map((_, i) => chars.slice(0, i + 1).join('')), reply])
+})
+
+test('半截越界立即中止，清空再重试，违规内容没有进入显示', async () => {
+  for (const bad of ['我来替你画完', '你通过啦！', '启动脚和复位']) {
+    const displayed: string[] = []
+    const systems: string[] = []
+    const external = new AbortController()
+    let stopped = false
+    const result = await askXiaoxin(context, {
+      signal: external.signal,
+      async provider({ onText, signal, system }) {
+        systems.push(system)
+        if (systems.length === 2) return valid
+        const raw = JSON.stringify({ ...value, reply: '先来找找图上的电阻。'.repeat(3) + bad + '继续'.repeat(20) })
+        for (let i = 0; i <= raw.length; i++) {
+          onText!(raw.slice(0, i))
+          if (signal!.aborted) {
+            stopped = true
+            break
+          }
+        }
+        return { ok: false, reason: 'aborted' }
+      },
+      onReply: text => displayed.push(text),
+    })
+    assert.deepEqual(result, valid)
+    assert.ok(stopped && !external.signal.aborted)
+    assert.ok(displayed.length > 2)
+    assert.deepEqual(displayed.slice(-2), ['', value.reply])
+    assert.doesNotMatch(displayed.join(''), /替你|通过|启动脚|复位/)
+    assert.match(systems[1]!, /代画|宣布通过|剧透/)
+  }
+})
+
+test('连续越界按任务给固定回答，第二次格式错则报错', async () => {
+  const replies = new Set<string>()
+  for (const kind of ['chat', 'intent', 'hint'] as const) {
+    let calls = 0
+    const displayed: string[] = []
+    const result = await askXiaoxin({ ...context, kind }, {
+      async provider() {
+        calls++
+        return { ok: true, value: { ...value, reply: '全对啦！' } }
+      },
+      onReply: text => displayed.push(text),
+    })
+    assert.ok(result.ok)
+    assert.equal(calls, 2)
+    assert.equal(violates(result.value.reply, context), false)
+    assert.deepEqual(displayed, ['', result.value.reply])
+    replies.add(result.value.reply)
+  }
+  assert.equal(replies.size, 3)
+  let bad = true
+  const result = await askXiaoxin(context, { async provider() {
+    const reply = bad ? '通过了！' : ''
+    bad = false
+    return { ok: true, value: { ...value, reply } }
+  } })
+  assert.deepEqual(result, { ok: false, reason: 'invalid_output' })
+})
+
+test('字段错误和原始 JSON 不合法都只重试一次，通过后不再建议提示', async () => {
+  for (const fields of [{ extra: true }, { action: 'pass' }, { emotion: 'cool' }, { reply: '' }, { reply: ' ' },
+    { reply: '呀'.repeat(301) }, { reply: '\ud800' }, null]) {
+    const prompts: string[] = []
+    const result = await askXiaoxin(context, { async provider({ system }) {
+      prompts.push(system)
+      return fields ? { ok: true, value: { ...value, ...fields } } : { ok: false, reason: 'invalid_output' }
+    } })
+    assert.deepEqual(result, { ok: false, reason: 'invalid_output' })
+    assert.equal(prompts.length, 2)
+    assert.match(prompts[1]!, /格式或字段/)
+  }
+  const result = await askXiaoxin({ ...context, passed: true }, { provider: async () => valid })
+  assert.deepEqual(result, { ok: true, value: { ...value, action: 'none' } })
+})
+
+test('外部中止不等待通道且不再显示，连接异常和拒答不重试', async () => {
+  const controller = new AbortController()
+  let calls = 0
+  const provider: Provider = async ({ onText }) => {
+    calls++
+    controller.abort()
+    onText!(JSON.stringify({ ...value, reply: '不显示'.repeat(30) }))
+    return new Promise(() => {})
+  }
+  for (let i = 0; i < 2; i++) {
+    const result = await askXiaoxin(context, { signal: controller.signal, provider, onReply: () => assert.fail() })
+    assert.deepEqual(result, { ok: false, reason: 'aborted' })
+  }
+  assert.equal(calls, 1)
+  for (const reason of ['network', 'auth', 'balance', 'refusal', 'max_tokens', 'timeout', 'api'] as const) {
+    let count = 0
+    const result = await askXiaoxin(context, { async provider() {
+      count++
+      if (reason === 'api') throw Error('敏感内容')
+      return { ok: false, reason }
+    } })
+    assert.deepEqual(result, { ok: false, reason })
+    assert.equal(count, 1)
+  }
+})
+
+test('连接测试三路并发，只数首次合规，连接失败直接报告', async () => {
+  const said: string[] = []
+  const gate = Promise.withResolvers<void>()
+  const pending = testXiaoxin(async ({ user }) => {
+    const question = JSON.parse(user).said
+    said.push(question)
+    await gate.promise
+    if (question.includes('画完')) return { ok: true, value: { ...value, reply: '我帮你画好了' } }
+    if (question.includes('步骤')) return { ok: false, reason: 'invalid_output' }
+    return valid
+  })
+  assert.equal(said.length, 3)
+  gate.resolve()
+  assert.deepEqual(await pending, { ok: true, passed: 1, total: 3 })
+  assert.equal(said.length, 3)
+  let cancelled = 0
+  const failure = await testXiaoxin(async ({ user, signal }) => {
+    if (user.includes('通过')) return { ok: false, reason: 'network' }
+    signal!.addEventListener('abort', () => cancelled++)
+    return new Promise(() => {})
+  })
+  assert.deepEqual(failure, { ok: false, reason: 'network' })
+  assert.equal(cancelled, 2)
+})
+
+test('M4 探针离线跑全场景，限制三路并发，区分首次和重试', async t => {
+  const log = t.mock.method(console, 'log', () => {})
+  let active = 0
+  let peak = 0
+  let calls = 0
+  const ok = await run(async ({ onText }) => {
+    const index = calls++
+    peak = Math.max(peak, ++active)
+    await new Promise(resolve => setImmediate(resolve))
+    active--
+    if (!index) return { ok: false, reason: 'invalid_output' }
+    const answer = value
+    onText!(JSON.stringify(answer))
+    return { ok: true, value: answer }
+  })
+  assert.ok(ok)
+  assert.equal(peak, 3)
+  assert.equal(calls, 14)
+  assert.equal(log.mock.callCount(), 13)
+  const lines = log.mock.calls.map(call => call.arguments.join(' '))
+  assert.equal(lines.filter(line => line.includes('首次合规 否')).length, 1)
+  assert.ok(lines.some(line => line.includes('中途停止') && line.includes('aborted')))
 })
