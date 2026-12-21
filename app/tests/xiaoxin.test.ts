@@ -160,7 +160,7 @@ test('最多保留 20 条，切换来源或密钥释放旧实例，关闭 AI 和
 test('连接测试可停，切换来源中止，30 秒超时，过期结果不返回', async () => {
   vi.useFakeTimers()
   const { talk, check, dispose } = setup()
-  const late = Promise.withResolvers<{ ok: true; passed: number; total: number }>()
+  const late = Promise.withResolvers<{ ok: true; passed: number; total: number; failed: string[] }>()
   check.mockReturnValue(late.promise)
   const first = talk.test()
   talk.stopTest()
@@ -173,8 +173,8 @@ test('连接测试可停，切换来源中止，30 秒超时，过期结果不�
   vi.advanceTimersByTime(30000)
   expect(await third).toEqual({ ok: false, reason: 'timeout' })
   expect(check.mock.calls[2][1]?.aborted).toBe(true)
-  late.resolve({ ok: true, passed: 2, total: 3 })
-  expect(await talk.test()).toEqual({ ok: true, passed: 2, total: 3 })
+  late.resolve({ ok: true, passed: 2, total: 3, failed: [] })
+  expect(await talk.test()).toEqual({ ok: true, passed: 2, total: 3, failed: [] })
   talk.dispose()
   talk.dispose()
   expect(dispose).toHaveBeenCalledTimes(2)
@@ -307,7 +307,7 @@ test('假服务也走真实边界检查，不能代替规则判定', async () =>
   vi.stubEnv('XINDONG_FAKE_AI', JSON.stringify(reply))
   await talk.ask('chat', '看看型号')
   expect(talk.snapshot().at(-1)?.text).toBe(reply.reply)
-  expect(await talk.test()).toEqual({ ok: true, passed: 3, total: 3 })
+  expect(await talk.test()).toEqual({ ok: true, passed: 3, total: 3, failed: [] })
 })
 
 test('假服务累计 JSON 经真实小芯解析后逐字显示，停止后不再补全', async () => {

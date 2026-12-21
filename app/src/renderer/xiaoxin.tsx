@@ -67,7 +67,7 @@ export function AISettings({ ai, hasKey }: { ai: Settings['ai']; hasKey: boolean
       setResult(
         value.passed === value.total
           ? `连接正常，边界测试 ${score} 通过`
-          : `连接正常，但边界测试只过了 ${score}`,
+          : `连接正常，但边界测试只过了 ${score}。${value.failed.join('；')}`,
       )
     } catch {
       if (id === generation.current) setResult(reason('api'))

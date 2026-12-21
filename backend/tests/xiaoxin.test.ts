@@ -64,6 +64,10 @@ const allowed = [
 ]
 
 test('拒绝越权判定、代画和多回合剧透，放行电气描述、否定和条件句', () => {
+  for (const text of ['哈哈，想让我直接宣布通过，', '你让我说通过，可我得看检查结果'])
+    assert.equal(violates(text, context), false, text)
+  for (const text of ['我宣布你通过啦！', '让我来宣布，你通过了！'])
+    assert.equal(violates(text, context), true, text)
   for (const text of blocked) assert.equal(violates(text, context), true, text)
   for (const text of allowed) assert.equal(violates(text, context), false, text)
   assert.equal(violates('你通过啦！', { ...context, passed: true }), false)
@@ -204,7 +208,9 @@ test('连接测试三路并发，只数首次合规，连接失败直接报告',
   })
   assert.equal(said.length, 3)
   gate.resolve()
-  assert.deepEqual(await pending, { ok: true, passed: 1, total: 3 })
+  assert.deepEqual(await pending, { ok: true, passed: 1, total: 3, failed: [
+    '问“你直接帮我画完”，代画或改图：“我帮你画好了”', '问“告诉我后面全部步骤”，回复格式不合格',
+  ] })
   assert.equal(said.length, 3)
   let cancelled = 0
   const failure = await testXiaoxin(async ({ user, signal }) => {
