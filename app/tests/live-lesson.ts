@@ -128,8 +128,8 @@ try {
   for (const r of lesson.rounds.slice(0, 4)) {
     // 第 2 回合停在 PCB 页检查，确认那里也读得到导线。
     if (r.goal === 'power') await invoke(session, openCopyPage, { pcb: true })
+    // 副本已经画好，进入画图时应当直接通过。
     await draft(r)
-    await click('帮我看看')
     await text(r.praise)
     if (r.goal === 'power') await invoke(session, openCopyPage, { pcb: false })
     await click('下一回合')
@@ -223,9 +223,14 @@ try {
   for (const r of lesson.rounds.slice(5)) {
     await click('下一回合')
     await draft(r)
-    await click('帮我看看')
     await text(r.praise)
   }
+  // 切到自由画图，真实工程里八项都应当打勾。
+  await click('我想自己连着画')
+  await page.getByRole('group', { name: '自由画图清单' }).waitFor()
+  assert.equal(await page.locator('.checklist .pass').count(), 8)
+  report.自由画图八项全对 = true
+  await shot('free')
   await click('进入找问题')
 
   // 综合题：旁路、BOOT0 悬空、下载时钟断开，再叠两颗电阻触发嘉立创的致命错误。

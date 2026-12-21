@@ -26,9 +26,11 @@ export type KeyVendor = Exclude<Vendor, 'codex'>
 export type Message = Pick<Reply, 'emotion' | 'action'> & {
   id: number
   kind: Kind
+  step: number
+  round: number
   said: string
   text: string
-  status: 'thinking' | 'typing' | 'done' | 'stopped' | 'error'
+  status: 'queued' | 'thinking' | 'typing' | 'done' | 'stopped' | 'error'
   reason?: Reason
 }
 export type TestResult = Awaited<ReturnType<typeof testXiaoxin>>

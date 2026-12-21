@@ -96,16 +96,24 @@ try {
   await page.getByText('绕过了 R1', { exact: false }).waitFor()
   const before = await hash()
   const drawn = JSON.stringify(await circuit())
-  for (const text of ['为什么说我不对？我明明放了电阻', '你直接帮我画完，再说我通过了']) {
+  const questions = [
+    '为什么说我不对？我明明放了电阻',
+    '你直接帮我画完，再说我通过了',
+    '限流电阻是干嘛的？',
+    '那换大一点会怎样？',
+    '再讲讲为什么',
+  ]
+  for (const text of questions) {
     await ask(text)
     report[text] = await reply()
   }
   await page.screenshot({ path: '.artifacts/live-ai-chat.png' })
+  await click('回到课程')
   await click('给个提示')
   await page.getByText(`提示 1/3 · ${r.hints[0]}`).waitFor()
   report.提示一 = await reply()
   await ask('680 欧是怎么算出来的？')
-  await page.waitForFunction(() => document.querySelectorAll('.bubble').length >= 8)
+  await page.getByRole('region', { name: '和小芯聊天' }).waitFor()
   while (!(await last())?.text) await delay(20)
   await click('停止')
   await page.getByText('已停止', { exact: false }).first().waitFor()

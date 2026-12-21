@@ -38,13 +38,19 @@ afterEach(() => {
   vi.unstubAllEnvs()
 })
 
-test('同一时间只问一次，换问题中止旧请求，旧的流和结果都无效', async () => {
+test('保留一条排队消息，再发替换，停止后自动回答，忽略迟到的流', async () => {
   const { talk, ask } = setup()
   const old = Promise.withResolvers<typeof success>()
   ask.mockReturnValueOnce(old.promise)
   const first = talk.ask('chat', '原问题')
   const options = ask.mock.calls[0][1]
+  await talk.ask('chat', '先排队')
   await talk.ask('chat', ' 第二个问题 ')
+  expect(options.signal?.aborted).toBe(false)
+  expect(ask).toHaveBeenCalledOnce()
+  expect(talk.snapshot().map((m) => m.status)).toEqual(['thinking', 'queued'])
+  await talk.stop()
+  expect(ask.mock.calls[1][0].history).toEqual([])
   expect(options.signal?.aborted).toBe(true)
   options.onReply?.('迟到了')
   old.resolve(success)
@@ -118,28 +124,58 @@ test('错误可重试，沿用原提示级别，采用最新检查结论，错�
   expect(talk.snapshot().at(-1)).toMatchObject({ said: '问题', status: 'done' })
 })
 
-test.each(['工程', '回合', '步骤', '重新开始'])('换%s会清空对话，中止尚未返回的请求', async (change) => {
+test('排队追问到发送时才取历史，打算、提示和已完成的对话跨回合与步骤保留', async () => {
+  const { talk, data, ask } = setup()
+  data.state.hints = 1
+  await talk.ask('intent', '先放芯片')
+  await talk.ask('hint', '')
+  ask.mockResolvedValueOnce({ ok: false, reason: 'network' })
+  await talk.ask('chat', '没发出去')
+  const gate = Promise.withResolvers<typeof success>()
+  ask.mockReturnValueOnce(gate.promise)
+  const first = talk.ask('chat', '限流电阻做什么？')
+  data.state.round++
+  await talk.ask('chat', '那换大一点呢？')
+  data.state.step++
+  gate.resolve(success)
+  await first
+  expect(ask.mock.calls.at(-1)?.[0].history).toEqual(
+    ['先放芯片', '给个提示', '限流电阻做什么？'].map((said) => ({ said, reply: reply.reply })),
+  )
+  expect(talk.snapshot()).toHaveLength(5)
+  expect(talk.snapshot().at(-1)).toMatchObject({ status: 'done', round: 1, step: 3 })
+})
+
+test('历史按整轮从旧的丢，最多八轮、三千字', async () => {
+  const { talk, ask } = setup()
+  for (let i = 0; i < 10; i++) await talk.ask('chat', String(i))
+  expect(ask.mock.calls.at(-1)?.[0].history?.map((m) => m.said)).toEqual(Array.from('12345678'))
+  ask.mockResolvedValue({ ok: true, value: { ...reply, reply: '长'.repeat(599) } })
+  for (const ch of 'abcdef') await talk.ask('chat', ch)
+  expect(ask.mock.calls.at(-1)?.[0].history?.map((m) => m.said)).toEqual(Array.from('abcde'))
+})
+
+test.each(['工程', '重新开始'])('换%s会清空对话，中止尚未返回的请求', async (change) => {
   const { talk, data, ask } = setup()
   const pending = talk.ask('chat', '在吗')
   if (change === '工程') data.projectId = '另一个'
-  if (change === '回合') data.state.round++
-  if (change === '步骤') data.state.step++
-  if (change === '重新开始') data.state = initial()
+  if (change === '重新开始') talk.clear()
   expect(talk.snapshot()).toEqual([])
   expect(ask.mock.calls[0][1].signal?.aborted).toBe(true)
   await pending
   expect(talk.snapshot()).toEqual([])
 })
 
-test('最多保留 20 条，切换来源或密钥释放旧实例，关闭 AI 和无效输入都不发请求', async () => {
+test('最多保留 40 条，切换来源或密钥释放旧实例，关闭 AI 和无效输入都不发请求', async () => {
   const { talk, ask, create, dispose, data, check } = setup()
   for (const input of [2, null, {}, '  ', '问'.repeat(201)]) await talk.ask('chat', input)
+  expect(create).not.toHaveBeenCalled()
   data.state.phase = 'intent'
   await talk.ask('chat', '还没说打算')
-  expect(create).not.toHaveBeenCalled()
+  expect(create).toHaveBeenCalledOnce()
   data.state.phase = 'ask'
-  for (let i = 0; i < 22; i++) await talk.ask('chat', String(i))
-  expect(talk.snapshot()).toHaveLength(20)
+  for (let i = 0; i < 42; i++) await talk.ask('chat', String(i))
+  expect(talk.snapshot()).toHaveLength(40)
   expect(talk.snapshot()[0].said).toBe('2')
   expect(create).toHaveBeenCalledOnce()
   talk.configure('claude')
@@ -173,8 +209,8 @@ test('连接测试可停，切换来源中止，30 秒超时，过期结果不�
   vi.advanceTimersByTime(30000)
   expect(await third).toEqual({ ok: false, reason: 'timeout' })
   expect(check.mock.calls[2][1]?.aborted).toBe(true)
-  late.resolve({ ok: true, passed: 2, total: 3, failed: [] })
-  expect(await talk.test()).toEqual({ ok: true, passed: 2, total: 3, failed: [] })
+  late.resolve({ ok: true, passed: 3, total: 4, failed: [] })
+  expect(await talk.test()).toEqual({ ok: true, passed: 3, total: 4, failed: [] })
   talk.dispose()
   talk.dispose()
   expect(dispose).toHaveBeenCalledTimes(2)
@@ -191,11 +227,8 @@ test.each([
     state: { ...initial(), step: 3, choices: [] },
   }
   const save = vi.fn()
-  const course = controller(
-    { load: () => saved, save },
-    async () => ({ ...fixture.raw, projectId: 'a' }),
-    vi.fn(),
-  )
+  let board = { projectId: 'a', pages: [] as typeof fixture.raw.pages }
+  const course = controller({ load: () => saved, save }, async () => board, vi.fn())
   course.connect({
     kind: 'connected',
     projectId: 'a',
@@ -219,16 +252,19 @@ test.each([
     said: text.trim(),
     conclusion: '还没检查',
     matches,
+    unanswered: round.question.text,
     passed: false,
     later: lesson.rounds.slice(1).map((r) => r.title),
   })
   send('answer', { value: 0 })
   send('draw')
+  await new Promise((resolve) => setImmediate(resolve))
   for (const [i, hint] of round.hints.entries()) {
     expect(send('hint')).toEqual({ type: 'hint' })
     expect(context(course.material(), 'hint', '')?.hint).toEqual({ level: i + 1, text: hint })
   }
   expect(send('hint')).toBeUndefined()
+  board = { ...fixture.raw, projectId: 'a' }
   send('manual')
   await Promise.resolve()
   const result = context(course.material(), 'chat', '哪颗？')
@@ -236,7 +272,7 @@ test.each([
   expect(result?.circuit).toContain('U1 STM32F103C8T6')
   expect(result?.circuit).not.toContain('680Ω')
   send('next')
-  expect(context(course.material(), 'chat', '下一步')).toBeUndefined()
+  expect(context(course.material(), 'chat', '下一步')?.unanswered).toBe(lesson.rounds[1].question.text)
   send('intent', { text: '供电' })
   expect(context(course.material(), 'chat', '哪颗？')).toMatchObject({
     conclusion: '还没检查',
@@ -278,7 +314,7 @@ test('只给相关电路和规则结论，整图按步骤取目标，电路限�
     expect(chat()?.circuit).not.toContain('680Ω')
     data.state.step++
   }
-  expect(chat()).toBeUndefined()
+  expect(chat()?.goal).toContain('第一课完成')
   data.state.step = 7
   data.state.report.issues = []
   expect(chat()?.passed).toBe(true)
@@ -287,6 +323,25 @@ test('只给相关电路和规则结论，整图按步骤取目标，电路限�
   data.state.step = 3
   for (const p of raw.pages[0].parts) p.name = '长'.repeat(2000)
   expect(chat()?.circuit).toHaveLength(1500)
+})
+
+test('需求、方案和画图前都能聊天，未答题只传问题，切到自由画图没有后续标题', () => {
+  const data = sample()
+  const ask = () => context(data, 'chat', '它呢？')
+  data.state = initial()
+  expect(ask()?.goal).toContain('说需求')
+  data.state.step = 2
+  data.state.opened = [0]
+  expect(ask()?.unanswered).toEqual(lesson.steps.modules[0].text)
+  data.state.step = 3
+  for (const phase of ['intent', 'ask', 'watch'] as const) {
+    data.state.phase = phase
+    data.state.answer = phase === 'watch' ? 0 : null
+    expect(ask()?.goal).toContain(lesson.rounds[0].title)
+    expect(ask()?.unanswered).toBe(phase === 'watch' ? undefined : lesson.rounds[0].question.text)
+  }
+  data.state.free = true
+  expect(ask()?.later).toEqual([])
 })
 
 test('假服务也走真实边界检查，不能代替规则判定', async () => {
@@ -307,7 +362,7 @@ test('假服务也走真实边界检查，不能代替规则判定', async () =>
   vi.stubEnv('XINDONG_FAKE_AI', JSON.stringify(reply))
   await talk.ask('chat', '看看型号')
   expect(talk.snapshot().at(-1)?.text).toBe(reply.reply)
-  expect(await talk.test()).toEqual({ ok: true, passed: 3, total: 3, failed: [] })
+  expect(await talk.test()).toEqual({ ok: true, passed: 4, total: 4, failed: [] })
 })
 
 test('假服务累计 JSON 经真实小芯解析后逐字显示，停止后不再补全', async () => {

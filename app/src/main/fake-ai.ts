@@ -1,12 +1,15 @@
 import { setTimeout as delay } from 'node:timers/promises'
 import type { Provider } from '../../../backend/src/ai/provider.ts'
 
-export const fakeAI: Provider = async ({ signal, onText }) => {
+export const fakeAI: Provider = async ({ signal, onText, history, user }) => {
   try {
     const raw = process.env.XINDONG_FAKE_AI
     const config = raw
       ? JSON.parse(raw)
       : { reply: '一起看看这一步吧！', emotion: 'happy', action: 'none' }
+    if (process.env.XINDONG_FAKE_EDA === '1') {
+      process.env.XINDONG_LAST_ASK = JSON.stringify({ said: JSON.parse(user).said, history })
+    }
     const { reply, emotion, action, reason } = config
     if (reason) return { ok: false, reason }
     const value = { reply, emotion, action }

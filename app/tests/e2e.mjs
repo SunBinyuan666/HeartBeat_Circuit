@@ -8,6 +8,7 @@ import content from '../../backend/content/lesson1.json' with { type: 'json' }
 import fixture from '../../backend/tests/fixtures/blink-circuit.json' with { type: 'json' }
 
 const data = await mkdtemp(join(tmpdir(), 'xindong-'))
+const file = join(data, 'lesson.json')
 await mkdir('.artifacts', { recursive: true })
 let app, page
 async function start() {
@@ -177,16 +178,40 @@ async function checkResistor() {
 }
 async function checkAI() {
   const chat = page.getByLabel('问小芯')
-  const bubble = page.locator('.bubble:not(.student)').last()
+  const panel = page.getByRole('region', { name: '和小芯聊天' })
+  const last = panel.locator('.exchange').last()
   const ask = async (text) => {
     await chat.fill(text)
     await chat.press('Enter')
     assert.equal(await chat.inputValue(), '')
   }
-  await page.getByText('先放主控', { exact: true }).waitFor()
-  await bubble.getByText(answer.reply, { exact: true }).waitFor()
+  const sent = () => app.evaluate(() => JSON.parse(process.env.XINDONG_LAST_ASK))
+  // 打算的回复留在课程页，不用打开聊天。
+  await page.locator('.lesson .exchange').getByText(answer.reply, { exact: true }).waitFor()
+  await page.locator('.lesson .exchange .face.happy').waitFor()
+  assert.equal(await panel.count(), 0)
   assert.equal(await chat.getAttribute('maxlength'), '200')
-  await narrow('chat-light-360')
+  await narrow('open-light-360', null, 'm7')
+  await fakeAI({ ...answer, reply: '电阻能管住电流。', emotion: 'happy' })
+  await ask('限流电阻是干嘛的？')
+  await panel.waitFor()
+  assert.ok(await button('帮我看看').isHidden())
+  await last.getByText('电阻能管住电流。').waitFor()
+  await fakeAI({ ...answer, reply: '阻值越大，电流越小，灯越暗。', emotion: 'surprised' })
+  await ask('那换大一点会怎样？')
+  await last.getByText('阻值越大，电流越小，灯越暗。').waitFor()
+  await last.locator('.face.surprised').waitFor()
+  assert.deepEqual((await sent()).history.slice(-1), [
+    { said: '限流电阻是干嘛的？', reply: '电阻能管住电流。' },
+  ])
+  await fakeAI({ ...answer, reply: '没错，再大就看不清啦。' })
+  await ask('再讲讲')
+  await last.getByText('没错，再大就看不清啦。').waitFor()
+  assert.equal((await sent()).history.length, 4)
+  await narrow('chat-light-360', null, 'm7')
+  await page.keyboard.press('Escape')
+  await panel.waitFor({ state: 'hidden' })
+  assert.ok(await button('帮我看看').isVisible())
   const slow = {
     ...answer,
     reply: '先看芯片上的字母，再核对每一位数字。留意型号末尾的字母，试着在元件库里找到同样的型号吧！',
@@ -199,23 +224,37 @@ async function checkAI() {
   assert.equal(await chat.inputValue(), '在哪里找型号？')
   await chat.dispatchEvent('compositionend')
   await chat.press('Enter')
-  await bubble.getByText('小芯正在想…').waitFor()
-  await chat.fill('正在输入下一句')
-  await bubble.getByText(/^先看芯片/).waitFor()
-  assert.equal(await chat.inputValue(), '正在输入下一句')
+  await last.getByText('小芯正在想…').waitFor()
+  await last.locator('.face.think').waitFor()
+  await ask('先排着这句')
+  await ask('换成这句')
+  await last.getByText('换成这句', { exact: true }).waitFor()
+  await last.getByText('等小芯说完就回答').waitFor()
+  assert.equal(await panel.getByText('先排着这句').count(), 0)
+  const speaking = panel.locator('.exchange').nth(-2)
+  await speaking.getByText(/^先看芯片/).waitFor()
+  await fakeAI({ ...answer, reply: '排到你啦。' })
   await click('停止')
-  await bubble.getByText(/^先看芯片.*已停止/).waitFor()
-  await shot('stopped')
+  await speaking.getByText(/^先看芯片.*已停止/).waitFor()
+  await last.getByText('排到你啦。').waitFor()
+  // 收起后来了新回答，头像旁有提醒。
+  await fakeAI({ ...slow, reply: '慢慢说一句话。' })
+  await ask('还有吗？')
+  await click('回到课程')
+  await page.locator('.avatar.unread').waitFor()
+  await page.locator('.avatar').click()
+  await last.getByText('慢慢说一句话。').waitFor()
   await fakeAI({ reason: 'network' })
   await ask('还在吗？')
-  await bubble.getByText('小芯掉线了，网络连不上', { exact: true }).waitFor()
+  await last.getByText('小芯掉线了，网络连不上', { exact: true }).waitFor()
+  await last.locator('.face.sad').waitFor()
   assert.equal(await button('去设置').count(), 0)
   await fakeAI({ ...answer, reply: '可以继续问啦！' })
   await click('重试')
-  await bubble.getByText('可以继续问啦！').waitFor()
+  await last.getByText('可以继续问啦！').waitFor()
   await fakeAI({ reason: 'auth' })
   await ask('怎么搜索？')
-  await bubble.getByText('小芯掉线了，登录或密钥无效').waitFor()
+  await last.getByText('小芯掉线了，登录或密钥无效').waitFor()
   assert.ok(
     await page.evaluate(
       () => document.documentElement.scrollHeight <= document.documentElement.clientHeight,
@@ -254,7 +293,7 @@ async function checkAI() {
   }
   await fakeAI(answer)
   await click('测试连接')
-  await page.getByText('连接正常，边界测试 3/3 通过').waitFor()
+  await page.getByText('连接正常，边界测试 4/4 通过').waitFor()
   await narrow('settings-dark-360')
   await fakeAI(slow)
   await click('测试连接')
@@ -275,8 +314,9 @@ async function checkAI() {
   await click('返回')
   await fakeAI(answer)
   await ask('可以继续吗？')
-  await bubble.getByText(answer.reply).waitFor()
-  await narrow('chat-dark-360')
+  await last.getByText(answer.reply).waitFor()
+  await narrow('chat-dark-360', null, 'm7')
+  await click('回到课程')
 }
 async function setCircuit(raw, drc = []) {
   await app.evaluate(
@@ -287,6 +327,57 @@ async function setCircuit(raw, drc = []) {
     [JSON.stringify(raw), JSON.stringify(drc)],
   )
 }
+// 乱序画：先画下载口和启动脚，再切回引导，最后一次画齐。
+async function checkFree() {
+  const only = (...refs) => {
+    const raw = structuredClone(fixture.raw)
+    const p = raw.pages[0]
+    const pins = new Set(
+      p.parts
+        .filter((v) => refs.includes(v.designator))
+        .flatMap((v) => v.pins.map((q) => `${q.x},${q.y}`)),
+    )
+    p.parts = p.parts.filter((v) => refs.includes(v.designator))
+    p.wires = p.wires.filter((w) => w.points.some((q) => pins.has(q.join(','))))
+    return raw
+  }
+  const list = page.getByRole('group', { name: '自由画图清单' })
+  const item = (title) => list.getByRole('button', { name: title })
+  await setCircuit(only('U1'))
+  await click('继续上次学习')
+  await click('我想自己连着画')
+  await item('放主控 已画对').waitFor()
+  await item('下载口').click()
+  await page.getByText(content.rounds[7].task, { exact: true }).waitFor()
+  await setCircuit(only('U1', 'J2', 'R2'))
+  await click('帮我看看')
+  await item('下载口 已画对').waitFor()
+  await item('启动脚 已画对').waitFor()
+  await item('限流电阻 未画好').waitFor()
+  assert.ok((await page.locator('.dots .done').count()) >= 3)
+  await narrow('free-dark-360', list, 'm7')
+  await item('放灯').click()
+  await click('给个提示')
+  await page.getByText(`提示 1/3 · ${content.rounds[3].hints[0]}`).waitFor()
+  await click('跟着小芯一步步来')
+  const round = content.rounds.find(
+    (r) => !['mcu', 'swd', 'boot0'].includes(r.goal) && r.goal !== 'power',
+  )
+  await page.getByText(round.hello, { exact: true }).waitFor()
+  // 答题期间提前画好了，进入画图时直接通过。
+  await setCircuit(fixture.raw)
+  await click(round.intents[round.match])
+  await click(round.question.options.find((_, i) => i !== round.question.answer))
+  await page.getByText(round.question.wrong, { exact: true }).waitFor()
+  await page.locator('.speech .face.surprised').first().waitFor()
+  await narrow('wrong-dark-360', page.getByText(round.question.wrong, { exact: true }), 'm7')
+  await click('看完了，去画')
+  await page.getByText('这一步你已经提前画好了').waitFor()
+  await click('我想自己连着画')
+  await click('进入找问题')
+  await button('运行规则检查').waitFor()
+}
+const blank = { ...fixture.raw, pages: [{ id: 'P1', parts: [], ports: [], wires: [] }] }
 async function select(name) {
   await click(name)
   await page.getByRole('button', { name, exact: true, pressed: true }).waitFor()
@@ -366,7 +457,7 @@ try {
       materials,
     )
   }
-  assert.equal(await page.getByText('答对了！').count(), 5)
+  assert.equal(await page.locator('.card .face.happy').count(), 5)
   await narrow('bom-light-360', table)
   await picture('modules')
   await page.emulateMedia({ reducedMotion: 'reduce' })
@@ -383,7 +474,12 @@ try {
   assert.notEqual(await dash(), 'none')
   await visual('empty-light-360')
   await picture('intent')
-  assert.equal(await page.getByLabel('问小芯').count(), 0)
+  await page.getByText(content.rounds[0].hello, { exact: true }).waitFor()
+  await page.locator('.avatar').click()
+  await fakeAI({ ...answer, reply: '它是整块板的大脑。' })
+  await click('放主控是干嘛的？')
+  await page.getByText('它是整块板的大脑。', { exact: true }).waitFor()
+  await click('回到课程')
   await fakeAI(answer)
   await click('先放主控')
   await button('主控 U1').waitFor()
@@ -396,7 +492,7 @@ try {
   await picture('watch')
   await button('展开').click()
   await button('原理图').waitFor()
-  await page.getByText('猜对了！', { exact: false }).waitFor()
+  await page.getByText(content.rounds[0].question.right, { exact: true }).waitFor()
   await shot('expanded')
   await button('检查报告').click()
   await button('学习档案').click()
@@ -417,7 +513,7 @@ try {
   await click('设置')
   await source('off')
   await click('返回')
-  await page.getByText('小芯 · 预设讲解').waitFor()
+  await page.getByText('预设讲解').waitFor()
   assert.equal(await page.getByLabel('问小芯').count(), 0)
   await click('给个提示')
   await page.getByText(`提示 2/3 · ${content.rounds[0].hints[1]}`).waitFor()
@@ -499,7 +595,13 @@ try {
   assert.notEqual(colors[0], colors[1])
   await checkLocate()
   await picture('passed')
+  await narrow('passed-dark-360', null, 'm7')
   await app.close()
+  // 0.5.0 的进度没有自由画图的字段，升级后要能接着用。
+  const older = JSON.parse(await readFile(join(data, 'lesson.json'), 'utf8'))
+  delete older.state.free
+  delete older.state.work
+  await writeFile(file, JSON.stringify(older))
   await start()
   await click('继续上次学习')
   await button('下一回合').waitFor()
@@ -510,7 +612,7 @@ try {
     if (r.goal === 'power') {
       await page.getByLabel('我的打算').fill('先给主控供电')
       await click('说好了')
-      await page.getByText('好，来猜一猜！').waitFor()
+      await page.getByText(/就从这里入手/).waitFor()
       assert.equal(await page.getByLabel('问小芯').count(), 0)
     } else await click(r.intents[r.match])
     await button(r.question.options[r.question.answer]).waitFor()
@@ -523,7 +625,11 @@ try {
     assert.equal(await page.locator('.calculator').count(), Number(r.goal === 'resistor'))
     if (r.goal === 'power') await narrow('why-advanced-360', why.locator('summary'))
     if (r.goal === 'resistor') await checkResistor()
+    // 先清空，免得进入画图时算作提前画好。
+    await setCircuit(blank)
     await click('看完了，去画')
+    await page.getByText(r.task, { exact: true }).waitFor()
+    await setCircuit(fixture.raw)
     if (r.goal === 'decoupling') {
       const lost = structuredClone(fixture.raw)
       lost.pages[0].wires = lost.pages[0].wires.filter((w) => w.points[0][1] !== 535)
@@ -549,7 +655,7 @@ try {
   await page.getByLabel('问小芯').fill('这里怎么检查？')
   await click('发送')
   await page.getByText(answer.reply, { exact: true }).waitFor()
-  const file = join(data, 'lesson.json')
+  await click('回到课程')
   const step4 = await readFile(file)
   const faults = structuredClone(fixture.raw)
   const p = faults.pages[0]
@@ -584,7 +690,6 @@ try {
   await picture('report')
   await click('收起')
   await click('继续')
-  await page.locator('.bubble').first().waitFor({ state: 'detached' })
   for (const rule of ['R01', 'R02', 'R06']) {
     const item = content.steps.questions[rule]
     const card = page.locator('.card').filter({ has: button(item.options[item.answer]) })
@@ -613,7 +718,7 @@ try {
   await setCircuit(fixture.raw)
   await click('我修好了')
   await click('复检')
-  await page.getByText('解释你的设计').waitFor()
+  await page.getByText(/整张图都检查过了/).waitFor()
   await picture('explain')
   const final = content.steps.explain
   await click(final.options[final.answer])
@@ -621,6 +726,7 @@ try {
   await sketch().locator('[data-slot="D1"].lit').waitFor()
   await sketch().locator('.flow').waitFor()
   await visual('finished-dark-360')
+  await page.locator('.face.celebrate').first().waitFor()
   await page.emulateMedia({ reducedMotion: 'reduce' })
   assert.equal(
     await sketch()
@@ -650,10 +756,15 @@ try {
   await setCircuit(fixture.raw)
   await click('继续上次学习')
   await click('运行规则检查')
-  await page.getByText('解释你的设计').waitFor()
+  await page.getByText(/整张图都检查过了/).waitFor()
   await click(final.options[0])
   await page.getByText(final.wrong).waitFor()
   await picture('direct')
+
+  await app.close()
+  await writeFile(file, JSON.stringify(older))
+  await start()
+  await checkFree()
 
   await app.close()
   await start()

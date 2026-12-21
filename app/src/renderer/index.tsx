@@ -11,7 +11,7 @@ import {
 } from '../shared/types'
 import { Calculator, Materials, Why } from './learning'
 import { Sketch } from './sketch'
-import { AISettings, Chat, Messages } from './xiaoxin'
+import { AISettings, Bubble, Chat, ChatPanel, Exchange } from './xiaoxin'
 import './style.css'
 
 declare global {
@@ -159,14 +159,14 @@ function Diagram() {
 const steps = ['说需求', '看方案', '画出来', '找问题', '弄懂原因', '动手修', '复检']
 const intro = [
   '',
-  '选出你想做的点灯板。每题选一项。',
-  '点开五个模块，各答一道题，看看下方的物料清单。',
+  '先聊聊你想做的点灯板吧。下面三个问题，每题挑一个你喜欢的选项。',
+  '这块板有五个搭档。点开认识一下，答完题就能看到它要用的元件。',
   '',
-  '运行检查后，逐个点开问题查看接线。',
-  '每类问题答一道题，再回到嘉立创修改。',
-  '回到嘉立创，按下面的清单修改原理图。',
-  '改好后再检查一次整张图。',
-  '第一课完成！',
+  '来给整张图做个体检。检查完，点开每个问题看看线连到了哪里。',
+  '咱们把相似的问题放在一起。每组猜一题，再看看背后的道理。',
+  '轮到你出手了。照着清单，回嘉立创把接线理一理吧。',
+  '改好了吗？咱们再把整张图过一遍。',
+  '第一课完成！从选元件到查接线，你已经走完了点灯板的设计流程。',
 ]
 
 function Locate({ name, disabled }: { name: string; disabled?: boolean }) {
@@ -285,9 +285,23 @@ function Lesson({ state, settings }: { state: State; settings: () => void }) {
   const connected = state.status.kind === 'connected'
   const available = state.status.kind === 'connected' && !!state.status.projectId
   const paused = !available || mismatch
-  const online = state.settings.ai !== 'off' && !busy
-  const locked = paused || !!busy
-  const actionArea = useRef<HTMLElement>(null)
+  const online = state.settings.ai !== 'off'
+  const locked = paused || !!busy || checking
+  const [chat, setChat] = useState(false)
+  const [seen, setSeen] = useState(0)
+  const chatting = chat && online && !!c && !paused && !busy
+  const closeChat = () => setChat(false)
+  // 打算和提示的回复就在课程页，不算未读。
+  const lastReply = state.messages.findLast(
+    (m) => m.kind === 'chat' && (m.status === 'done' || m.status === 'error'),
+  )
+  useEffect(() => {
+    if (!chatting) setChat(false)
+    else if (lastReply) setSeen(lastReply.id)
+  }, [chatting, lastReply])
+  const { checklist } = state.lesson
+  const canHint = r?.canDemo && r.hints.length < 3 && !locked
+  const actionArea = useRef<HTMLDivElement>(null)
   const { location, lost, lostTargets, sketch } = state.lesson
   const problem = r && sketch.goals[r.goal]
   const feedback = busy?.kind || error || location?.message || notice || lost.join()
@@ -299,7 +313,10 @@ function Lesson({ state, settings }: { state: State; settings: () => void }) {
       {label}
     </button>
   )
-  const intent = state.messages.find((m) => m.kind === 'intent')
+  const replies = state.messages.filter((m) => m.step === 3 && m.round + 1 === r?.number)
+  const intent = r?.question && replies.findLast((m) => m.kind === 'intent')
+  const hints =
+    r?.task && r.hints.length ? replies.filter((m) => m.kind === 'hint').slice(-r.hints.length) : []
   const emphasize = state.messages.at(-1)?.action === 'give_hint'
   const [draft, setDraft] = useState('')
   const dialog = useRef<HTMLElement>(null)
@@ -325,7 +342,15 @@ function Lesson({ state, settings }: { state: State; settings: () => void }) {
   const phase = r?.phase === 'check' ? 'draw' : r?.phase
   const showRecap = c?.ready && (c.step === 1 || c.step === 2)
   const auto = busy?.kind === 'auto'
-  const scrollKey = [c?.step, r?.number, phase, c?.lastOpened, c?.scanned, c?.explain?.text].join('-')
+  const scrollKey = [
+    c?.step,
+    c?.free,
+    r?.number,
+    phase,
+    c?.lastOpened,
+    c?.scanned,
+    c?.explain?.text,
+  ].join('-')
   useEffect(() => {
     if (!scrollKey || auto) return
     // 新版内核的 scrollIntoView 会返回 Promise，不能当成清理函数交给 React。
@@ -336,6 +361,10 @@ function Lesson({ state, settings }: { state: State; settings: () => void }) {
     const target = phase === 'watch' ? watch.current : (opened.current ?? dialog.current)
     target?.scrollIntoView({ block: opened.current || phase === 'watch' ? 'nearest' : 'start' })
   }, [scrollKey, phase, showRecap, auto])
+  const failed = !!error || r?.message.includes('没读到图')
+  const surprised =
+    r?.problem || (c?.free && r?.focusPassed && checklist.some((i) => i.status === 'problem'))
+  const thinking = checking || r?.phase === 'check' || !!busy
   return (
     <aside>
       <section aria-label="进度区">
@@ -351,29 +380,97 @@ function Lesson({ state, settings }: { state: State; settings: () => void }) {
           ))}
         </div>
         <div className="row">
-          <span>回合 {r?.number ?? state.lesson.completed.length}/8</span>
+          <span>
+            {c?.free ? '自由画图' : '回合'}{' '}
+            {c?.free ? c.completed.length : (r?.number ?? state.lesson.completed.length)}/8
+          </span>
           <div className="dots" aria-hidden="true">
             {Array.from('12345678', (v, i) => (
-              <i key={v} className={i < state.lesson.completed.length ? 'done' : ''} />
+              <i
+                key={v}
+                className={
+                  (c?.free ? checklist[i].status === 'pass' : i < state.lesson.completed.length)
+                    ? 'done'
+                    : ''
+                }
+              />
             ))}
           </div>
           <b>{r?.title ?? (c && c.step < 3 ? steps[c.step - 1] : '')}</b>
         </div>
       </section>
-      <div className="scroll">
+      {chatting && (
+        <ChatPanel
+          messages={state.messages}
+          settings={settings}
+          close={closeChat}
+          title={r?.title ?? steps[c.step - 1] ?? '点灯板'}
+          hint={canHint ? () => send({ type: 'hint' }) : undefined}
+        />
+      )}
+      <div className="scroll" hidden={chatting}>
         <section aria-label="对话区" ref={dialog}>
-          <b>小芯 · {online ? 'AI 回答可能有误，对错以检查为准' : '预设讲解'}</b>
+          <small>{online ? 'AI 回答可能有误，对错以检查为准' : '预设讲解'}</small>
           {!c ? (
             <>
-              <p>一起点亮第一盏灯吧！</p>
+              <Bubble emotion={connected ? 'wave' : 'sad'}>我是小芯，咱们一起点亮第一盏灯吧！</Bubble>
               {project && <p>上次的工程 · {project}</p>}
               <p>可以新建练习工程，也可以用当前打开的工程。</p>
             </>
           ) : null}
+          {c && paused && <Bubble emotion="sad">我暂时看不到这张图了，连上原工程就能继续。</Bubble>}
           <fieldset disabled={locked}>
+            {c?.free && (
+              <fieldset className="checklist" aria-label="自由画图清单">
+                {checklist.map(({ title, status }, index) => (
+                  <button
+                    type="button"
+                    key={title}
+                    className={status}
+                    aria-pressed={index + 1 === r?.number}
+                    disabled={r?.phase === 'check'}
+                    onClick={() => send({ type: 'focus', index })}
+                  >
+                    <span>
+                      <span aria-hidden="true">
+                        {status === 'pass' ? '✓' : status === 'problem' ? '!' : '○'}
+                      </span>{' '}
+                      {title}
+                    </span>
+                    <small>
+                      {status === 'pass' ? '已画对' : status === 'problem' ? '有问题' : '未画好'}
+                    </small>
+                  </button>
+                ))}
+              </fieldset>
+            )}
             {c && !r && (
               <>
-                <p role="status">{c.explain && !c.finished ? '解释你的设计' : intro[c.step]}</p>
+                <Bubble
+                  emotion={
+                    failed
+                      ? 'sad'
+                      : thinking
+                        ? 'think'
+                        : c.finished
+                          ? 'celebrate'
+                          : (c.step === 4 && c.scanned) || (c.step === 6 && c.message)
+                            ? 'surprised'
+                            : c.explain || c.step === 2 || c.step === 5
+                              ? 'think'
+                              : 'wave'
+                  }
+                >
+                  <div role="status">
+                    {checking
+                      ? '我在核对整张图，稍等一下。'
+                      : c.explain && !c.finished
+                        ? '整张图都检查过了。能给我讲讲你的设计吗？'
+                        : c.step === 4 && c.scanned
+                          ? '我找到了几处值得留意的接线。点开一起看看吧。'
+                          : intro[c.step]}
+                  </div>
+                </Bubble>
                 {c.report && (
                   <>
                     {c.report.warnings > 0 && <p>另有 {c.report.warnings} 条嘉立创提醒，不影响通过</p>}
@@ -417,7 +514,11 @@ function Lesson({ state, settings }: { state: State; settings: () => void }) {
                         {c.explain.options.map((v, i) => button(v, { type: 'answer', value: i }))}
                       </div>
                     )}
-                    <p role="status">{c.explain.feedback}</p>
+                    {c.explain.feedback && (
+                      <Bubble emotion="celebrate">
+                        <div role="status">{c.explain.feedback}</div>
+                      </Bubble>
+                    )}
                   </>
                 )}
                 {c.cards.map((card, i) => (
@@ -459,7 +560,11 @@ function Lesson({ state, settings }: { state: State; settings: () => void }) {
                             </button>
                           ))}
                         </div>
-                        <p role="status">{card.feedback}</p>
+                        {card.feedback && (
+                          <Bubble emotion={card.correct ? 'happy' : 'surprised'}>
+                            <div role="status">{card.feedback}</div>
+                          </Bubble>
+                        )}
                         {card.why && <Why card={card} depth={state.settings.depth} />}
                         {card.calculator && <Calculator />}
                       </>
@@ -489,7 +594,7 @@ function Lesson({ state, settings }: { state: State; settings: () => void }) {
             )}
             {prompt && (
               <>
-                <p>这回合，你打算先做什么？</p>
+                <Bubble emotion="wave">{r.hello}</Bubble>
                 <div className="options">
                   {r.intents.map((text) => button(text, { type: 'intent', text }))}
                 </div>
@@ -516,10 +621,17 @@ function Lesson({ state, settings }: { state: State; settings: () => void }) {
             )}
             {r?.question && (
               <>
-                {(!intent || intent.status === 'error' || intent.status === 'stopped') && (
-                  <p>{r.reply}</p>
-                )}
-                <p>{r.question.text}</p>
+                {intent && <Exchange message={intent} settings={settings} />}
+                <Bubble
+                  emotion={
+                    r.question.selected === null ? 'think' : r.question.correct ? 'happy' : 'surprised'
+                  }
+                >
+                  {(!intent || intent.status === 'error' || intent.status === 'stopped') && (
+                    <div>{r.reply}</div>
+                  )}
+                  {r.question.text}
+                </Bubble>
                 <div className="options">
                   {r.question.options.map((v, i) => (
                     <button
@@ -533,12 +645,22 @@ function Lesson({ state, settings }: { state: State; settings: () => void }) {
                     </button>
                   ))}
                 </div>
-                <p role="status">{r.question.feedback}</p>
+                {r.question.feedback && (
+                  <Bubble emotion={r.question.correct ? 'happy' : 'surprised'}>
+                    <div role="status">{r.question.feedback}</div>
+                  </Bubble>
+                )}
               </>
             )}
-            {r?.help && <p role="status">小芯提醒你，{r.help}</p>}
+            {r?.help && (
+              <Bubble emotion="surprised">
+                <div role="status">这儿有点绕，试试这条线索。{r.help}</div>
+              </Bubble>
+            )}
+            {hints.map((m) => (
+              <Exchange key={m.id} message={m} settings={settings} />
+            ))}
           </fieldset>
-          {online && <Messages messages={state.messages} settings={settings} />}
         </section>
         <section aria-label="动画区" ref={watch}>
           {c && c.step >= 3 ? (
@@ -552,7 +674,15 @@ function Lesson({ state, settings }: { state: State; settings: () => void }) {
               <Diagram />
             </>
           )}
-          {r?.watch && <p>{r.watch}</p>}
+          {r?.watch && (
+            <Bubble
+              emotion={
+                r.question?.correct === false ? 'surprised' : r.question?.correct ? 'happy' : 'wave'
+              }
+            >
+              {r.watch}
+            </Bubble>
+          )}
           {r?.phase === 'watch' && button('看完了，去画', { type: 'draw' }, locked)}
         </section>
         {r && (r.card || r.calculator) && (
@@ -562,137 +692,178 @@ function Lesson({ state, settings }: { state: State; settings: () => void }) {
           </div>
         )}
       </div>
-      <section className="action" aria-label="行动区" ref={actionArea}>
-        {busy && <DemoProgress state={state} />}
-        <Location lesson={state.lesson} />
-        {!locked &&
-          lost.map((title, i) => (
-            <div key={title} className="warning">
-              「{title}」的连接不见了，先补回来吧。
-              {lostTargets[i] && (
-                <Locate name={lostTargets[i]} disabled={checking || r?.phase === 'check'} />
+      <section className="action" aria-label="行动区">
+        <div className="course-tools" hidden={chatting} ref={actionArea}>
+          {busy && <DemoProgress state={state} />}
+          <Location lesson={state.lesson} />
+          {!locked &&
+            lost.map((title, i) => (
+              <div key={title} className="warning">
+                「{title}」的连接不见了，先补回来吧。
+                {lostTargets[i] && (
+                  <Locate name={lostTargets[i]} disabled={checking || r?.phase === 'check'} />
+                )}
+              </div>
+            ))}
+          {error && (
+            <Bubble emotion="sad">
+              <div role="alert">{error}</div>
+            </Bubble>
+          )}
+          {notice && <p role="status">{notice}</p>}
+          {state.overlap && (
+            <div className="row warning">
+              面板挡住了嘉立创右侧
+              <button type="button" onClick={api.makeRoom}>
+                给面板腾位置
+              </button>
+            </div>
+          )}
+          {paused && !busy && (
+            <div role="status" className="warning">
+              {c ? '课程暂停。' : ''}
+              {!connected ? (
+                '请先打开嘉立创专业版 4.1 以上'
+              ) : !available ? (
+                '请先打开一个工程'
+              ) : (
+                <>
+                  你现在打开的是另一个工程，原工程是「{project}」。
+                  {button('改用这个工程', { type: 'bind' })}
+                </>
               )}
             </div>
-          ))}
-        {error && <p role="alert">{error}</p>}
-        {notice && <p role="status">{notice}</p>}
-        {state.overlap && (
-          <div className="row warning">
-            面板挡住了嘉立创右侧
-            <button type="button" onClick={api.makeRoom}>
-              给面板腾位置
+          )}
+          {!c && !busy && (!hasProgress || confirming) && (
+            <div className="practice">
+              {demoButton('新建练习工程并自动演示', 'practiceAuto')}
+              {demoButton('新建练习工程', 'practice')}
+            </div>
+          )}
+          {!c &&
+            !busy &&
+            (!hasProgress ? (
+              button('开始第一课', { type: 'start' }, paused)
+            ) : confirming ? (
+              <>
+                <p>重新开始会清空上次的学习进度，确定吗？</p>
+                <div className="options">
+                  {button('取消', { type: 'cancel' })}
+                  {button('确认重新开始', { type: 'confirm' }, paused)}
+                </div>
+              </>
+            ) : (
+              <div className="options">
+                {button('继续上次学习', { type: 'resume' })}
+                {button('重新开始', { type: 'restart' })}
+              </div>
+            ))}
+          <fieldset disabled={locked} hidden={!!busy && busy.kind !== 'demo'}>
+            {c &&
+              !r &&
+              (checking ? (
+                <p role="status">正在检查整张图…</p>
+              ) : c.step === 4 && !c.scanned ? (
+                button('运行规则检查', { type: 'scan' })
+              ) : c.step <= 5 ? (
+                button(
+                  c.step === 1 ? '确认选择' : c.step === 2 ? '确认方案，开始画图' : '继续',
+                  { type: 'next' },
+                  !c.ready,
+                )
+              ) : c.step === 6 ? (
+                button('我修好了', { type: 'fix' })
+              ) : c.step === 7 ? (
+                c.explain ? (
+                  <b>整图检查通过，回答上面的思考题吧。</b>
+                ) : (
+                  button('复检', { type: 'review' })
+                )
+              ) : (
+                <b>第一课完成 · 检查通过</b>
+              ))}
+            {r && (
+              <>
+                <div className="mode">
+                  {c.free
+                    ? button('跟着小芯一步步来', { type: 'guided' }, r.phase === 'check')
+                    : button('我想自己连着画', { type: 'free' }, r.phase === 'check')}
+                </div>
+                {r.task && r.phase !== 'passed' && <p>{r.task}</p>}
+
+                {r.hints.map((h, i) => (
+                  <p key={h}>
+                    提示 {i + 1}/3 · {h}
+                  </p>
+                ))}
+                {(r.message || checking) && (
+                  <Bubble
+                    emotion={
+                      failed
+                        ? 'sad'
+                        : thinking
+                          ? 'think'
+                          : surprised
+                            ? 'surprised'
+                            : r.phase === 'passed' || r.focusPassed
+                              ? 'happy'
+                              : 'think'
+                    }
+                  >
+                    <div role="status" className={r.quiet ? 'quiet' : ''}>
+                      {r.praise && `${r.praise} `}
+                      {r.quiet && '● '}
+                      {checking ? '我看看图上已经有什么了…' : r.message}
+                      {r.drawing && problem?.status === 'problem' && problem.id === r.problem && (
+                        <Locate name={problem.id} disabled={!problem.primitiveIds.length} />
+                      )}
+                    </div>
+                  </Bubble>
+                )}
+                {r.phase === 'passed' ? (
+                  <div className="options">
+                    {button(c.free || r.number === 8 ? '进入找问题' : '下一回合', { type: 'next' })}
+                  </div>
+                ) : (
+                  <>
+                    <div className="options">
+                      {r.task && !r.focusPassed && button('给个提示', { type: 'hint' }, !canHint)}
+                      {r.canDemo && button('示范这一步', { type: 'demo' })}
+                      {button('帮我看看', { type: 'manual' }, !r.drawing)}
+                    </div>
+                    {state.nextCheckAt !== null ? (
+                      <Countdown key={state.nextCheckAt} at={state.nextCheckAt} />
+                    ) : (
+                      r.drawing && !locked && <small>只在保存时检查</small>
+                    )}
+                  </>
+                )}
+              </>
+            )}
+            {c && (c.step <= 3 || undo) && (
+              <div className="demo-options">
+                {c.step <= 3 && demoButton('自动画完剩下的', 'auto', r?.phase === 'check')}
+                {undo && demoButton(undo, 'undoDemo', checking || r?.phase === 'check')}
+              </div>
+            )}
+          </fieldset>
+        </div>
+        {online ? (
+          <Chat
+            key={state.status.kind === 'connected' ? state.status.projectId : null}
+            disabled={!c || paused || !!busy}
+            open={chatting}
+            show={() => setChat(true)}
+            unread={!chatting && !!lastReply && lastReply.id > seen}
+          />
+        ) : (
+          <div className="row composer">
+            <span>在设置里选好 AI 来源，就能和小芯聊天</span>
+            <button type="button" disabled={!!busy} onClick={settings}>
+              去设置
             </button>
           </div>
         )}
-        {paused && !busy && (
-          <div role="status" className="warning">
-            {c ? '课程暂停。' : ''}
-            {!connected ? (
-              '请先打开嘉立创专业版 4.1 以上'
-            ) : !available ? (
-              '请先打开一个工程'
-            ) : (
-              <>
-                你现在打开的是另一个工程，原工程是「{project}」。
-                {button('改用这个工程', { type: 'bind' })}
-              </>
-            )}
-          </div>
-        )}
-        {!c && !busy && (!hasProgress || confirming) && (
-          <div className="practice">
-            {demoButton('新建练习工程并自动演示', 'practiceAuto')}
-            {demoButton('新建练习工程', 'practice')}
-          </div>
-        )}
-        {!c &&
-          !busy &&
-          (!hasProgress ? (
-            button('开始第一课', { type: 'start' }, paused)
-          ) : confirming ? (
-            <>
-              <p>重新开始会清空上次的学习进度，确定吗？</p>
-              <div className="options">
-                {button('取消', { type: 'cancel' })}
-                {button('确认重新开始', { type: 'confirm' }, paused)}
-              </div>
-            </>
-          ) : (
-            <div className="options">
-              {button('继续上次学习', { type: 'resume' })}
-              {button('重新开始', { type: 'restart' })}
-            </div>
-          ))}
-        <fieldset disabled={locked} hidden={!!busy && busy.kind !== 'demo'}>
-          {c &&
-            !r &&
-            (checking ? (
-              <p role="status">正在检查整张图…</p>
-            ) : c.step === 4 && !c.scanned ? (
-              button('运行规则检查', { type: 'scan' })
-            ) : c.step <= 5 ? (
-              button(
-                c.step === 1 ? '确认选择' : c.step === 2 ? '确认方案，开始画图' : '继续',
-                { type: 'next' },
-                !c.ready,
-              )
-            ) : c.step === 6 ? (
-              button('我修好了', { type: 'fix' })
-            ) : c.step === 7 ? (
-              c.explain ? (
-                <b>整图检查通过，回答上面的思考题吧。</b>
-              ) : (
-                button('复检', { type: 'review' })
-              )
-            ) : (
-              <b>第一课完成 · 检查通过</b>
-            ))}
-          {r && (
-            <>
-              <p>{r.task ?? '先回答上面的问题，再去画'}</p>
-
-              {r.hints.map((h, i) => (
-                <p key={h}>
-                  提示 {i + 1}/3 · {h}
-                </p>
-              ))}
-              <div role="status" className={r.quiet ? 'quiet' : ''}>
-                {r.praise} {r.quiet ? '● ' : ''}
-                {r.message}
-                {r.drawing && problem?.status === 'problem' && problem.id === r.problem && (
-                  <Locate name={problem.id} disabled={!problem.primitiveIds.length} />
-                )}
-              </div>
-              {r.phase === 'passed' ? (
-                button(r.number === 8 ? '进入找问题' : '下一回合', { type: 'next' })
-              ) : (
-                <>
-                  <div className="options">
-                    {r.task && button('给个提示', { type: 'hint' }, !r.drawing || r.hints.length === 3)}
-                    {r.canDemo && button('示范这一步', { type: 'demo' })}
-                    {button('帮我看看', { type: 'manual' }, !r.drawing)}
-                  </div>
-                  {state.nextCheckAt !== null ? (
-                    <Countdown key={state.nextCheckAt} at={state.nextCheckAt} />
-                  ) : (
-                    r.drawing && !locked && <small>只在保存时检查</small>
-                  )}
-                </>
-              )}
-            </>
-          )}
-          {c && (c.step <= 3 || undo) && (
-            <div className="demo-options">
-              {c.step <= 3 && demoButton('自动画完剩下的', 'auto', r?.phase === 'check')}
-              {undo && demoButton(undo, 'undoDemo', checking || r?.phase === 'check')}
-            </div>
-          )}
-          {online && c && c.step >= 3 && c.step <= 7 && !prompt && (
-            <Chat
-              key={`${c.step}/${r?.number}/${available && state.status.kind === 'connected' && state.status.projectId}`}
-            />
-          )}
-        </fieldset>
       </section>
     </aside>
   )
@@ -765,9 +936,9 @@ function App({ state }: { state: State }) {
             <h2>{page}</h2>
             {page === '学习档案' ? (
               state.lesson.completed.length ? (
-                state.lesson.completed.map(({ title, mode }, i) => (
+                state.lesson.completed.map(({ title, mode, number }) => (
                   <p key={title}>
-                    {i + 1}. {title} ·{' '}
+                    {number}. {title} ·{' '}
                     {mode === 'demo' ? '看示范完成' : mode === 'hinted' ? '用了提示' : '独立完成'}
                   </p>
                 ))

@@ -1,4 +1,4 @@
-import type { createProvider, Vendor } from '../../../backend/src/ai/provider.ts'
+import type { createProvider, History, Vendor } from '../../../backend/src/ai/provider.ts'
 import { askXiaoxin, type Context, type Kind, testXiaoxin } from '../../../backend/src/ai/xiaoxin.ts'
 import type { Message, Settings, TestResult } from '../shared/types'
 import { context, type Material } from './context'
@@ -15,7 +15,8 @@ export function conversation(
   let source: Settings['ai'] = 'off'
   let client: Client | undefined
   let scope = ''
-  const hints = new WeakMap<Message, Context['hint']>()
+  const inputs = new WeakMap<Message, Context>()
+  let queued: Message | undefined
   let messages: Message[] = []
   let id = 0
   let active: AbortController | undefined
@@ -31,19 +32,19 @@ export function conversation(
   function stop() {
     if (!active) return
     abort()
-    const last = messages.at(-1)
-    if (last) last.status = 'stopped'
-    publish()
+    const current = messages.find((m) => m.status === 'thinking' || m.status === 'typing')
+    if (current) current.status = 'stopped'
+    return next()
   }
   function clear() {
     messages = []
+    queued = undefined
     abort()
   }
   function snapshot() {
     const current = material()
-    const next = current ? `${current.projectId}/${current.state.step}/${current.state.round}` : ''
-    if (scope !== next) {
-      scope = next
+    if (current && scope !== current.projectId) {
+      scope = current.projectId
       clear()
     }
     return messages
@@ -54,7 +55,11 @@ export function conversation(
   }
   function configure(next: Settings['ai']) {
     if (next !== source) clear()
-    else stop()
+    else {
+      if (queued) queued.status = 'stopped'
+      queued = undefined
+      stop()
+    }
     stopTest()
     client?.dispose?.()
     client = undefined
@@ -62,7 +67,6 @@ export function conversation(
   }
   async function test(): Promise<TestResult | null> {
     if (source === 'off') return null
-    stop()
     stopTest()
     const request = new AbortController()
     testing = request
@@ -85,24 +89,46 @@ export function conversation(
     }
   }
 
-  async function run(input: Context) {
-    if (source === 'off') return
+  function enqueue(input: Context, step: number, round: number) {
     stopTest()
-    stop()
-    const request = new AbortController()
-    active = request
-    const { kind, said } = input
-    const message: Message = {
+    if (queued) messages = messages.filter((m) => m !== queued)
+    queued = {
       id: ++id,
-      kind,
-      said,
+      kind: input.kind,
+      said: input.said,
+      step,
+      round,
       text: '',
       emotion: 'think',
       action: 'none',
-      status: 'thinking',
+      status: 'queued',
     }
-    messages = [...messages.slice(-19), message]
-    if (input.hint) hints.set(message, input.hint)
+    inputs.set(queued, input)
+    messages = [...messages.slice(-39), queued]
+    if (!active) return next()
+    publish()
+  }
+  async function next(): Promise<void> {
+    if (!queued || source === 'off') return publish()
+    const message = queued
+    const original = inputs.get(message)
+    if (!original) return
+    queued = undefined
+    const request = new AbortController()
+    active = request
+    message.status = 'thinking'
+    // 等上一轮结束再取历史，排队期间的半句不发送。
+    const history: History = []
+    let left = 3000
+    for (const m of messages.toReversed()) {
+      if (m.status !== 'done') continue
+      const said = m.kind === 'hint' ? '给个提示' : m.said
+      left -= said.length + m.text.length
+      if (left < 0) break
+      history.unshift({ said, reply: m.text })
+      if (history.length === 8) break
+    }
+    const input = { ...original, history }
     publish()
 
     // 每次只发布最新的累计文本。停止时舍弃还没显示的部分。
@@ -139,22 +165,37 @@ export function conversation(
     }
     clearTimeout(timer)
     active = undefined
-    publish()
+    return next()
   }
   function ask(kind: Kind, said: unknown) {
     if (source === 'off') return
     snapshot()
-    const input = context(material(), kind, said)
-    if (input) return run(input)
+    const current = material()
+    if (!current) return
+    const input = context(current, kind, said)
+    if (input) return enqueue(input, current.state.step, current.state.round)
   }
   function retry(messageId = messages.at(-1)?.id) {
     const failed = snapshot().find((m) => m.id === messageId && m.status === 'error')
     if (!failed || source === 'off') return
-    const input = context(material(), failed.kind, failed.said)
-    if (!input) return
-    if (failed.kind === 'hint') input.hint = hints.get(failed)
+    const current = material()
+    if (!current) return
+    const original = inputs.get(failed)
+    if (!original) return
+    const same = current.state.step === failed.step && current.state.round === failed.round
+    const input = same ? (context(current, failed.kind, failed.said) ?? original) : original
     messages = messages.filter((m) => m !== failed)
-    return run(input)
+    return enqueue({ ...input, hint: original.hint }, failed.step, failed.round)
   }
-  return { ask, stop, retry, snapshot, configure, test, stopTest, dispose: () => configure('off') }
+  return {
+    ask,
+    stop,
+    clear,
+    retry,
+    snapshot,
+    configure,
+    test,
+    stopTest,
+    dispose: () => configure('off'),
+  }
 }

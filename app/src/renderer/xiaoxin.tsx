@@ -1,5 +1,6 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { Message, Settings } from '../shared/types'
+import { type Emotion, Face } from './face'
 
 const api = window.panel
 const moods = {
@@ -77,7 +78,7 @@ export function AISettings({ ai, hasKey }: { ai: Settings['ai']; hasKey: boolean
   }
   return (
     <div className="ai-settings">
-      <p>你说的话、本回合目标、检查结论和相关的电路片段会发给所选的 AI 服务。</p>
+      <p>你的问题、最近 8 轮内的对话、当前目标、检查结论和相关的电路片段会发给所选的 AI 服务。</p>
       {ai === 'codex' ? (
         <p>用量计入本机登录的 ChatGPT 账号，仅供开发试用。</p>
       ) : (
@@ -117,89 +118,177 @@ export function AISettings({ ai, hasKey }: { ai: Settings['ai']; hasKey: boolean
 }
 
 function replyText(m: Message) {
+  if (m.status === 'queued') return '等小芯说完就回答'
   if (m.status === 'thinking') return '小芯正在想…'
   if (m.status === 'error') return `小芯掉线了，${reason(m.reason)}`
   if (m.status === 'stopped') return `${m.text}（已停止）`
   return m.text
 }
 
-export function Messages({ messages, settings }: { messages: Message[]; settings: () => void }) {
-  const end = useRef<HTMLDivElement>(null)
-  const follow = useRef(true)
-  const last = messages.at(-1)
-  useLayoutEffect(() => {
-    const area = end.current?.closest('.scroll')
-    if (!area || !end.current) return
-    let previous = area.scrollTop
-    const bottom = end.current
-    function scroll() {
-      if (!area) return
-      if (area.scrollTop < previous) follow.current = false
-      if (bottom.getBoundingClientRect().bottom <= area.getBoundingClientRect().bottom + 4)
-        follow.current = true
-      previous = area.scrollTop
-    }
-    area.addEventListener('scroll', scroll)
-    return () => area.removeEventListener('scroll', scroll)
-  }, [])
-  const change = last && [last.id, last.status, last.text].join('/')
-  useLayoutEffect(() => {
-    if (!change) follow.current = true
-    else if (follow.current) end.current?.scrollIntoView({ block: 'nearest' })
-  }, [change])
-  const finished = last && last.status !== 'thinking' && last.status !== 'typing'
+export function Bubble({ emotion, children }: { emotion: Emotion; children: ReactNode }) {
   return (
-    <>
-      {messages.map((m) => (
-        <div key={m.id} className="exchange">
-          <div className="bubble student">{m.said || '给个提示'}</div>
-          <div className="bubble">
-            <b>小芯 · {moods[m.emotion]}</b>
-            <div>{replyText(m)}</div>
-            {(m.status === 'thinking' || m.status === 'typing') && (
-              <button type="button" onClick={api.stop}>
-                停止
-              </button>
-            )}
-            {m.status === 'error' && (
-              <div className="options">
-                <button type="button" onClick={() => api.retry(m.id)}>
-                  重试
-                </button>
-                {(m.reason === 'auth' || m.reason === 'balance' || m.reason === 'not_installed') && (
-                  <button type="button" onClick={settings}>
-                    去设置
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
-        </div>
-      ))}
-      <div ref={end} />
-      <span className="sr-only" role="status" aria-atomic="true">
-        {finished && `小芯，${replyText(last)}`}
-      </span>
-    </>
+    <div className="speech">
+      <Face emotion={emotion} />
+      <div className="bubble">
+        <span className="sr-only">小芯，{moods[emotion]}</span>
+        <div>{children}</div>
+      </div>
+    </div>
   )
 }
 
-export function Chat() {
+export function Exchange({
+  message: m,
+  settings,
+  hint,
+}: {
+  message: Message
+  settings: () => void
+  hint?: () => void
+}) {
+  return (
+    <div className="exchange">
+      <div className="bubble student">{m.said || '给个提示'}</div>
+      <Bubble emotion={m.emotion}>
+        <div>{replyText(m)}</div>
+        {(m.status === 'thinking' || m.status === 'typing') && (
+          <button type="button" onClick={api.stop}>
+            停止
+          </button>
+        )}
+        {m.status === 'error' && (
+          <div className="options">
+            <button type="button" onClick={() => api.retry(m.id)}>
+              重试
+            </button>
+            {(m.reason === 'auth' || m.reason === 'balance' || m.reason === 'not_installed') && (
+              <button type="button" onClick={settings}>
+                去设置
+              </button>
+            )}
+          </div>
+        )}
+        {hint && m.action === 'give_hint' && (
+          <button type="button" onClick={hint}>
+            给个提示
+          </button>
+        )}
+      </Bubble>
+    </div>
+  )
+}
+
+export function ChatPanel({
+  messages,
+  settings,
+  close,
+  title,
+  hint,
+}: {
+  messages: Message[]
+  settings: () => void
+  close: () => void
+  title: string
+  hint?: () => void
+}) {
+  const area = useRef<HTMLDivElement>(null)
+  const follow = useRef(true)
+  useEffect(() => {
+    function onEscape(event: KeyboardEvent) {
+      if (event.key === 'Escape' && !event.isComposing) close()
+    }
+    window.addEventListener('keydown', onEscape)
+    return () => window.removeEventListener('keydown', onEscape)
+  }, [close])
+  useLayoutEffect(() => {
+    const el = area.current
+    if (el && follow.current) el.scrollTop = el.scrollHeight
+  })
+  const finished = messages.findLast((m) => ['done', 'stopped', 'error'].includes(m.status))
+  return (
+    <section aria-label="和小芯聊天" className="chat-panel">
+      <div className="row">
+        <strong>和小芯聊天</strong>
+        <button type="button" onClick={close}>
+          回到课程
+        </button>
+      </div>
+      <div
+        className="scroll"
+        ref={area}
+        onScroll={(e) => {
+          const el = e.currentTarget
+          follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 5
+        }}
+      >
+        <small>AI 回答可能有误，对错以检查为准</small>
+        {!messages.length && (
+          <>
+            <Bubble emotion="wave">想从哪里聊起？</Bubble>
+            <div className="quick">
+              {[`${title}是干嘛的？`, '为什么要这样接？', '我卡住了，先看哪里？'].map((text) => (
+                <button key={text} type="button" onClick={() => api.ask(text)}>
+                  {text}
+                </button>
+              ))}
+            </div>
+          </>
+        )}
+        {messages.map((m) => (
+          <Exchange
+            key={m.id}
+            message={m}
+            settings={settings}
+            hint={m === messages.at(-1) ? hint : undefined}
+          />
+        ))}
+        <span className="sr-only" role="status" aria-atomic="true">
+          {finished && `小芯，${replyText(finished)}`}
+        </span>
+      </div>
+    </section>
+  )
+}
+
+export function Chat({
+  open,
+  show,
+  unread,
+  disabled,
+}: {
+  open: boolean
+  show: () => void
+  unread: boolean
+  disabled: boolean
+}) {
   const [draft, setDraft] = useState('')
   const composing = useRef(false)
   return (
     <form
-      className="options"
+      className="options composer"
       onSubmit={(e) => {
         e.preventDefault()
-        if (composing.current || !draft.trim()) return
+        if (disabled || composing.current || !draft.trim()) return
+        show()
         api.ask(draft.trim())
         setDraft('')
       }}
     >
+      <button
+        type="button"
+        className={unread ? 'avatar unread' : 'avatar'}
+        aria-label="和小芯聊天"
+        aria-expanded={open}
+        disabled={disabled}
+        onClick={show}
+      >
+        <Face emotion="wave" size={32} />
+        {unread && <span className="sr-only">有新回答</span>}
+      </button>
       <input
+        disabled={disabled}
         aria-label="问小芯"
-        placeholder="问问小芯…"
+        placeholder={disabled ? '课程开始后就能问我' : '问问小芯…'}
         maxLength={200}
         value={draft}
         onCompositionStart={() => {
@@ -213,7 +302,7 @@ export function Chat() {
         }}
         onChange={(e) => setDraft(e.target.value)}
       />
-      <button type="submit" disabled={!draft.trim()}>
+      <button type="submit" disabled={disabled || !draft.trim()}>
         发送
       </button>
     </form>

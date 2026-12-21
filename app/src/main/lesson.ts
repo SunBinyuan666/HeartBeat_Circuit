@@ -3,7 +3,15 @@ import { join } from 'node:path'
 import { buildCircuit, type Circuit, type RawCircuit } from '../../../backend/src/circuit.ts'
 import { drcIssues, type EdaAdapter, type Undo } from '../../../backend/src/eda/adapter.ts'
 import { lesson } from '../../../backend/src/lesson/content.ts'
-import { checked, drawing, initial, reduce, view } from '../../../backend/src/lesson/engine.ts'
+import {
+  ahead,
+  checked,
+  drawing,
+  initial,
+  reduce,
+  refreshFree,
+  view,
+} from '../../../backend/src/lesson/engine.ts'
 import { command, type Saved, saved } from '../../../backend/src/lesson/protocol.ts'
 import { type Goal, sketch } from '../../../backend/src/lesson/sketch.ts'
 import { type Cache, runRules } from '../../../backend/src/rules.ts'
@@ -58,6 +66,7 @@ export function controller<T = Undo>(
 ) {
   let data = store.load()
   if (data?.state.phase === 'check') data.state.phase = 'draw'
+  let courseId = 0
   let active = false,
     confirming = false,
     revision = 0,
@@ -108,6 +117,11 @@ export function controller<T = Undo>(
         if (id !== generation || job || raw.projectId !== data?.projectId) return
         const graph = buildCircuit(raw)
         show(graph)
+        if (data.state.free) {
+          data.state = refreshFree(data.state, diagram.goals)
+          conclusion = data.state.message
+          return update(true)
+        }
         // 只更新旧报告在图上的标记，DRC 问题等正式复检再消除。
         if (data.state.report?.issues.length && data.state.step >= 6) {
           const { issues } = runRules(graph, cache)
@@ -195,7 +209,7 @@ export function controller<T = Undo>(
     const current = data ? view(data.state) : null
     // 找问题之后由问题清单说明，不再重复提示。
     const lost =
-      active && circuit && current?.step === 3
+      active && circuit && current?.step === 3 && !current.free
         ? lesson.rounds
             .slice(0, current?.completed.length)
             .filter(({ goal }) => diagram.goals[goal].status !== 'pass')
@@ -206,6 +220,10 @@ export function controller<T = Undo>(
       nextCheckAt,
       lesson: {
         revision,
+        courseId,
+        checklist: current?.free
+          ? lesson.rounds.map(({ title, goal }) => ({ title, status: diagram.goals[goal].status }))
+          : [],
         sketch: diagram,
         resolved,
         location,
@@ -271,7 +289,7 @@ export function controller<T = Undo>(
     const graph = parts?.projectId === data.projectId ? buildCircuit(parts) : null
     if (graph) show(graph)
     const result = graph ? diagram.goals[lesson.rounds[round].goal] : null
-    data.state = reduce(data.state, { type: 'result', round, token, result, quiet })
+    data.state = reduce(data.state, { type: 'result', round, token, result, quiet }, diagram.goals)
     if (graph) conclusion = data.state.message
     const again = queued
     queued = false
@@ -318,6 +336,7 @@ export function controller<T = Undo>(
     update(true)
   }
   function resetCourse(id: string) {
+    courseId++
     history.length = 0
     cache = undefined
     show()
@@ -368,6 +387,13 @@ export function controller<T = Undo>(
     let raw: RawCircuit | undefined
     try {
       while (job === run) {
+        if (auto && data.state.free) {
+          raw = await serial(read)
+          if (job !== run) return
+          if (raw.projectId !== data.projectId) throw Error('工程已切换，示范已中止。')
+          show(buildCircuit(raw))
+          data.state = refreshFree(data.state, diagram.goals)
+        }
         if (auto) data.state = prepare(data.state)
         if (data.state.step === 4) {
           void scan()
@@ -387,6 +413,12 @@ export function controller<T = Undo>(
           if (raw.projectId !== data.projectId) throw Error('工程已切换，示范已中止。')
           show(buildCircuit(raw))
         }
+        if (diagram.goals[lesson.rounds[round].goal].status === 'pass') {
+          data.state = data.state.free ? refreshFree(data.state, diagram.goals) : ahead(data.state)
+          conclusion = data.state.message
+          if (auto) continue
+          return finish()
+        }
         run.writing = true
         const source = raw
         const drawn = await serial(() => drawRound(editor, source, round, run.abort.signal))
@@ -396,7 +428,7 @@ export function controller<T = Undo>(
         batch.items.push(drawn.undo)
         raw = drawn.raw
         show(drawn.graph)
-        data.state = reduce(data.state, { type: 'demoed', round })
+        data.state = reduce(data.state, { type: 'demoed', round }, diagram.goals)
         conclusion = data.state.message
         if (!auto) return finish(saveTip)
         if (run.stopping) return finish(stopped)
@@ -423,7 +455,7 @@ export function controller<T = Undo>(
       if (raw.projectId !== data.projectId) throw Error()
       show(buildCircuit(raw))
       history.pop()
-      data.state = batch.auto ? batch.before : { ...batch.before, phase: 'draw' }
+      data.state = batch.before.free ? refreshFree(batch.before, diagram.goals) : batch.before
       conclusion = data.state.message
       cache = undefined
       finish(`已撤销。${keptText(kept)}`)
@@ -446,6 +478,7 @@ export function controller<T = Undo>(
     checking = false
     if (job?.kind === 'auto') return finish(saveTip, message)
     scanError = message
+    schedule()
     revision++
     publish()
   }
@@ -496,6 +529,29 @@ export function controller<T = Undo>(
     if (data?.state.phase === 'check' && now() >= deadline) complete(generation, null, false)
     else if (nextCheckAt !== null && now() >= nextCheckAt) trigger(true)
   }
+  // 学生可能在答题期间继续画。切换时重新读图，不把这次读取算作一次错误。
+  async function enter(type: 'draw' | 'free' | 'guided') {
+    if (!data) return
+    const id = ++generation
+    checking = true
+    nextCheckAt = null
+    deadline = now() + 15000
+    scanError = notice = ''
+    revision++
+    publish()
+    try {
+      const raw = await serial(read)
+      if (id !== generation) return
+      if (raw.projectId !== data.projectId || now() >= deadline) throw Error()
+      show(buildCircuit(raw))
+      data.state = reduce(data.state, { type }, diagram.goals)
+      conclusion = data.state.message
+      checking = false
+      update(true)
+    } catch {
+      if (id === generation) fail('没读到图，请切回原理图页再试。')
+    }
+  }
   function dispatch(input: unknown) {
     const event = command.safeParse(input).data
     if (!event || job) return
@@ -539,8 +595,12 @@ export function controller<T = Undo>(
       void scan()
       return
     }
+    if (e.type === 'draw' || e.type === 'free' || e.type === 'guided') {
+      if (reduce(data.state, e, diagram.goals) !== data.state) void enter(e.type)
+      return
+    }
     if (e.type === 'demo') {
-      if (drawing(data.state)) void runDemo(false)
+      if (view(data.state).round?.canDemo) void runDemo(false)
       return
     }
     if (e.type === 'manual') {
@@ -548,9 +608,10 @@ export function controller<T = Undo>(
       return trigger()
     }
     const before = drawing(data.state)
-    const next = reduce(data.state, e)
+    const next = reduce(data.state, e, diagram.goals)
     if (next === data.state) return
     if (next.round !== data.state.round || next.step !== data.state.step) conclusion = ''
+    if (next.free) conclusion = next.message
     // 进度只需保留打算是否匹配，学生的原话只留在内存对话里。
     if (e.type === 'intent') {
       const round = lesson.rounds[next.round]
@@ -566,6 +627,7 @@ export function controller<T = Undo>(
     if (e.type === 'intent' || e.type === 'hint') return e
   }
   function save() {
+    if (checking) return
     if (data && (data.state.step >= 6 || data.state.phase === 'passed')) preview(true)
     else trigger()
   }

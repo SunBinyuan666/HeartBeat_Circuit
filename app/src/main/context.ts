@@ -79,7 +79,7 @@ export function context(material: Material, kind: Kind, input: unknown): Context
   const { state: s, circuit, conclusion } = material
   const said = kind !== 'hint' && typeof input === 'string' ? input.trim() : ''
   if (kind !== 'hint' && (!said || said.length > 200)) return
-  if (s.step === 3 && s.phase !== 'intent') {
+  if (s.step === 3) {
     const r = lesson.rounds[s.round]
     const level = s.hints
     if (kind === 'hint' && level !== 1 && level !== 2 && level !== 3) return
@@ -88,19 +88,41 @@ export function context(material: Material, kind: Kind, input: unknown): Context
       said,
       goal: `${r.title} · ${r.task}`,
       conclusion: conclusion || '还没检查',
-      passed: s.phase === 'passed',
-      later: lesson.rounds.slice(s.round + 1).map((r) => r.title),
+      passed: s.free ? !!s.work[s.round]?.passed : s.phase === 'passed',
+      ...(!s.free && s.answer === null && s.phase !== 'passed' && { unanswered: r.question.text }),
+      later: s.free ? [] : lesson.rounds.slice(s.round + 1).map((r) => r.title),
       ...(kind === 'intent' && { matches: s.intent === r.intents[r.match] }),
       ...(kind === 'hint' && { hint: { level: level as 1 | 2 | 3, text: r.hints[level - 1] } }),
       ...(circuit && { circuit: describe(circuit, r.goal) }),
     }
   }
-  if (kind !== 'chat' || s.step < 4 || s.step > 7) return
+  if (kind !== 'chat') return
+  if (s.step <= 2) {
+    const needs = s.step === 1
+    const module = lesson.steps.modules[s.opened.at(-1) ?? -1]
+    return {
+      kind,
+      said,
+      passed: false,
+      goal: needs
+        ? '说需求 · 选择灯的数量、供电和下载方式'
+        : `看方案 · ${module?.title ?? '认识点灯板的五个模块'}`,
+      conclusion: `已${needs ? '选' : '答'} ${s.choices.filter((v) => v !== null).length}/${s.choices.length}，还没检查电路`,
+      unanswered: needs
+        ? undefined
+        : lesson.steps.modules
+            .filter((_, i) => s.opened.includes(i) && s.choices[i] === null)
+            .map((m) => m.text)
+            .join(' ') || undefined,
+      later: lesson.rounds.map((r) => r.title),
+    }
+  }
   const issues = s.report?.issues
   return {
     kind,
     said,
-    goal: ['找问题', '弄懂原因', '动手修', '复检'][s.step - 4],
+    goal: ['找问题', '弄懂原因', '动手修', '复检', '第一课完成 · 回顾点灯板设计'][s.step - 4],
+    unanswered: s.step === 7 && !issues?.length ? lesson.steps.explain.text : undefined,
     conclusion: issues
       ? issues.map((i) => `${i.title}：${i.message}`).join('\n') || '没有发现问题'
       : '还没检查',

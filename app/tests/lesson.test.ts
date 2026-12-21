@@ -60,6 +60,7 @@ test('首页走到完成，错误三次提示，重启续学，档案保留', as
         expect(round?.card?.source).not.toHaveProperty('url')
       }
       send('draw')
+      await new Promise((resolve) => setImmediate(resolve))
       if (r.goal === 'mcu') {
         for (let i = 0; i < 3; i++) {
           send('manual')
@@ -68,9 +69,9 @@ test('首页走到完成，错误三次提示，重启续学，档案保留', as
         expect(snap().current?.round?.phase).toBe('help')
         expect(snap().current?.round?.canDemo).toBe(true)
         board = good
-      }
-      send('manual')
-      await Promise.resolve()
+        send('manual')
+        await Promise.resolve()
+      } else expect(snap().current?.round?.message).toContain('提前画好了')
       if (r.goal === 'mcu') {
         c = boot()
         expect(snap().current).toBeNull()
@@ -270,6 +271,57 @@ test('进度原子存取，重启首页，检查恢复为画，重新开始需�
     rmSync(dir, { recursive: true })
   }
 })
+test('自由画图按真实接线刷新八项，保存、定时、手动共用提醒，档案按项保存', async () => {
+  const { c, read, send, snap, advance, save } = setup()
+  const good = { ...fixture.raw, projectId: 'a' }
+  const bad = structuredClone(good)
+  const u = bad.pages[0].parts.find((p) => p.designator === 'U1')
+  if (!u) throw Error()
+  u.name = 'STM32F407'
+  read.mockResolvedValue(bad)
+  send('free')
+  await Promise.resolve()
+  expect(snap().checklist).toHaveLength(8)
+  expect(snap().checklist[0].status).toBe('problem')
+  expect(snap().completed.map((i) => i.number)).toEqual([2, 3, 4, 5, 6, 7, 8])
+  expect(snap().lost).toEqual([])
+  const focus = (index: number) =>
+    c.dispatch({ revision: snap().revision, action: { type: 'focus', index } })
+  focus(4)
+  expect(snap().current?.round).toMatchObject({
+    canDemo: false,
+    calculator: true,
+    watch: lesson.rounds[4].watch,
+  })
+  expect(snap().current?.round?.message).toContain('型号不同')
+  focus(0)
+  send('manual')
+  await Promise.resolve()
+  c.save()
+  await Promise.resolve()
+  expect(snap().current?.round?.help).toBeUndefined()
+  advance(60000)
+  await Promise.resolve()
+  expect(snap().current?.round?.help).toBe(lesson.rounds[0].hints[0])
+  send('hint')
+  read.mockResolvedValue(good)
+  c.save()
+  await Promise.resolve()
+  expect(snap().current?.round?.phase).toBe('passed')
+  expect(snap().completed.map((v) => v.mode)).toEqual(['hinted', ...Array(7).fill('independent')])
+  read.mockResolvedValue(bad)
+  c.save()
+  await new Promise((resolve) => setImmediate(resolve))
+  expect(snap().current?.round?.phase).toBe('draw')
+  expect(snap().lost).toEqual([])
+  read.mockResolvedValue(good)
+  send('manual')
+  await Promise.resolve()
+  send('next')
+  expect(snap().current).toMatchObject({ step: 4, free: false })
+  expect(save.mock.lastCall?.[0].state.completed).toHaveLength(8)
+})
+
 test('过期和伪造事件不会改变进度', () => {
   const { c, snap, save } = setup()
   const revision = snap().revision

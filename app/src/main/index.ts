@@ -157,7 +157,9 @@ function start() {
     )
   }
   function send() {
-    Object.assign(state, course.snapshot())
+    const next = course.snapshot()
+    if (next.lesson.mismatch || next.lesson.courseId !== state.lesson.courseId) talk.clear()
+    Object.assign(state, next)
     if (state.lesson.busy) talk.stopTest()
     state.messages = talk.snapshot()
     if (!win.isDestroyed()) web.send('state', state)

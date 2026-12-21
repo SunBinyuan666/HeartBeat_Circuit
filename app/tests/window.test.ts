@@ -109,7 +109,7 @@ test('主进程校验来源，移动只跟随一次，拖出暂停，腾位置�
     const pending = testAI?.(trusted)
     ipc.emit('stopTest', other)
     ipc.emit('stopTest', trusted, 1)
-    expect(await pending).toEqual({ ok: true, passed: 3, total: 3, failed: [] })
+    expect(await pending).toEqual({ ok: true, passed: 4, total: 4, failed: [] })
     const stopped = testAI?.(trusted)
     ipc.emit('stopTest', trusted)
     expect(await stopped).toBeNull()

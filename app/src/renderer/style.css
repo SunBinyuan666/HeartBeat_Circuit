@@ -232,13 +232,16 @@ p {
 .options button {
   flex: 1;
 }
+.composer button {
+  flex: none;
+}
 .scroll section + section {
   margin: 0 18px 18px;
   border: 1px solid var(--line);
   border-radius: 9px;
   padding: 12px;
 }
-svg {
+:where(svg:not(.face)) {
   display: block;
   width: 100%;
   color: var(--copper);
@@ -336,7 +339,7 @@ button:disabled {
   color: var(--muted);
   cursor: default;
 }
-:where(.action) > button:enabled,
+:where(.course-tools) > button:enabled,
 :where(.action) fieldset > button:enabled {
   background: var(--copper);
   color: var(--bg);
@@ -362,12 +365,6 @@ header button:last-child:hover {
   margin: 15vh auto;
   width: 90%;
   max-width: 720px;
-}
-
-.action .options button:last-child:enabled {
-  background: var(--copper);
-  color: var(--bg);
-  font-weight: bold;
 }
 
 fieldset {
@@ -510,9 +507,116 @@ input {
   width: 68%;
 }
 .action {
-  max-height: 48%;
-  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  max-height: 50%;
+  padding: 0;
   overflow-wrap: anywhere;
+}
+.course-tools {
+  padding: 10px 16px 4px;
+  overflow: auto;
+}
+.action .composer {
+  flex: none;
+  padding: 10px 14px;
+  margin: 0;
+  border-top: 1px solid var(--line);
+}
+.composer input {
+  flex: 1;
+  min-width: 0;
+}
+.composer .avatar {
+  position: relative;
+  padding: 2px;
+  background: none;
+  border-color: transparent;
+}
+.unread::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  top: 0;
+  border-radius: 50%;
+  width: 8px;
+  height: 8px;
+  background: var(--red);
+}
+.chat-panel {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+  padding: 0;
+  background: var(--bg);
+}
+.chat-panel .row {
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--line);
+}
+.chat-panel .scroll {
+  padding: 8px 16px 16px;
+}
+.quick {
+  display: grid;
+  gap: 8px;
+  margin: 18px 0;
+}
+.quick :where(button) {
+  justify-self: end;
+  color: var(--green);
+}
+.speech {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 10px 0;
+}
+.bubble {
+  width: fit-content;
+  max-width: 94%;
+  margin: 10px 0 0;
+  padding: 9px 12px;
+  white-space: pre-wrap;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px 10px 10px 2px;
+}
+.speech .bubble {
+  margin: 0;
+  min-width: 0;
+}
+.course-tools .bubble {
+  background: var(--bg);
+  padding: 6px 10px;
+}
+.mode :where(button) {
+  color: var(--green);
+  padding-block: 4px;
+  width: 100%;
+}
+.checklist {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 8px;
+}
+.checklist :where(button) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 7px 6px;
+  font-size: 13px;
+}
+.checklist .pass small {
+  color: var(--green);
+}
+.checklist .problem small {
+  color: var(--red);
+}
+.checklist [aria-pressed="true"] {
+  background: color-mix(in srgb, var(--copper) 12%, var(--surface));
 }
 .quiet {
   color: var(--muted);
@@ -530,21 +634,16 @@ input {
   margin-top: 8px;
   color: var(--ink);
 }
-.bubble {
-  width: fit-content;
-  max-width: 94%;
-  margin: 10px 0 0;
-  padding: 9px 12px;
-  white-space: pre-wrap;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 10px 10px 10px 2px;
-}
 .bubble.student {
   margin-left: auto;
   color: var(--green);
   background: var(--bg);
   border-radius: 10px 10px 2px;
+}
+.action .options button:last-child:enabled {
+  background: var(--copper);
+  color: var(--bg);
+  font-weight: bold;
 }
 .action .suggested:enabled {
   color: var(--gold);
@@ -569,7 +668,64 @@ input {
   }
 }
 .action [role="status"] {
-  margin: 6px 0;
+  margin: 2px 0;
+}
+.face {
+  display: block;
+  flex: none;
+  stroke-width: 5;
+  overflow: visible;
+}
+.face .chip {
+  fill: #103d31;
+  stroke: #48ca93;
+}
+.face .lamp {
+  fill: #ff5353;
+}
+.face .pins,
+.face .spark {
+  stroke: #e1a937;
+  stroke-width: 6;
+}
+.face .shine {
+  stroke: #357260;
+  stroke-width: 3;
+}
+.face .eyes,
+.face .mouth {
+  stroke: #effff5;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .wave .lamp {
+    animation: blink 2.4s ease-in-out infinite;
+  }
+  .think .eyes {
+    animation: glance 2.6s ease-in-out infinite;
+  }
+  .face.celebrate {
+    animation: hop 0.55s ease-out 2;
+  }
+}
+@keyframes blink {
+  50% {
+    opacity: 0.42;
+  }
+}
+@keyframes glance {
+  30%,
+  45% {
+    transform: translateX(-6px);
+  }
+  70%,
+  85% {
+    transform: translateX(2px);
+  }
+}
+@keyframes hop {
+  45% {
+    transform: translateY(-5px);
+  }
 }
 @media (max-height: 460px) {
   .action {
