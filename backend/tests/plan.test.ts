@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import {buildCircuit,type RawCircuit} from '../src/circuit.ts'
+import {lesson} from '../src/lesson/content.ts'
 import {checkGoal,goals} from '../src/lesson/goals.ts'
 import {planGoal,type Plan} from '../src/lesson/plan.ts'
 import {runRules} from '../src/rules.ts'
@@ -66,6 +67,20 @@ test('空白图逐回合对照参考板，八回合全过，规则零问题',()=
   assert.deepEqual(runRules(c).issues,[])
   assert.equal(c.parts.length,10)
   assert.equal(raw.pages[0]!.wires.length,36)
+})
+test('物料清单按位号展开，数量、立创编号和八回合实际放置一致',()=>{
+  const raw=empty()
+  const placed=goals.flatMap(goal=>draw(raw,goal).parts.map(p=>[p.designator,p.lcsc]))
+  const bom=lesson.steps.modules.flatMap(m=>m.bom)
+  assert.equal(bom.length,8)
+  const expected=bom.flatMap(({ref,count,lcsc,name})=>{
+    const refs=ref.split('、')
+    assert.equal(refs.length,count)
+    if(lcsc==='C14663') assert.match(name,/100 nF/)
+    return refs.map(id=>[id,lcsc])
+  })
+  assert.deepEqual(placed.map(([id])=>id).sort(),['C1','C2','C3','C6','D1','J2','R1','R2','SW1','U1'])
+  assert.deepEqual(placed.sort(),expected.sort())
 })
 test('已通过只返回空计划',()=>{
   for(const goal of goals) {

@@ -126,19 +126,35 @@ export function reduce(s:State,event:unknown):State {
 }
 
 const keywords = [/主控|STM32|U1/i,/电源|供电|3V3/i,/去耦|电容/,/灯|LED/i,/限流|电阻/,/启动|BOOT/i,/复位|NRST/i,/下载|SWD/i]
+function explanation(id:z.infer<typeof rule>) {
+  const {title,why,steps:list,source} = steps.questions[id]
+  if (!source) return {title,why,steps:list,source:undefined}
+  const {doc,name} = lesson.manuals[source.manual]!
+  return {title,why,steps:list,source:{...source,doc,name}}
+}
+function summary(s:State) {
+  if (s.step!==1 || !ready(s)) return
+  const items = steps.needs.map(({options,lesson,note},i)=>{
+    const selected = s.choices[i]!
+    return {choice:options[selected]!,note:selected===lesson?undefined:note}
+  })
+  const plan = steps.needs.map(({options,lesson},i)=>options[lesson]+(i===0?'灯':''))
+  return {items,message:'第一课先按'+plan.join('、')+' 来做。'}
+}
 export function view(s:State) {
   const r = rounds[s.round]!
   const q = r.question
   const correct = s.answer===q.answer
   const match = r.intents.includes(s.intent) ? s.intent===r.intents[r.match] : keywords[s.round]!.test(s.intent)
-  const cards = s.step===2 ? steps.modules : s.step===5 ? topics(s.report).map(rule=>steps.questions[rule]) : []
+  const rules = s.step===5 ? topics(s.report) : []
+  const cards = s.step===2 ? steps.modules : rules.map(id=>steps.questions[id])
   const final = steps.explain
   const questions = s.step===1 ? steps.needs : cards
   const started = s.step===3
   const task = started && !['intent','ask','watch'].includes(s.phase)
   return {
     step:s.step,finished:s.step===8,ready:ready(s),scanned:s.scanned,lastOpened:s.opened.at(-1),
-    message:s.message,report:s.report,
+    message:s.message,report:s.report,summary:summary(s),
     explain:s.step>=7 && s.report?.issues.length===0 ? {
       text:final.text,options:final.options,feedback:s.answer===null ? undefined :
         s.answer===final.answer ? '答对了！'+final.right : final.wrong
@@ -146,11 +162,16 @@ export function view(s:State) {
     opened:s.opened,
     cards:questions.map((c,i)=>{
       const card = cards[i]
+      const answered = s.choices[i]!=null
+      const id = rules[i]
+      const info = answered && id ? explanation(id) : undefined
       const opened = s.opened.includes(i)
       const show = s.step===1 || s.step===5 || s.step===2 && opened
       return {title:card?.title,detail:opened ? card?.detail : undefined,
         text:show?c.text:undefined,options:show?c.options:[],selected:s.choices[i],
-        feedback:!card || s.choices[i]==null ? undefined :
+        bom:answered && s.step===2 ? steps.modules[i]!.bom : undefined,
+        why:info?.why,steps:info?.steps,source:info?.source,calculator:answered && id==='R01',
+        feedback:!card || !answered ? undefined :
           (s.choices[i]===card.answer ? '答对了！' : '再想想，答案是「'+card.options[card.answer]+'」。')+(s.step===5?card.detail:'')}
     }),
     completed:s.completed.map((mode,i)=>({mode,title:rounds[i]!.title})),
@@ -160,6 +181,8 @@ export function view(s:State) {
       question:s.intent ? {text:q.text,options:q.options,selected:s.answer,
         feedback:s.answer===null?undefined:correct?'猜对了！'+q.right:q.wrong}:undefined,
       watch:s.answer!==null?r.watch:undefined,task:task?r.task:undefined,
+      card:s.answer!==null && r.card ? explanation(r.card) : undefined,
+      calculator:s.answer!==null && r.goal==='resistor',
       hints:r.hints.slice(0,s.hints),help:s.phase==='help'?r.hints[0]:undefined,
       demo:s.demo && s.phase!=='passed',canDemo:drawing(s),drawing:drawing(s),
       message:s.phase==='check'?'正在看你画…':s.message,quiet:s.quiet && drawing(s),

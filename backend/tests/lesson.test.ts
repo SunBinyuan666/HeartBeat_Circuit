@@ -3,11 +3,12 @@ import {test} from 'node:test'
 import {saved} from '../src/lesson/protocol.ts'
 import {EdaAdapter} from '../src/eda/adapter.ts'
 import {readCircuit} from '../src/eda/scripts.ts'
+import {ledCurrent} from '../src/lesson/calculator.ts'
 import {lesson,schema} from '../src/lesson/content.ts'
 import {goals} from '../src/lesson/goals.ts'
 import {checked,initial,progress,reduce,view} from '../src/lesson/engine.ts'
 
-test('八回合配置和示例内容严格校验',()=>{
+test('八回合配置和第一课内容严格校验',()=>{
   assert.deepEqual(lesson.rounds.map(r=>r.goal),goals)
   for (const mutate of [
     (d:typeof lesson)=>d.rounds.pop(),
@@ -15,8 +16,24 @@ test('八回合配置和示例内容严格校验',()=>{
     (d:typeof lesson)=>d.rounds[0]!.question.answer=3,
     (d:typeof lesson)=>d.rounds[0]!.match=2,
     (d:typeof lesson)=>d.rounds[0]!.hints.pop(),
+    (d:typeof lesson)=>Object.assign(d.rounds[1]!,{card:'R09'}),
+    (d:typeof lesson)=>d.steps.needs[0]!.lesson=2,
+    (d:typeof lesson)=>d.steps.needs[1]!.note=' ',
     (d:typeof lesson)=>d.steps.modules.pop(),
     (d:typeof lesson)=>d.steps.modules[0]!.answer=2,
+    (d:typeof lesson)=>d.steps.modules[0]!.bom=[],
+    (d:typeof lesson)=>d.steps.modules[0]!.bom[0]!.count=1.5,
+    (d:typeof lesson)=>d.steps.modules[0]!.bom[0]!.lcsc='123',
+    (d:typeof lesson)=>d.manuals.hardware!.url='https://www.st.com.invalid/file',
+    (d:typeof lesson)=>d.manuals.datasheet!.url='http://www.st.com/file',
+    (d:typeof lesson)=>d.manuals.hardware!.doc='',
+    (d:typeof lesson)=>d.steps.questions.DRC.why='',
+    (d:typeof lesson)=>d.steps.questions.R01.steps=[],
+    (d:typeof lesson)=>d.steps.questions.R01.source!.page=0,
+    (d:typeof lesson)=>d.steps.questions.R01.source!.page=1.5,
+    (d:typeof lesson)=>d.steps.questions.R01.source!.manual='constructor',
+    (d:typeof lesson)=>d.steps.questions.R01.source!.means='',
+    (d:typeof lesson)=>delete d.steps.questions.R08.source,
     (d:typeof lesson)=>Object.assign(d.steps.questions.R01,{extra:1})
   ]) {
     const copy=structuredClone(lesson)
@@ -55,13 +72,32 @@ test('原理图和页的名称优先取页面信息，缺失才回退到标题�
   })
   assert.deepEqual(names,[['新图','新页'],['新图','旧页'],['旧图','旧页']])
 })
-test('方案和问题卡的小问题给出对错，答错也能继续',()=>{
-  let s=[0,1,2].reduce((s,index)=>reduce(s,{type:'choose',index,value:0}),initial())
+test('三项选齐才显示摘要，只说明不同的选择，下一步不保留需求',()=>{
+  let s=initial()
+  for(const [index,value] of [1,0,1].entries()){
+    assert.equal(view(s).summary,undefined)
+    s=reduce(s,{type:'choose',index,value})
+  }
+  const summary=view(s).summary!
+  assert.deepEqual(summary.items.map(v=>v.choice),['两盏','外接 3.3 V','串口'])
+  assert.deepEqual(summary.items.map(v=>v.note),[lesson.steps.needs[0]!.note,undefined,lesson.steps.needs[2]!.note])
+  assert.match(summary.message,/第一课先按一盏灯、外接 3.3 V、SWD 来做/)
+  s=reduce(s,{type:'choose',index:0,value:0})
+  assert.equal(view(s).summary!.items[0]!.note,undefined)
   assert.equal(view(s).cards[0]!.feedback,undefined)
-  s=reduce(reduce(s,{type:'next'}),{type:'open',index:0})
-  assert.equal(view(s).cards[0]!.feedback,undefined)
-  assert.match(view(reduce(s,{type:'choose',index:0,value:0})).cards[0]!.feedback!,/再想想.*不能/)
-  assert.equal(view(reduce(s,{type:'choose',index:0,value:1})).cards[0]!.feedback,'答对了！')
+  s=reduce(s,{type:'next'})
+  assert.equal(view(s).summary,undefined)
+  for(const [index,item] of lesson.steps.modules.entries()){
+    s=reduce(s,{type:'open',index})
+    assert.equal(view(s).cards[index]!.bom,undefined)
+    s=reduce(s,{type:'choose',index,value:1-item.answer})
+    const card=view(s).cards[index]!
+    assert.deepEqual(card.bom,item.bom)
+    assert.ok(card.feedback!.includes('再想想，答案是「'+item.options[item.answer]+'」'))
+    s=reduce(s,{type:'choose',index,value:item.answer})
+    assert.equal(view(s).cards[index]!.feedback,'答对了！')
+  }
+  assert.equal(view(s).cards.flatMap(c=>c.bom!).length,8)
 })
 
 function start(){
@@ -86,11 +122,80 @@ function draw(s=start()){
   s=reduce(s,{type:'intent',text:'先玩一下'})
   assert.equal(view(s).round?.question?.feedback,undefined)
   assert.equal(view(s).round?.task,undefined)
+  assert.equal(view(s).round?.card,undefined)
+  assert.equal(view(s).round?.calculator,false)
   s=reduce(s,{type:'answer',value:1})
   assert.equal(reduce(s,{type:'answer',value:2}),s)
   assert.equal(s.phase,'watch')
+  const {card,calculator}=view(s).round!
+  const r=lesson.rounds[s.round]!
+  assert.equal(calculator,r.goal==='resistor')
+  if(r.card){
+    const {title,why,steps,source}=lesson.steps.questions[r.card]
+    const {doc,name}=lesson.manuals[source!.manual]!
+    assert.deepEqual(card,{title,why,steps,source:{...source,doc,name}})
+  } else assert.equal(card,undefined)
   return reduce(s,{type:'draw'})
 }
+test('第一级提示不直接给阻值和网络名',()=>{
+  for(const r of lesson.rounds) assert.doesNotMatch(r.hints[0]!,/Ω|GND|3V3|LED_A|\d+\s*(?:欧|nF)/i)
+})
+test('第 5 步按规则去重，旧存档恢复后答过的卡才有讲解，DRC 无手册',()=>{
+  const issues=(['R01','DRC','R01','R04'] as const).map(rule=>({rule,id:rule,title:rule,message:'',primitiveIds:[]}))
+  const state={...initial(),step:5,round:7,completed:Array(8).fill('independent'),choices:[null,0,1],
+    report:{at:1,warnings:0,issues}}
+  const old={version:2,projectId:'p',projectName:'板',state}
+  const s=saved.parse(old).state
+  assert.deepEqual(s,state)
+  const cards=view(s).cards
+  assert.equal(cards.length,3)
+  const [first,drc,crystal]=cards
+  assert.equal(first!.calculator,false)
+  for(const field of ['why','steps','source','feedback'] as const) assert.equal(first![field],undefined)
+  assert.equal(drc!.source,undefined)
+  assert.equal(drc!.why,lesson.steps.questions.DRC.why)
+  assert.equal(crystal!.source!.doc,lesson.manuals.hardware!.doc)
+  assert.equal(crystal!.calculator,false)
+  const answered=view(reduce(s,{type:'choose',index:0,value:1})).cards[0]!
+  const q=lesson.steps.questions.R01
+  assert.equal(answered.why,q.why)
+  assert.deepEqual(answered.steps,q.steps)
+  assert.ok(answered.feedback!.endsWith(q.detail))
+  assert.equal(answered.calculator,true)
+  assert.equal(answered.source!.page,64)
+})
+test('限流计算保留精度，教材中两处电流与显示一致',()=>{
+  for(const [value,ohms] of [['680',680],[' ６８０Ω ',680],['680 欧',680],['1k',1000],['1kΩ',1000],['1.5 K',1500]] as const){
+    const result=ledCurrent(value)
+    assert.ok(result.ok)
+    assert.equal(result.ohms,ohms)
+    assert.equal(result.milliamps,1300/ohms)
+    if(ohms===1000) assert.equal(result.milliamps.toFixed(2),'1.30')
+  }
+  const result=ledCurrent('680')
+  assert.ok(result.ok)
+  const current=result.milliamps.toFixed(2)
+  assert.equal(current,'1.91')
+  for(const q of [lesson.steps.questions.R01,lesson.steps.questions.R05])
+    assert.ok(q.steps.some(line=>line.includes(current+' mA')))
+})
+test('限流计算拒绝无效输入，按原始电流分档，亮度不超界',()=>{
+  for(const [value,message] of [['  ',/^先填一个阻值$/],['0Ω',/等于没装.*过大.*不能这样接/],
+    ['-1k',/负/],['680abc',/数字/],['Infinity',/无穷大/],['∞',/无穷大/],['9'.repeat(400),/范围/]] as const){
+    const result=ledCurrent(value)
+    assert.ok(!result.ok)
+    assert.match(result.message,message)
+  }
+  let level=1
+  for(const [value,message] of [[100,/超出.*64 页 ±8 mA/],[162.49,/超出/],[162.5,/偏亮.*费电/],
+    [1300/3.94,/偏亮/],[330,/合适/],[1300,/合适/],[1301,/偏暗/],[10000,/偏暗/]] as const){
+    const result=ledCurrent(String(value))
+    assert.ok(result.ok)
+    assert.match(result.message,message)
+    assert.ok(result.level>0 && result.level<=level)
+    level=result.level
+  }
+})
 function check(s:ReturnType<typeof initial>,result:unknown){
   const args={round:s.round,token:s.token+1}
   const pending=reduce(s,{type:'check',...args})

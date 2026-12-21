@@ -19,6 +19,7 @@
     "m0:7": "node probes/m0-7-drc.ts",
     "m0:8": "node probes/m0-8-xiaoxin.ts",
     "m4": "node probes/m4-xiaoxin.ts",
+    "m5:quotes": "node probes/m5-quotes.ts",
     "m6": "node probes/m6-demo.ts"
   },
   "dependencies": {
