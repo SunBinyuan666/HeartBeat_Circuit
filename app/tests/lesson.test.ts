@@ -59,7 +59,7 @@ test('首页走到完成，错误三次提示，重启续学，档案保留', as
           await Promise.resolve()
         }
         expect(snap().current?.round?.phase).toBe('help')
-        send('demo')
+        expect(snap().current?.round?.canDemo).toBe(true)
         board = good
       }
       send('manual')

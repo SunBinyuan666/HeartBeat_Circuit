@@ -1,13 +1,27 @@
 import { readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { buildCircuit, type Circuit, type RawCircuit } from '../../../backend/src/circuit.ts'
-import { drcIssues, type EdaAdapter } from '../../../backend/src/eda/adapter.ts'
+import { drcIssues, type EdaAdapter, type Undo } from '../../../backend/src/eda/adapter.ts'
 import { lesson } from '../../../backend/src/lesson/content.ts'
 import { checked, drawing, initial, reduce, view } from '../../../backend/src/lesson/engine.ts'
 import { checkGoal } from '../../../backend/src/lesson/goals.ts'
 import { command, type Saved, saved } from '../../../backend/src/lesson/protocol.ts'
 import { type Cache, runRules } from '../../../backend/src/rules.ts'
-import type { EdaStatus, Settings } from '../shared/types'
+import type { DemoAction, EdaStatus, Settings } from '../shared/types'
+import { type DemoEditor, drawRound, keptText, prepare } from './demo'
+
+const demoCommand = command.pick({ revision: true })
+const saveTip = '图还没保存，满意就按 Ctrl+S'
+const stopped = `已停止自动演示。${saveTip}`
+type Job = {
+  kind: 'demo' | 'auto' | 'undo' | 'opening'
+  since: number
+  abort: AbortController
+  stopping: boolean
+  writing: boolean
+  target?: string
+  auto?: boolean
+}
 
 export function storage(dir: string) {
   const file = join(dir, 'lesson.json')
@@ -33,12 +47,13 @@ export function storage(dir: string) {
   }
 }
 
-export function controller(
+export function controller<T = Undo>(
   store: ReturnType<typeof storage>,
   read: () => Promise<RawCircuit>,
   publish: () => void,
   now = Date.now,
   drc?: EdaAdapter['runDrc'],
+  editor?: DemoEditor<T>,
 ) {
   let data = store.load()
   if (data?.state.phase === 'check') data.state.phase = 'draw'
@@ -59,10 +74,13 @@ export function controller(
   let circuit: Circuit | undefined
   let conclusion = data?.state.message ?? ''
   let scanError = ''
+  let notice = ''
+  let job: Job | undefined
+  const history: { before: Saved['state']; auto: boolean; items: T[] }[] = []
   const matches = () => !!projectId && projectId === data?.projectId
-  const enabled = () => active && matches() && data && drawing(data.state)
+  const enabled = () => !job && active && matches() && data && drawing(data.state)
   function material() {
-    return active && matches() && data
+    return !job && active && matches() && data
       ? { projectId: data.projectId, state: data.state, circuit, conclusion }
       : null
   }
@@ -87,12 +105,17 @@ export function controller(
   }
   function snapshot() {
     const current = data ? view(data.state) : null
+    const last = history.at(-1)
+    const single = last && !last.auto && current?.step === 3 && data?.state.round === last.before.round
     return {
       nextCheckAt,
       lesson: {
         revision,
         confirming,
-        error: error || scanError,
+        error: [error, scanError].filter(Boolean).join(' '),
+        notice,
+        busy: job && { kind: job.kind, since: job.since, stopping: job.stopping },
+        undo: last ? (single ? '撤销这次示范' : '撤销自动画的内容') : '',
         checking,
         report: current?.report,
         project: data?.projectName,
@@ -109,10 +132,21 @@ export function controller(
     if (id === projectId) return
     circuit = undefined
     checking = false
+    history.length = 0
+    cache = undefined
+    if (job && job.kind !== 'opening') {
+      job.abort.abort()
+      job = undefined
+      notice = '工程已切换或断开，操作已中止，请检查原工程。'
+    } else if (id && data?.projectId !== id) notice = ''
     scanError = ''
     projectId = id
     generation++
     queued = false
+    if (job?.kind === 'opening') {
+      opened()
+      return
+    }
     if (data?.state.phase === 'check') {
       data.state.phase = data.state.count >= 3 ? 'help' : 'draw'
       update(true)
@@ -147,7 +181,7 @@ export function controller(
     if (again) trigger()
   }
   function trigger(quiet = false) {
-    if (!active || !matches() || !data) return
+    if (job || !active || !matches() || !data) return
     if (data.state.phase === 'check') {
       queued = true
       return
@@ -162,9 +196,151 @@ export function controller(
       .then((parts) => complete(id, now() >= deadline ? null : parts, quiet))
       .catch(() => complete(id, null, false))
   }
+  function begin(kind: Job['kind']) {
+    scanError = notice = ''
+    queued = false
+    const run: Job = {
+      kind,
+      since: now(),
+      abort: new AbortController(),
+      stopping: false,
+      writing: false,
+    }
+    job = run
+    return run
+  }
+  function finish(message = '', failure = '') {
+    job?.abort.abort()
+    job = undefined
+    notice = message
+    scanError = failure
+    update(true)
+  }
+  function resetCourse(id: string) {
+    history.length = 0
+    cache = circuit = undefined
+    conclusion = notice = scanError = ''
+    data = { version: 2, projectId: id, projectName, state: initial() }
+    active = true
+    confirming = false
+  }
+  function opened() {
+    if (job?.kind !== 'opening') return
+    if (now() - job.since >= 75000) return finish('', '打开嘉立创超时，请切到练习工程窗口或重新尝试。')
+    if (!projectId || job.target !== projectId) return
+    const auto = job.auto
+    resetCourse(projectId)
+    if (auto) void runDemo(true)
+    else finish('练习工程已打开，可以自己画了。')
+  }
+  async function practice(auto: boolean) {
+    if (!editor || active || (data && !confirming)) return
+    const run = begin('opening')
+    run.auto = auto
+    update(true)
+    try {
+      const result = await editor.practice(run.abort.signal)
+      if (job !== run) return
+      run.target = result.projectId
+      opened()
+    } catch {
+      if (job === run) finish('', '没能打开练习工程，请检查文档目录权限和嘉立创连接后重试。')
+    }
+  }
+  function stop() {
+    if (!job || (job.kind !== 'auto' && job.kind !== 'opening')) return
+    if (job.writing) {
+      job.stopping = true
+      revision++
+      publish()
+      return
+    }
+    generation++
+    checking = false
+    finish(job.kind === 'opening' ? '已停止等待嘉立创。' : stopped)
+  }
+  async function runDemo(auto: boolean) {
+    if (!editor || !data || !matches()) return
+    const run = begin(auto ? 'auto' : 'demo')
+    const batch = { before: data.state, auto, items: [] as T[] }
+    let raw: RawCircuit | undefined
+    try {
+      while (job === run) {
+        if (auto) data.state = prepare(data.state)
+        if (data.state.step === 4) {
+          void scan()
+          return
+        }
+        if (!drawing(data.state)) return finish('', '请先进入画图阶段。')
+        const { round } = data.state
+        run.since = now()
+        update(true)
+        if (!raw) {
+          try {
+            raw = await read()
+          } catch {
+            throw Error('没读到图，请切回原理图页再试。')
+          }
+          if (job !== run) return
+          if (raw.projectId !== data.projectId) throw Error('工程已切换，示范已中止。')
+        }
+        run.writing = true
+        const drawn = await drawRound(editor, raw, round, run.abort.signal)
+        if (job !== run) return
+        run.writing = false
+        if (!batch.items.length) history.push(batch)
+        batch.items.push(drawn.undo)
+        raw = drawn.raw
+        circuit = drawn.graph
+        data.state = reduce(data.state, { type: 'demoed', round })
+        conclusion = data.state.message
+        if (!auto) return finish(saveTip)
+        if (run.stopping) return finish(stopped)
+        update()
+        await new Promise((resolve) => setTimeout(resolve, 600))
+      }
+    } catch (e) {
+      if (job === run)
+        finish(
+          batch.items.length ? saveTip : '',
+          e instanceof Error ? e.message : '示范失败，请再试一次。',
+        )
+    }
+  }
+  async function undoDemo() {
+    const batch = history.at(-1)
+    if (!editor || !data || !batch) return
+    const run = begin('undo')
+    update(true)
+    try {
+      // 适配器按倒序处理，传入时保持绘图顺序。
+      const { raw, kept } = await editor.undo(batch.items)
+      if (job !== run) return
+      if (raw.projectId !== data.projectId) throw Error()
+      circuit = buildCircuit(raw)
+      history.pop()
+      data.state = batch.auto ? batch.before : { ...batch.before, phase: 'draw' }
+      conclusion = data.state.message
+      cache = undefined
+      finish(`已撤销。${keptText(kept)}`)
+    } catch {
+      if (job === run) finish('', '撤销未完成，请检查原图后重试。')
+    }
+  }
+  function demo(action: DemoAction, input: unknown) {
+    if (demoCommand.safeParse(input).data?.revision !== revision) return
+    if (action === 'stopAuto') return stop()
+    if (job || checking || data?.state.phase === 'check') return
+    if (action === 'practice' || action === 'practiceAuto')
+      return void practice(action === 'practiceAuto')
+    if (!active || !data || !matches()) return
+    if (action === 'auto' && data.state.step <= 3) void runDemo(true)
+    if (action === 'undoDemo') void undoDemo()
+  }
   function fail(message: string) {
     generation++
     checking = false
+    if (job?.kind === 'auto') return finish(saveTip, message)
     scanError = message
     revision++
     publish()
@@ -172,7 +348,7 @@ export function controller(
   async function scan() {
     if (!data || checking) return
     checking = true
-    scanError = ''
+    scanError = notice = ''
     const id = ++generation
     deadline = now() + 15000
     revision++
@@ -194,6 +370,12 @@ export function controller(
         issues: [...result.issues, ...extra.issues],
       })
       checking = false
+      if (job?.kind === 'auto') {
+        if (data.state.report?.issues.length)
+          return finish(`整图检查发现问题，自动演示已停下，请逐项查看。${saveTip}`)
+        data.state = reduce(data.state, { type: 'answer', value: lesson.steps.explain.answer })
+        return finish(saveTip)
+      }
       update()
     } catch (e) {
       if (id === generation)
@@ -205,13 +387,14 @@ export function controller(
     }
   }
   function tick() {
+    if (job?.kind === 'opening') return opened()
     if (checking && now() >= deadline) return fail('检查超时，请再试一次。')
     if (data?.state.phase === 'check' && now() >= deadline) complete(generation, null, false)
     else if (nextCheckAt !== null && now() >= nextCheckAt) trigger(true)
   }
   function dispatch(input: unknown) {
     const event = command.safeParse(input).data
-    if (!event) return
+    if (!event || job) return
     const e = event.action
     if (
       event.revision !== revision &&
@@ -223,11 +406,7 @@ export function controller(
       else if (e.type === 'cancel' && confirming) confirming = false
       else if (e.type === 'resume' && data && !confirming) active = true
       else if (projectId && ((e.type === 'start' && !data) || (e.type === 'confirm' && confirming))) {
-        data = { version: 2, projectId, projectName, state: initial() }
-        conclusion = ''
-        circuit = undefined
-        active = true
-        confirming = false
+        resetCourse(projectId)
       } else return
       update(true)
       return
@@ -254,7 +433,14 @@ export function controller(
       void scan()
       return
     }
-    if (e.type === 'manual') return trigger()
+    if (e.type === 'demo') {
+      if (drawing(data.state)) void runDemo(false)
+      return
+    }
+    if (e.type === 'manual') {
+      scanError = notice = ''
+      return trigger()
+    }
     const before = drawing(data.state)
     const next = reduce(data.state, e)
     if (next === data.state) return
@@ -266,9 +452,10 @@ export function controller(
       const matches = view(next).round?.reply === view({ ...next, intent: correct }).round?.reply
       next.intent = matches ? correct : round.intents[round.match === 0 ? 1 : 0]
     }
+    scanError = notice = ''
     data.state = next
     update(before !== drawing(next))
     if (e.type === 'intent' || e.type === 'hint') return e
   }
-  return { snapshot, material, dispatch, connect, setInterval, tick, save: () => trigger() }
+  return { snapshot, material, dispatch, demo, connect, setInterval, tick, save: () => trigger() }
 }

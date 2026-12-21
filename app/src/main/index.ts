@@ -1,13 +1,15 @@
 import { spawn } from 'node:child_process'
 import { statSync } from 'node:fs'
-import { isAbsolute, join } from 'node:path'
+import { basename, isAbsolute, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { app, BrowserWindow, ipcMain, type Rectangle, safeStorage, screen } from 'electron'
 import { createProvider } from '../../../backend/src/ai/provider.ts'
 import { classifyDrc, type EdaAdapter } from '../../../backend/src/eda/adapter.ts'
-import type { EdaStatus, State } from '../shared/types'
+import { createPractice, openPractice } from '../../../backend/src/eda/practice.ts'
+import { demoActions, type EdaStatus, type State } from '../shared/types'
 import { monitor } from './eda-monitor'
 import { fakeAI } from './fake-ai'
+import { fakeEda } from './fake-eda'
 import { keys } from './keys'
 import { dock } from './layout'
 import { controller, storage } from './lesson'
@@ -43,29 +45,50 @@ function launch() {
 function start() {
   const file = join(app.getPath('userData'), 'settings.json')
   const vault = keys(app.getPath('userData'), safeStorage)
-  let read: EdaAdapter['readCircuit'] | undefined, drc: EdaAdapter['runDrc'] | undefined
-  const course = controller(
-    storage(app.getPath('userData')),
-    async () => {
-      if (fake) {
-        if (process.env.XINDONG_SLOW_READ === '1')
-          await new Promise((resolve) => setTimeout(resolve, 800))
-        return {
-          ...JSON.parse(process.env.XINDONG_FAKE_CIRCUIT ?? '{"pages":[]}'),
-          projectId: 'fake',
-        }
-      }
-      if (!read) throw Error()
-      return read()
-    },
-    send,
-    Date.now,
-    async () => {
-      if (fake) return classifyDrc(JSON.parse(process.env.XINDONG_FAKE_DRC ?? '[]'))
-      if (!drc) throw Error()
-      return drc()
-    },
-  )
+  let adapter: Partial<Pick<EdaAdapter, 'readCircuit' | 'runDrc' | 'draw' | 'undo'>> = {}
+  const board = fake ? fakeEda() : undefined
+  const store = storage(app.getPath('userData'))
+  const course = board
+    ? controller(
+        store,
+        board.readCircuit,
+        send,
+        Date.now,
+        async () => classifyDrc(JSON.parse(process.env.XINDONG_FAKE_DRC ?? '[]')),
+        board,
+      )
+    : controller(
+        store,
+        async () => {
+          if (!adapter.readCircuit) throw Error()
+          return adapter.readCircuit()
+        },
+        send,
+        Date.now,
+        async () => {
+          if (!adapter.runDrc) throw Error()
+          return adapter.runDrc()
+        },
+        {
+          async practice(signal) {
+            const parent =
+              (!app.isPackaged && process.env.XINDONG_PRACTICE_DIR) ||
+              join(app.getPath('documents'), '芯动回路')
+            const path = await createPractice(parent)
+            console.info(`已新建练习工程 · ${basename(path, '.eprj3')}`)
+            signal.throwIfAborted()
+            return openPractice(path)
+          },
+          async draw(projectId, plan) {
+            if (!adapter.draw) throw Error('嘉立创未连接')
+            return adapter.draw(projectId, plan)
+          },
+          async undo(items) {
+            if (!adapter.undo) throw Error()
+            return adapter.undo(items)
+          },
+        },
+      )
   const talk = conversation(course.material, send, (vendor) => {
     const key = vendor === 'codex' ? undefined : vault.read(vendor)
     if (vendor !== 'codex' && !key) return async () => ({ ok: false, reason: 'auth' })
@@ -123,6 +146,7 @@ function start() {
   }
   function send() {
     Object.assign(state, course.snapshot())
+    if (state.lesson.busy) talk.stopTest()
     state.messages = talk.snapshot()
     if (!win.isDestroyed()) web.send('state', state)
   }
@@ -140,9 +164,8 @@ function start() {
     undefined,
     Date.now,
     course.save,
-    (adapter) => {
-      read = adapter.readCircuit?.bind(adapter)
-      drc = adapter.runDrc?.bind(adapter)
+    (current) => {
+      adapter = current
     },
   )
   let hidden = false,
@@ -205,20 +228,8 @@ function start() {
     front = active ? id : 0
   }
   function tick() {
-    if (fake) {
-      const s = process.env.XINDONG_FAKE_STATUS
-      status(
-        s === 'red'
-          ? { kind: 'disconnected', reason: 'not_running' }
-          : {
-              kind: 'connected',
-              version: '4.1.128',
-              project: '点灯板',
-              projectId: 'fake',
-              page: 'P1',
-              unsaved: s === 'orange',
-            },
-      )
+    if (board) {
+      status(board.status())
     } else {
       if (ticks++ % 5 === 0) target = native.topWindow(target?.id)
       void poll()
@@ -269,6 +280,11 @@ function start() {
       if (trusted(event, args)) run()
     })
   }
+  for (const action of demoActions) {
+    ipcMain.on(`demo:${action}`, (e, ...args) => {
+      if (trusted(e, args, 1)) course.demo(action, args[0])
+    })
+  }
   ipcMain.on('lesson', (e, ...args) => {
     if (!trusted(e, args, 1)) return
     const action = course.dispatch(args[0])
@@ -296,7 +312,8 @@ function start() {
     })
   }
   ipcMain.handle('testAI', (e, ...args) => {
-    if (!trusted(e, args) || (state.settings.ai !== 'codex' && !state.hasKey)) return null
+    if (!trusted(e, args) || state.lesson.busy || (state.settings.ai !== 'codex' && !state.hasKey))
+      return null
     return talk.test()
   })
   ipcMain.handle('read', (e, ...args) => {

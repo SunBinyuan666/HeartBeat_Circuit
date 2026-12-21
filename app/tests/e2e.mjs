@@ -19,6 +19,10 @@ async function start() {
       ...process.env,
       XINDONG_FAKE_EDA: '1',
       XINDONG_FAKE_AI: '',
+      XINDONG_FAKE_DRAW_ERROR: '',
+      XINDONG_FAKE_CIRCUIT: '',
+      XINDONG_FAKE_DRC: '[]',
+      XINDONG_SLOW_READ: '0',
       XINDONG_USER_DATA: data,
       XINDONG_FAKE_STATUS: 'green',
     },
@@ -29,7 +33,7 @@ async function start() {
   await page.getByText('嘉立创已连接 · 点灯板').waitFor()
 }
 const button = (name) => page.getByRole('button', { name, exact: true })
-const shot = (name) => page.screenshot({ path: join('.artifacts', `m4-${name}.png`) })
+const shot = (name) => page.screenshot({ path: join('.artifacts', `m6-${name}.png`) })
 const click = async (name) => button(name).click()
 const picture = shot
 const answer = { reply: '先看看芯片的完整型号吧！', emotion: 'happy', action: 'give_hint' }
@@ -272,6 +276,33 @@ try {
   await page.getByText(`提示 2/3 · ${content.rounds[0].hints[1]}`).waitFor()
   assert.deepEqual(await page.evaluate(async () => (await window.panel.read()).messages), [])
   await narrow('preset-360')
+  assert.ok(await button('示范这一步').isEnabled())
+  await app.evaluate(() => {
+    process.env.XINDONG_SLOW_READ = '1'
+  })
+  await click('示范这一步')
+  await page.getByText('小芯正在画…').waitFor()
+  assert.ok(await button('示范这一步').isDisabled())
+  await shot('drawing')
+  await page.getByText(/示范完成，元件和接线都对了/).waitFor()
+  await shot('demo')
+  await click('撤销这次示范')
+  await page.getByText('已撤销。').waitFor()
+  await button('示范这一步').waitFor()
+  assert.equal(
+    await app.evaluate(() => JSON.parse(process.env.XINDONG_FAKE_CIRCUIT).pages[0].parts.length),
+    0,
+  )
+  await app.evaluate(() => {
+    process.env.XINDONG_SLOW_READ = '0'
+    process.env.XINDONG_FAKE_DRAW_ERROR = '1'
+  })
+  await click('示范这一步')
+  await page.getByText('没画成，图已恢复原样').waitFor()
+  await narrow('demo-failed-360')
+  await app.evaluate(() => {
+    delete process.env.XINDONG_FAKE_DRAW_ERROR
+  })
   const wrong = structuredClone(fixture.raw)
   wrong.pages[0].parts.find((p) => p.designator === 'U1').name = 'STM32F407'
   await setCircuit(wrong)
@@ -299,8 +330,7 @@ try {
     }
     if (i === 1) await picture('wrong')
   }
-  assert.ok(await button('示范这一步 · 还没开放').isDisabled())
-  assert.equal(await page.getByText('「示范这一步」还在做', { exact: false }).count(), 0)
+  assert.ok(await button('示范这一步').isEnabled())
   await picture('help')
   await setCircuit(fixture.raw)
   await click('帮我看看')
@@ -408,6 +438,43 @@ try {
   await click(final.options[0])
   await page.getByText(final.wrong).waitFor()
   await picture('direct')
+
+  await app.close()
+  await start()
+  await click('重新开始')
+  await narrow('practice-dark-360')
+  await click('新建练习工程并自动演示')
+  await page.getByText('自动演示 3/8 · 去耦电容').waitFor()
+  await shot('auto')
+  await page.getByText('第一课完成 · 检查通过').waitFor({ timeout: 15000 })
+  await page.getByText('图还没保存，满意就按 Ctrl+S').waitFor()
+  assert.deepEqual(await page.evaluate(async () => (await window.panel.read()).messages), [])
+  await narrow('auto-done-360')
+  await click('展开')
+  await click('学习档案')
+  await page.getByText(/下载口 · 看示范完成/).waitFor()
+  assert.equal(await page.getByText(/看示范完成/).count(), 8)
+  await shot('auto-archive')
+  await click('收起')
+  await click('撤销自动画的内容')
+  await button('确认选择').waitFor()
+  const drawn = () => app.evaluate(() => JSON.parse(process.env.XINDONG_FAKE_CIRCUIT).pages[0])
+  assert.deepEqual(await drawn(), { id: 'P1', parts: [], ports: [], wires: [] })
+  await click('设置')
+  await page.getByLabel('主题').selectOption('light')
+  await page.locator('main[data-theme=light]').waitFor()
+  await click('返回')
+  await click('自动画完剩下的')
+  await page.getByText('自动演示 2/8 · 接电源').waitFor()
+  await click('停止')
+  await page.getByText(/已停止自动演示/).waitFor()
+  await button('下一回合').waitFor()
+  assert.equal((await drawn()).parts.length, 1)
+  assert.equal(await page.evaluate(async () => (await window.panel.read()).lesson.completed.length), 2)
+  await narrow('auto-stopped-light-360')
+  await click('撤销自动画的内容')
+  await button('确认选择').waitFor()
+  assert.equal((await drawn()).parts.length, 0)
 } finally {
   await app?.close()
   await rm(data, { recursive: true, force: true, maxRetries: 3 })

@@ -41,7 +41,10 @@ export type State = ReturnType<ReturnType<typeof controller>['snapshot']> & {
   paused: boolean
   overlap: boolean
 }
+export const demoActions = ['auto', 'stopAuto', 'undoDemo', 'practice', 'practiceAuto'] as const
+export type DemoAction = (typeof demoActions)[number]
 export type Panel = {
+  demo: (action: DemoAction, revision: number) => void
   ask: (text: string) => void
   stop: () => void
   retry: (id: number) => void

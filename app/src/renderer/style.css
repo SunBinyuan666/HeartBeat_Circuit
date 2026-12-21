@@ -268,6 +268,45 @@ svg {
   padding: 4px 7px;
 }
 
+.practice,
+.demo-options {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.practice {
+  margin-bottom: 10px;
+}
+.practice button {
+  width: 100%;
+}
+.practice button:where(:first-child) {
+  background: var(--copper);
+  color: var(--bg);
+  font-weight: bold;
+}
+.demo-options {
+  margin-top: 10px;
+}
+.demo-options button {
+  flex: 1 0 auto;
+  padding-inline: 6px;
+}
+.demo {
+  color: var(--muted);
+  font-size: 13px;
+}
+.demo strong {
+  color: var(--green);
+  font-size: 15px;
+}
+.demo button {
+  flex-shrink: 0;
+  color: var(--ink);
+}
+.action [role="alert"] {
+  color: var(--red);
+}
 .action small {
   display: block;
   text-align: center;

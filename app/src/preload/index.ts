@@ -9,6 +9,7 @@ const api: Panel = {
   clearKey: (vendor) => ipc.invoke('clearKey', vendor),
   testAI: () => ipc.invoke('testAI'),
   stopTest: () => ipc.send('stopTest'),
+  demo: (action, revision) => ipc.send(`demo:${action}`, { revision }),
   lesson: (event) => ipc.send('lesson', event),
   read: () => ipc.invoke('read'),
   subscribe(listener) {

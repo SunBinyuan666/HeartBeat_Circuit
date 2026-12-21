@@ -1,7 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { Command } from '../../../backend/src/lesson/protocol.ts'
-import { choices, type EdaStatus, type Panel, type Settings, type State } from '../shared/types'
+import {
+  choices,
+  type DemoAction,
+  type EdaStatus,
+  type Panel,
+  type Settings,
+  type State,
+} from '../shared/types'
 import { AISettings, Chat, Messages } from './xiaoxin'
 import './style.css'
 
@@ -189,6 +196,46 @@ function Countdown({ at }: { at: number }) {
   return <small>下次检查还有 {Math.max(0, Math.ceil((at - now) / 1000))} 秒</small>
 }
 
+function DemoProgress({ state }: { state: State }) {
+  const { busy, current, checking, revision } = state.lesson
+  const [now, set] = useState(Date.now)
+  useEffect(() => {
+    const timer = setInterval(() => set(Date.now()), 500)
+    return () => clearInterval(timer)
+  }, [])
+  if (!busy) return null
+  const r = current?.round
+  const title =
+    busy.kind === 'opening'
+      ? '正在打开嘉立创…'
+      : busy.kind === 'undo'
+        ? '正在撤销…'
+        : busy.kind === 'demo'
+          ? '小芯正在画…'
+          : checking
+            ? '自动演示 8/8 · 正在检查整张图…'
+            : `自动演示 ${r?.number}/8 · ${r?.title}`
+  return (
+    <div className="row demo">
+      <div>
+        <strong role="status">{title}</strong>
+        <div>
+          {busy.stopping
+            ? '画完这一笔就停'
+            : r?.phase === 'passed' && busy.kind === 'auto'
+              ? '示范完成'
+              : `已用 ${Math.max(0, Math.floor((now - busy.since) / 1000))} 秒`}
+        </div>
+      </div>
+      {(busy.kind === 'auto' || busy.kind === 'opening') && (
+        <button type="button" disabled={busy.stopping} onClick={() => api.demo('stopAuto', revision)}>
+          停止
+        </button>
+      )}
+    </div>
+  )
+}
+
 function Lesson({ state, settings }: { state: State; settings: () => void }) {
   const {
     current: c,
@@ -199,12 +246,26 @@ function Lesson({ state, settings }: { state: State; settings: () => void }) {
     mismatch,
     project,
     error,
+    busy,
+    notice,
+    undo,
   } = state.lesson
   const r = c?.round
   const connected = state.status.kind === 'connected'
   const available = state.status.kind === 'connected' && !!state.status.projectId
   const paused = !available || mismatch
-  const online = state.settings.ai !== 'off'
+  const online = state.settings.ai !== 'off' && !busy
+  const locked = paused || !!busy
+  const actionArea = useRef<HTMLElement>(null)
+  const feedback = busy?.kind || error || notice
+  useEffect(() => {
+    if (feedback) actionArea.current?.scrollTo(0, 0)
+  }, [feedback])
+  const demoButton = (label: string, action: DemoAction, disabled = false) => (
+    <button type="button" disabled={disabled || !!busy} onClick={() => api.demo(action, revision)}>
+      {label}
+    </button>
+  )
   const intent = state.messages.find((m) => m.kind === 'intent')
   const emphasize = state.messages.at(-1)?.action === 'give_hint'
   const [draft, setDraft] = useState('')
@@ -265,10 +326,10 @@ function Lesson({ state, settings }: { state: State; settings: () => void }) {
             <>
               <p>一起点亮第一盏灯吧！</p>
               {project && <p>上次的工程 · {project}</p>}
-              <p>先打开一个空白工程来练习。自动新建练习工程还在做</p>
+              <p>可以新建练习工程，也可以用当前打开的工程。</p>
             </>
           ) : null}
-          <fieldset disabled={paused}>
+          <fieldset disabled={locked}>
             {c && !r && (
               <>
                 <p role="status">{c.explain && !c.finished ? '解释你的设计' : intro[c.step]}</p>
@@ -404,10 +465,13 @@ function Lesson({ state, settings }: { state: State; settings: () => void }) {
           <small>点灯电路 · 示意（不是你的图）</small>
           <Diagram />
           {r?.watch && <p>{r.watch}</p>}
-          {r?.phase === 'watch' && button('看完了，去画', { type: 'draw' }, paused)}
+          {r?.phase === 'watch' && button('看完了，去画', { type: 'draw' }, locked)}
         </section>
       </div>
-      <section className="action" aria-label="行动区">
+      <section className="action" aria-label="行动区" ref={actionArea}>
+        {busy && <DemoProgress state={state} />}
+        {error && <p role="alert">{error}</p>}
+        {notice && <p role="status">{notice}</p>}
         {state.overlap && (
           <div className="row warning">
             面板挡住了嘉立创右侧
@@ -416,8 +480,7 @@ function Lesson({ state, settings }: { state: State; settings: () => void }) {
             </button>
           </div>
         )}
-        {error && <p role="alert">{error}</p>}
-        {paused && (
+        {paused && !busy && (
           <div role="status" className="warning">
             {c ? '课程暂停。' : ''}
             {!connected ? (
@@ -432,7 +495,14 @@ function Lesson({ state, settings }: { state: State; settings: () => void }) {
             )}
           </div>
         )}
+        {!c && !busy && (!hasProgress || confirming) && (
+          <div className="practice">
+            {demoButton('新建练习工程并自动演示', 'practiceAuto')}
+            {demoButton('新建练习工程', 'practice')}
+          </div>
+        )}
         {!c &&
+          !busy &&
           (!hasProgress ? (
             button('开始第一课', { type: 'start' }, paused)
           ) : confirming ? (
@@ -449,7 +519,7 @@ function Lesson({ state, settings }: { state: State; settings: () => void }) {
               {button('重新开始', { type: 'restart' })}
             </div>
           ))}
-        <fieldset disabled={paused}>
+        <fieldset disabled={locked} hidden={!!busy && busy.kind !== 'demo'}>
           {c &&
             !r &&
             (checking ? (
@@ -492,21 +562,23 @@ function Lesson({ state, settings }: { state: State; settings: () => void }) {
                 <>
                   <div className="options">
                     {r.task && button('给个提示', { type: 'hint' }, !r.drawing || r.hints.length === 3)}
-                    {r.canDemo && (
-                      <button type="button" disabled>
-                        示范这一步 · 还没开放
-                      </button>
-                    )}
+                    {r.canDemo && button('示范这一步', { type: 'demo' })}
                     {button('帮我看看', { type: 'manual' }, !r.drawing)}
                   </div>
                   {state.nextCheckAt !== null ? (
                     <Countdown key={state.nextCheckAt} at={state.nextCheckAt} />
                   ) : (
-                    r.drawing && !paused && <small>只在保存时检查</small>
+                    r.drawing && !locked && <small>只在保存时检查</small>
                   )}
                 </>
               )}
             </>
+          )}
+          {c && (c.step <= 3 || undo) && (
+            <div className="demo-options">
+              {c.step <= 3 && demoButton('自动画完剩下的', 'auto', r?.phase === 'check')}
+              {undo && demoButton(undo, 'undoDemo', checking || r?.phase === 'check')}
+            </div>
           )}
           {online && c && c.step >= 3 && c.step <= 7 && !prompt && (
             <Chat
@@ -545,6 +617,7 @@ function App({ state }: { state: State }) {
         {!expanded && (
           <button
             type="button"
+            disabled={!!state.lesson.busy}
             aria-label={page === '设置' ? '返回' : '设置'}
             onClick={() => setPage(page === '设置' ? '原理图' : '设置')}
           >
@@ -566,7 +639,13 @@ function App({ state }: { state: State }) {
         {expanded && (
           <nav>
             {pages.map((p) => (
-              <button key={p} type="button" aria-pressed={p === page} onClick={() => setPage(p)}>
+              <button
+                key={p}
+                type="button"
+                disabled={!!state.lesson.busy}
+                aria-pressed={p === page}
+                onClick={() => setPage(p)}
+              >
                 {p}
               </button>
             ))}
@@ -581,7 +660,8 @@ function App({ state }: { state: State }) {
               state.lesson.completed.length ? (
                 state.lesson.completed.map(({ title, mode }, i) => (
                   <p key={title}>
-                    {i + 1}. {title} · {mode === 'hinted' ? '用了提示' : '独立完成'}
+                    {i + 1}. {title} ·{' '}
+                    {mode === 'demo' ? '看示范完成' : mode === 'hinted' ? '用了提示' : '独立完成'}
                   </p>
                 ))
               ) : (
