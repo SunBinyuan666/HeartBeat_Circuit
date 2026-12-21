@@ -259,3 +259,30 @@ if (kind === 'overlap') {
 await ensurePage()
 return true
 `
+
+export const readParts = `
+const projectId = (await eda.dmt_Project.getCurrentProjectInfo())?.uuid
+if (!projectId) return null
+const components = await eda.sch_PrimitiveComponent.getAll(undefined,true)
+const wires = await eda.sch_PrimitiveWire.getAll()
+if ((await eda.dmt_Project.getCurrentProjectInfo())?.uuid !== projectId) throw Error('工程已切换')
+const nets = new Set()
+function collect(p) {
+  const net = p.getState_Net?.()?.trim()
+  if (net) nets.add(net)
+}
+wires.forEach(collect)
+const parts = []
+for (const p of components) {
+  const type = p.getState_ComponentType?.() ?? null
+  if (type === 'sheet') continue
+  if (/^(power|ground|netflag)$/i.test(type)) collect(p)
+  const props = p.getState_OtherProperty?.() ?? {}
+  parts.push({primitiveId:p.getState_PrimitiveId?.() ?? '', type,
+    designator:p.getState_Designator?.() ?? null, name:p.getState_Component?.()?.name ?? null,
+    value:props.Value ?? null,
+    // LED 的型号名里常常没有 LED 字样，元件库的发光参数更可靠。
+    led:!!props['Illumination Color'] || /发光|LED/i.test([props.Description,props['LCSC Part Name']].join(' '))})
+}
+return {projectId,parts,nets:[...nets]}
+`

@@ -8,6 +8,12 @@ export type EditorStatus = {
   pageName:string|null; unsaved:boolean; unsavedTabs:string[]
 }
 
+export type Parts = {
+  projectId:string
+  parts:{primitiveId:string; type:string|null; designator:string|null; name:string|null; value:string|null; led:boolean}[]
+  nets:string[]
+}
+
 type Context = {
   projectId:string; projectName:string; documentType:number|null; documentId:string|null
   schematicName?:string; pageName?:string
@@ -32,10 +38,14 @@ export class EdaAdapter {
     this.cli = cli
   }
 
-  private async read<T>(code:string, args:object = {}) {
-    const result = await invoke<T>(this.id,code,args,30000,this.cli)
+  private async read<T>(code:string, args:object = {}, timeout=30000) {
+    const result = await invoke<T>(this.id,code,args,timeout,this.cli)
     if (result == null) throw new EdaError('NO_PROJECT','当前窗口未打开工程')
     return result
+  }
+
+  readParts():Promise<Parts> {
+    return this.read<Parts>(scripts.readParts,{},15000)
   }
 
   getContext() {
