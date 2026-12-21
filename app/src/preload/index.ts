@@ -19,6 +19,7 @@ const api: Panel = {
   },
   save: (settings) => ipc.invoke('save', settings),
   openEda: () => ipc.invoke('openEda'),
+  openManual: (key, page) => ipc.send('openManual', key, page),
   minimize: () => ipc.send('minimize'),
   toggle: () => ipc.send('toggle'),
   dock: () => ipc.send('dock'),

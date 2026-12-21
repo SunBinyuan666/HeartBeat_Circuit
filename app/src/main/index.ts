@@ -2,10 +2,11 @@ import { spawn } from 'node:child_process'
 import { statSync } from 'node:fs'
 import { basename, isAbsolute, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { app, BrowserWindow, ipcMain, type Rectangle, safeStorage, screen } from 'electron'
+import { app, BrowserWindow, ipcMain, type Rectangle, safeStorage, screen, shell } from 'electron'
 import { createProvider } from '../../../backend/src/ai/provider.ts'
 import { classifyDrc, type EdaAdapter } from '../../../backend/src/eda/adapter.ts'
 import { createPractice, openPractice } from '../../../backend/src/eda/practice.ts'
+import { lesson } from '../../../backend/src/lesson/content.ts'
 import { demoActions, type EdaStatus, type State } from '../shared/types'
 import { monitor } from './eda-monitor'
 import { fakeAI } from './fake-ai'
@@ -320,6 +321,18 @@ function start() {
     if (trusted(e, args)) return state
   })
   ipcMain.handle('openEda', (e, ...args) => trusted(e, args) && launch())
+  ipcMain.on('openManual', (e, ...args) => {
+    if (!trusted(e, args, 2)) return
+    const [key, page] = args
+    if (typeof key !== 'string' || !Object.hasOwn(lesson.manuals, key)) return
+    const cited = Object.values(lesson.steps.questions).some(
+      ({ source }) => source?.manual === key && source.page === page,
+    )
+    if (!cited) return
+    const target = `${lesson.manuals[key].url}#page=${page}`
+    if (fake) process.env.XINDONG_FAKE_MANUAL = target
+    else void shell.openExternal(target).catch(() => console.warn('未能打开手册'))
+  })
   ipcMain.handle('save', (e, ...args) => {
     if (!trusted(e, args, 1)) throw Error('无效请求')
     const previous = state.settings.ai

@@ -393,6 +393,112 @@ form,
 .action .options {
   margin-top: 10px;
 }
+.bom {
+  table-layout: fixed;
+  border-collapse: collapse;
+  width: 100%;
+  margin-top: 18px;
+  text-align: left;
+  font-size: 13px;
+}
+.bom caption {
+  color: var(--copper);
+  font-weight: bold;
+  text-align: left;
+  font-size: 14px;
+}
+.bom th,
+.bom td {
+  padding: 6px 3px;
+  border-bottom: 1px solid var(--line);
+}
+.bom th {
+  color: var(--muted);
+}
+.bom th:first-child {
+  width: 24%;
+}
+.bom th:nth-child(3),
+.bom td:nth-child(3) {
+  width: 40px;
+  text-align: center;
+}
+.bom th:last-child {
+  width: 68px;
+}
+.bom td:last-child {
+  color: var(--green);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .bom tbody tr {
+    animation: reveal 1.6s ease-out;
+  }
+}
+@keyframes reveal {
+  from {
+    background: color-mix(in srgb, var(--green) 18%, transparent);
+  }
+}
+.round-more {
+  margin: 0 18px 18px;
+}
+.learning {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  margin-top: 12px;
+  padding: 12px;
+}
+.learning summary {
+  cursor: pointer;
+  font-weight: bold;
+  color: var(--copper);
+}
+.learning :is(ol, ul) {
+  padding-left: 1.5em;
+  margin: 10px 0;
+}
+.learning li + li {
+  margin-top: 6px;
+}
+.learning li::marker,
+.calculator strong {
+  color: var(--green);
+}
+.learning blockquote {
+  margin: 8px 0;
+  padding-left: 10px;
+  border-left: 2px solid var(--green);
+}
+.learning small {
+  display: block;
+}
+.learning :where(button) {
+  margin-top: 8px;
+}
+.calculator label {
+  padding: 10px 0;
+  border: 0;
+}
+.calculator input[type="range"],
+.calculator progress {
+  display: block;
+  width: 100%;
+  padding: 0;
+  margin: 0;
+  accent-color: var(--green);
+}
+.calculator output {
+  display: block;
+  margin: 8px 0;
+  font-variant-numeric: tabular-nums;
+}
+.calculator progress {
+  flex: 1;
+  min-width: 0;
+  margin: 6px 0;
+  accent-color: var(--gold);
+}
 input {
   font: inherit;
   color: var(--ink);

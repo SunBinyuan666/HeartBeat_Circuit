@@ -9,6 +9,7 @@ import {
   type Settings,
   type State,
 } from '../shared/types'
+import { Calculator, Materials, Why } from './learning'
 import { AISettings, Chat, Messages } from './xiaoxin'
 import './style.css'
 
@@ -157,8 +158,8 @@ function Diagram() {
 const steps = ['说需求', '看方案', '画出来', '找问题', '弄懂原因', '动手修', '复检']
 const intro = [
   '',
-  '先选三项练习需求。这次示例固定画一盏灯，用外接 3.3 V 和 SWD。',
-  '点开五个模块，各答一道题吧。',
+  '选出你想做的点灯板。每题选一项。',
+  '点开五个模块，各答一道题，看看下方的物料清单。',
   '',
   '运行检查后，逐个点开问题查看接线。',
   '每类问题答一道题，再回到嘉立创修改。',
@@ -271,6 +272,7 @@ function Lesson({ state, settings }: { state: State; settings: () => void }) {
   const [draft, setDraft] = useState('')
   const dialog = useRef<HTMLElement>(null)
   const opened = useRef<HTMLDivElement>(null)
+  const recap = useRef<HTMLDivElement>(null)
   const watch = useRef<HTMLElement>(null)
   const send = (action: Command['action']) => api.lesson({ revision, action })
   const button = (label: string, action: Command['action'], disabled = false) => (
@@ -289,12 +291,19 @@ function Lesson({ state, settings }: { state: State; settings: () => void }) {
   )
   const prompt = r?.phase === 'intent'
   const phase = r?.phase === 'check' ? 'draw' : r?.phase
+  const showRecap = c?.ready && (c.step === 1 || c.step === 2)
+  const auto = busy?.kind === 'auto'
   const scrollKey = [c?.step, r?.number, phase, c?.lastOpened, c?.scanned, c?.explain?.text].join('-')
   useEffect(() => {
-    if (!scrollKey) return
+    if (!scrollKey || auto) return
+    // 新版内核的 scrollIntoView 会返回 Promise，不能当成清理函数交给 React。
+    if (showRecap) {
+      recap.current?.scrollIntoView({ block: 'nearest' })
+      return
+    }
     const target = phase === 'watch' ? watch.current : (opened.current ?? dialog.current)
     target?.scrollIntoView({ block: opened.current || phase === 'watch' ? 'nearest' : 'start' })
-  }, [scrollKey, phase])
+  }, [scrollKey, phase, showRecap, auto])
   return (
     <aside>
       <section aria-label="进度区">
@@ -316,7 +325,7 @@ function Lesson({ state, settings }: { state: State; settings: () => void }) {
               <i key={v} className={i < state.lesson.completed.length ? 'done' : ''} />
             ))}
           </div>
-          <b>{r?.title ?? (c && c.step < 3 ? '示例' : '')}</b>
+          <b>{r?.title ?? (c && c.step < 3 ? steps[c.step - 1] : '')}</b>
         </div>
       </section>
       <div className="scroll">
@@ -402,10 +411,31 @@ function Lesson({ state, settings }: { state: State; settings: () => void }) {
                           ))}
                         </div>
                         <p role="status">{card.feedback}</p>
+                        {card.why && <Why card={card} depth={state.settings.depth} />}
+                        {card.calculator && <Calculator />}
                       </>
                     )}
                   </div>
                 ))}
+                {c.summary && (
+                  <div className="learning" ref={recap}>
+                    <b>需求摘要</b>
+                    <ul>
+                      {c.summary.items.map(({ choice, note }) => (
+                        <li key={choice}>
+                          <strong>{choice}</strong>
+                          {note && <p>{note}</p>}
+                        </li>
+                      ))}
+                    </ul>
+                    {c.summary.message}
+                  </div>
+                )}
+                {c.step === 2 && (
+                  <div ref={recap}>
+                    <Materials cards={c.cards} />
+                  </div>
+                )}
               </>
             )}
             {prompt && (
@@ -467,6 +497,12 @@ function Lesson({ state, settings }: { state: State; settings: () => void }) {
           {r?.watch && <p>{r.watch}</p>}
           {r?.phase === 'watch' && button('看完了，去画', { type: 'draw' }, locked)}
         </section>
+        {r && (r.card || r.calculator) && (
+          <div className="round-more" key={r.number}>
+            {r.calculator && <Calculator />}
+            {r.card && <Why card={r.card} depth={state.settings.depth} />}
+          </div>
+        )}
       </div>
       <section className="action" aria-label="行动区" ref={actionArea}>
         {busy && <DemoProgress state={state} />}
@@ -673,7 +709,7 @@ function App({ state }: { state: State }) {
           </article>
         ) : expanded ? (
           <article className="sheet">
-            <h2>原理图 · 示例内容</h2>
+            <h2>原理图 · 点灯电路示意</h2>
             <Diagram />
           </article>
         ) : null}

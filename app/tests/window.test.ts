@@ -7,6 +7,7 @@ test('主进程校验来源，移动只跟随一次，拖出暂停，腾位置�
   let frame = { ...area }
   const events = new EventEmitter()
   const ipc = new EventEmitter()
+  const openExternal = vi.fn(async () => {})
   const handlers = new Map<string, (event: object, ...args: unknown[]) => unknown>()
   const dispose = vi.fn()
   const createProvider = vi.fn(() =>
@@ -57,6 +58,7 @@ test('主进程校验来源，移动只跟随一次，拖出暂停，腾位置�
   vi.doMock('../src/main/eda-monitor', () => ({ monitor: () => vi.fn() }))
   vi.doMock('electron', () => ({
     safeStorage: {},
+    shell: { openExternal },
     app: Object.assign(new EventEmitter(), {
       isPackaged: true,
       requestSingleInstanceLock: () => true,
@@ -78,6 +80,24 @@ test('主进程校验来源，移动只跟随一次，拖出暂停，腾位置�
     await import('../src/main/index')
     const trusted = { sender: web, senderFrame: web.mainFrame }
     const other = { ...trusted, senderFrame: { ...web.mainFrame } }
+    ipc.emit('openManual', other, 'datasheet', 64)
+    ipc.emit('openManual', trusted, 'datasheet', 64, 'extra')
+    for (const args of [
+      ['datasheet', 16],
+      ['hardware', 64],
+      ['datasheet', '64'],
+      ['datasheet', 64.1],
+      ['datasheet', 99],
+      ['constructor', 64],
+      ['https://www.st.com/', 64],
+      [['datasheet'], 64],
+    ])
+      ipc.emit('openManual', trusted, ...args)
+    expect(openExternal).not.toHaveBeenCalled()
+    ipc.emit('openManual', trusted, 'datasheet', 64)
+    expect(openExternal).toHaveBeenCalledExactlyOnceWith(
+      'https://www.st.com/resource/en/datasheet/stm32f103c8.pdf#page=64',
+    )
     const testAI = handlers.get('testAI')
     expect(testAI?.(other)).toBeNull()
     expect(testAI?.(trusted, 1)).toBeNull()

@@ -13,7 +13,8 @@ export type DemoEditor<T> = {
 // 自动走课只驱动课程引擎，不经过会提问的面板入口。
 export function prepare(s: State) {
   if (s.step === 1) {
-    for (const index of s.choices.keys()) s = reduce(s, { type: 'choose', index, value: 0 })
+    for (const [index, need] of lesson.steps.needs.entries())
+      s = reduce(s, { type: 'choose', index, value: need.lesson })
     s = reduce(s, { type: 'next' })
   }
   if (s.step === 2) {

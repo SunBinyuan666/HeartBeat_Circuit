@@ -51,7 +51,14 @@ test('首页走到完成，错误三次提示，重启续学，档案保留', as
     }
     for (const r of lesson.rounds) {
       send('intent', { text: r.intents[r.match] })
+      expect(snap().current?.round?.card).toBeUndefined()
       send('answer', { value: r.question.answer })
+      const round = snap().current?.round
+      expect(round?.calculator).toBe(r.goal === 'resistor')
+      if (r.card) {
+        expect(round?.card?.why).toBe(lesson.steps.questions[r.card].why)
+        expect(round?.card?.source).not.toHaveProperty('url')
+      }
       send('draw')
       if (r.goal === 'mcu') {
         for (let i = 0; i < 3; i++) {
@@ -101,7 +108,12 @@ test('首页走到完成，错误三次提示，重启续学，档案保留', as
     send('resume')
     for (const index of [0, 1, 2]) send('open', { index })
     send('next')
-    for (const index of [0, 1, 2]) send('choose', { index, value: 1 })
+    for (const index of [0, 1, 2]) {
+      expect(snap().current?.cards[index].why).toBeUndefined()
+      send('choose', { index, value: 1 })
+      expect(snap().current?.cards[index].why).toBeTruthy()
+      expect(snap().current?.cards[index].calculator).toBe(index === 0)
+    }
     send('next')
     send('fix')
     page.parts = good.pages[0].parts

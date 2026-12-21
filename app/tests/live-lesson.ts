@@ -110,12 +110,15 @@ try {
     await window.panel.save({ ...settings, interval: '30', ai: 'off' })
   })
   await click('开始第一课')
-  for (const item of lesson.steps.needs) await click(item.options[0])
+  for (const item of lesson.steps.needs) await click(item.options[item.lesson])
+  await text('需求摘要')
   await click('确认选择')
   for (const item of lesson.steps.modules) {
     await click(item.title)
     await click(item.options[item.answer])
   }
+  await page.locator('tbody tr').nth(7).waitFor()
+  assert.equal(await page.locator('tbody tr').count(), 8)
   await click('确认方案，开始画图')
   async function draft(r: (typeof lesson.rounds)[number]) {
     await click(r.intents[r.match])
@@ -135,6 +138,7 @@ try {
 
   // 第 5 回合：R1 已经串上，再补一条直连线把它绕过去。
   await draft(lesson.rounds[4])
+  await page.locator('output').getByText('1.91 mA').waitFor()
   const a = (await wiresAt('R1', '1')).pin
   const b = (await wiresAt('R1', '2')).pin
   const line = [

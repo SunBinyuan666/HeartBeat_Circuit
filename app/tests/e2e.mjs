@@ -22,6 +22,7 @@ async function start() {
       XINDONG_FAKE_DRAW_ERROR: '',
       XINDONG_FAKE_CIRCUIT: '',
       XINDONG_FAKE_DRC: '[]',
+      XINDONG_FAKE_MANUAL: '',
       XINDONG_SLOW_READ: '0',
       XINDONG_USER_DATA: data,
       XINDONG_FAKE_STATUS: 'green',
@@ -33,7 +34,8 @@ async function start() {
   await page.getByText('嘉立创已连接 · 点灯板').waitFor()
 }
 const button = (name) => page.getByRole('button', { name, exact: true })
-const shot = (name) => page.screenshot({ path: join('.artifacts', `m6-${name}.png`) })
+const shot = (name, prefix = 'm6') =>
+  page.screenshot({ path: join('.artifacts', `${prefix}-${name}.png`) })
 const click = async (name) => button(name).click()
 const picture = shot
 const answer = { reply: '先看看芯片的完整型号吧！', emotion: 'happy', action: 'give_hint' }
@@ -49,9 +51,10 @@ async function source(ai) {
     ai,
   )
 }
-async function narrow(name) {
+async function narrow(name, target) {
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(360, 760))
   await page.waitForFunction(() => innerWidth === 360)
+  if (target) await target.scrollIntoViewIfNeeded()
   assert.ok(
     await page.evaluate(() =>
       [document.documentElement, ...document.querySelectorAll('.scroll, .action, article')].every(
@@ -59,7 +62,65 @@ async function narrow(name) {
       ),
     ),
   )
-  await shot(name)
+  await shot(name, target ? 'm5' : 'm6')
+}
+async function checkResistor() {
+  const box = page.locator('.calculator')
+  const input = box.getByLabel('阻值（Ω）')
+  const slider = box.getByRole('slider')
+  const output = box.locator('output')
+  assert.equal(await input.inputValue(), '680')
+  await output.getByText('1.91 mA').waitFor()
+  await narrow('calculator-dark-360', box)
+  const brightness = () => box.locator('progress').evaluate((bar) => bar.value)
+  const original = await brightness()
+  await input.fill('1k')
+  await output.getByText('1.30 mA').waitFor()
+  assert.ok((await brightness()) < original)
+  assert.equal(await slider.inputValue(), '3')
+  await slider.press('Home')
+  assert.equal(await input.inputValue(), '100')
+  await output.getByText(/超出引脚常用上限/).waitFor()
+  await slider.press('End')
+  assert.equal(await input.inputValue(), '10000')
+  await input.fill('0')
+  await output.getByText(/电阻等于没装.*不能这样接/).waitFor()
+  assert.equal(await box.locator('progress').count(), 0)
+  await input.fill('')
+  await output.getByText('先填一个阻值').waitFor()
+  await input.fill('680')
+  await output.getByText('1.91 mA').waitFor()
+
+  const why = page.locator('details')
+  const depth = async (value) => {
+    await click('设置')
+    await page.getByLabel('讲解深度').selectOption(value)
+    await page.waitForFunction(
+      (open) => document.querySelector('details').open === open,
+      value === 'advanced',
+    )
+    await click('返回')
+  }
+  await depth('beginner')
+  await why.locator('summary').click()
+  const { source } = content.steps.questions.R01
+  const manual = content.manuals[source.manual]
+  await why.getByText(source.quote, { exact: true }).waitFor()
+  await why.getByText(source.means, { exact: true }).waitFor()
+  await why.getByText(`${manual.name} · ${manual.doc} · 第 ${source.page} 页`).waitFor()
+  await narrow('manual-dark-360', why.locator('blockquote'))
+  await click('打开手册')
+  await page.evaluate(async () => {
+    window.panel.openManual('hardware', 64)
+    window.panel.openManual('https://www.st.com/', 64)
+    await window.panel.read()
+  })
+  assert.equal(
+    await app.evaluate(() => process.env.XINDONG_FAKE_MANUAL),
+    `${manual.url}#page=${source.page}`,
+  )
+  await why.locator('summary').click()
+  await depth('advanced')
 }
 async function checkAI() {
   const chat = page.getByLabel('问小芯')
@@ -223,16 +284,41 @@ try {
   await button('确认选择').waitFor()
   assert.ok(await button('确认选择').isDisabled())
   await picture('needs')
-  for (const item of content.steps.needs) await select(item.options[0])
+  const summary = page.locator('.learning').filter({ hasText: '需求摘要' })
+  const choices = []
+  for (const [i, item] of content.steps.needs.entries()) {
+    assert.equal(await summary.count(), 0)
+    const option = item.options[i === 1 ? 1 - item.lesson : item.lesson]
+    choices.push(option)
+    await select(option)
+  }
+  await summary.getByText(/第一课先按一盏灯、外接 3.3 V、SWD 来做/).waitFor()
+  assert.deepEqual(await summary.locator('strong').allTextContents(), choices)
+  assert.deepEqual(await summary.locator('p').allTextContents(), [content.steps.needs[1].note])
+  await narrow('needs-light-360', summary)
   await click('确认选择')
   await button('确认方案，开始画图').waitFor()
   assert.ok(await button('确认方案，开始画图').isDisabled())
+  const table = page.getByRole('table', { name: '物料清单' })
+  const rows = table.locator('tbody tr')
+  const materials = []
   for (const item of content.steps.modules) {
     await click(item.title)
+    await button(item.options[item.answer]).waitFor()
+    assert.equal(await rows.count(), materials.length)
     await select(item.options[item.answer])
+    for (const { ref, name, count, lcsc } of item.bom) materials.push([ref, name, String(count), lcsc])
+    assert.deepEqual(
+      await rows.evaluateAll((list) => list.map((row) => Array.from(row.cells, (c) => c.textContent))),
+      materials,
+    )
   }
   assert.equal(await page.getByText('答对了！').count(), 5)
+  await narrow('bom-light-360', table)
   await picture('modules')
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  assert.equal(await rows.last().evaluate((row) => getComputedStyle(row).animationName), 'none')
+  await page.emulateMedia({ reducedMotion: null })
   await click('确认方案，开始画图')
   await button('先放主控').waitFor()
   assert.ok(await button('帮我看看').isDisabled())
@@ -245,6 +331,7 @@ try {
   await picture('ask')
   await click('主控 U1')
   await button('看完了，去画').waitFor()
+  assert.equal(await page.locator('details').count(), 0)
   assert.ok(await button('帮我看看').isDisabled())
   await picture('watch')
   await button('展开').click()
@@ -357,7 +444,16 @@ try {
       await page.getByText('好，来猜一猜！').waitFor()
       assert.equal(await page.getByLabel('问小芯').count(), 0)
     } else await click(r.intents[r.match])
+    await button(r.question.options[r.question.answer]).waitFor()
+    assert.equal(await page.locator('details, .calculator').count(), 0)
     await click(r.question.options[r.question.answer])
+    const why = page.locator('details[open]')
+    const question = content.steps.questions[r.card]
+    await why.getByText(question.why, { exact: true }).waitFor()
+    assert.deepEqual(await why.locator('li').allTextContents(), question.steps)
+    assert.equal(await page.locator('.calculator').count(), Number(r.goal === 'resistor'))
+    if (r.goal === 'power') await narrow('why-advanced-360', why.locator('summary'))
+    if (r.goal === 'resistor') await checkResistor()
     await click('看完了，去画')
     await click('帮我看看')
     await page.getByText(r.praise, { exact: false }).waitFor()
@@ -401,7 +497,15 @@ try {
   await page.locator('.bubble').first().waitFor({ state: 'detached' })
   for (const rule of ['R01', 'R02', 'R06']) {
     const item = content.steps.questions[rule]
+    const card = page.locator('.card').filter({ has: button(item.options[item.answer]) })
+    await card.waitFor()
+    assert.equal(await card.locator('details, .calculator').count(), 0)
     await select(item.options[item.answer])
+    await card.locator('details[open]').getByText(item.why, { exact: true }).waitFor()
+    if (rule === 'R01') {
+      await card.locator('output').getByText('1.91 mA').waitFor()
+      await narrow('rule-r01-360', card.locator('.calculator'))
+    }
   }
   await picture('think')
   await click('继续')
@@ -445,6 +549,7 @@ try {
   await narrow('practice-dark-360')
   await click('新建练习工程并自动演示')
   await page.getByText('自动演示 3/8 · 去耦电容').waitFor()
+  assert.equal(await page.locator('.scroll').evaluate((el) => el.scrollTop), 0)
   await shot('auto')
   await page.getByText('第一课完成 · 检查通过').waitFor({ timeout: 15000 })
   await page.getByText('图还没保存，满意就按 Ctrl+S').waitFor()

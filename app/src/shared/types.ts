@@ -57,6 +57,7 @@ export type Panel = {
   subscribe: (listener: (state: State) => void) => () => void
   save: (settings: Settings) => Promise<void>
   openEda: () => Promise<boolean>
+  openManual: (key: string, page: number) => void
   minimize: () => void
   toggle: () => void
   close: () => void
