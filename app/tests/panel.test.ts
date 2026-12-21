@@ -20,6 +20,12 @@ test('面板贴在外侧，最大化或靠右时叠内', () => {
     bounds: { ...area, x: 1100, width: 400 },
   })
 })
+test('缩放取整差一两个单位时仍算放得下，且不越出屏幕', () => {
+  const placed = dock({ ...area, width: 1202 }, area)
+  expect(placed.mode).toBe('outside')
+  expect(placed.bounds.x).toBe(1200)
+  expect(dock({ ...area, width: 1210 }, area).mode).toBe('overlap')
+})
 test('负坐标副屏和矮窗口限制在工作区', () => {
   expect(dock({ x: -1520, y: 910, width: 850, height: 200 }, { ...area, x: -1600 }).bounds).toEqual({
     x: -670,

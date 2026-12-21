@@ -14,7 +14,8 @@ export function pickWindow(windows: EdaWindow[], current?: number): EdaWindow | 
 export function dock(eda: Rectangle, area: Rectangle, width = 400) {
   const right = eda.x + eda.width
   const limit = area.x + area.width - width
-  const outside = right <= limit
+  // 缩放屏上像素和 DIP 互转会差一两个单位，不留余量时腾好位置也会被判为放不下。
+  const outside = right <= limit + 4
   const height = Math.min(eda.height, area.height)
   return {
     mode: outside ? 'outside' : 'overlap',
