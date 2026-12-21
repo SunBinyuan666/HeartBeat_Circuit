@@ -136,8 +136,10 @@ try {
   }
   report.PCB页能判断接线 = true
 
-  // 第 5 回合：R1 已经串上，再补一条直连线把它绕过去。
-  await draft(lesson.rounds[4])
+  // 第 5 回合：R1 已经串上，进入画图前补一条直连线把它绕过去。
+  const fifth = lesson.rounds[4]
+  await click(fifth.intents[fifth.match])
+  await click(fifth.question.options[fifth.question.answer])
   await page.locator('output').getByText('1.91 mA').waitFor()
   const a = (await wiresAt('R1', '1')).pin
   const b = (await wiresAt('R1', '2')).pin
@@ -165,6 +167,8 @@ try {
   }
   await bridge()
   await page.getByRole('button', { name: `嘉立创未保存 · ${name}`, exact: true }).waitFor()
+  await click('看完了，去画')
+  await page.getByText(fifth.task, { exact: true }).waitFor()
   const before = await hash()
   report.点帮我看看ms = await checked(() => click('帮我看看'))
   await text('绕过了 R1')
@@ -200,12 +204,12 @@ try {
   const demo = page.getByRole('button', { name: '示范这一步', exact: true })
   report.第二次可示范 = await demo.isEnabled()
   const uuid = await invoke<string>(session, openCopyPage, { pcb: true })
-  report.PCB保存触发ms = await checked(async () => {
-    // 先让面板看到“未保存”，再保存，和学生手动操作的节奏一样。
-    await invoke(session, `return !!await eda.pcb_PrimitiveLine.create('',1,2000,2100,2300,2100,10)`)
-    await delay(800)
-    await invoke(session, editAndSave, { pcb: true, uuid })
-  })
+  // 先让面板看到“未保存”，再保存，和学生手动操作的节奏一样。
+  await invoke(session, `return !!await eda.pcb_PrimitiveLine.create('',1,2000,2100,2300,2100,10)`)
+  await page.getByRole('button', { name: `嘉立创未保存 · ${name}`, exact: true }).waitFor()
+  await delay(800)
+  // 准备动作不算时间，只量从保存到出结果。
+  report.PCB保存触发ms = await checked(() => invoke(session, editAndSave, { pcb: true, uuid }))
   await demo.waitFor()
   report.连续三次仍可示范 = await demo.isEnabled()
   await shot('bypass')
