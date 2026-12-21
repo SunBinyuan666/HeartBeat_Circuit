@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
+import type { Command } from '../../../backend/src/lesson/protocol.ts'
 import { choices, type EdaStatus, type Panel, type Settings, type State } from '../shared/types'
 import './style.css'
 
@@ -44,7 +45,7 @@ function Connection({ status: s }: { status: EdaStatus }) {
         <div className="details">
           {s.kind === 'connected' ? (
             <>
-              {s.unsaved && <p>按 Ctrl+S 保存后，我看到的就是最新的图</p>}
+              {s.unsaved && <p>未保存的改动也能读到。按 Ctrl+S 保存可触发检查。</p>}
               版本 {s.version}
               <br />
               工程 {s.project ?? '还没打开工程'}
@@ -140,56 +141,186 @@ function Diagram() {
   )
 }
 
+const steps = ['说需求', '看方案', '画出来', '找问题', '弄懂原因', '动手修', '复检']
+const intro = [
+  '',
+  '先选三项练习需求。这次示例固定画一盏灯，用外接 3.3 V 和 SWD。',
+  '点开五个模块，各答一道题吧。',
+  '',
+  '下面是示例问题，不会真的检查你的图。',
+  '想一想，这两种情况会怎样？',
+  '想想怎样去掉旁路线、补上地线。示例不用改你的图。',
+  '试试复检流程，这里不会读取你的图。',
+  '第一课完成！示例复检结束，实际接线还需要自己核对。',
+]
+
+function Countdown({ at }: { at: number }) {
+  const [now, set] = useState(Date.now)
+  useEffect(() => {
+    const timer = setInterval(() => set(Date.now()), 500)
+    return () => clearInterval(timer)
+  }, [])
+  return <small>下次检查还有 {Math.max(0, Math.ceil((at - now) / 1000))} 秒</small>
+}
+
 function Lesson({ state }: { state: State }) {
-  const [answer, choose] = useState('')
-  const [notice, show] = useState('')
+  const { current: c, revision, hasProgress, confirming, mismatch, project, error } = state.lesson
+  const r = c?.round
   const connected = state.status.kind === 'connected'
-  const { interval, depth } = state.settings
+  const available = state.status.kind === 'connected' && !!state.status.projectId
+  const paused = !available || mismatch
+  const [draft, setDraft] = useState('')
+  const dialog = useRef<HTMLElement>(null)
+  const opened = useRef<HTMLDivElement>(null)
+  const watch = useRef<HTMLElement>(null)
+  const send = (action: Command['action']) => api.lesson({ revision, action })
+  const button = (label: string, action: Command['action'], disabled = false) => (
+    <button
+      key={label}
+      type="button"
+      disabled={disabled}
+      onClick={() => {
+        if (action.type === 'intent') setDraft('')
+        send(action)
+      }}
+    >
+      {label}
+    </button>
+  )
+  const prompt = r?.phase === 'intent'
+  const phase = r?.phase === 'check' ? 'draw' : r?.phase
+  const scrollKey = [c?.step, r?.number, phase, c?.lastOpened, c?.scanned].join('-')
+  useEffect(() => {
+    if (!scrollKey) return
+    const target = phase === 'watch' ? watch.current : (opened.current ?? dialog.current)
+    target?.scrollIntoView({ block: opened.current || phase === 'watch' ? 'nearest' : 'start' })
+  }, [scrollKey, phase])
   return (
     <aside>
       <section aria-label="进度区">
         <div className="row">
           <strong>第 1 课 · 点灯板</strong>
-          <small>示例内容</small>
+          <small>{c?.finished ? '已完成' : c ? `第 ${c.step} 步` : '入门练习'}</small>
+        </div>
+        <div className="steps">
+          {steps.map((name, i) => (
+            <span key={name} aria-current={c?.step === i + 1 ? 'step' : undefined}>
+              {name}
+            </span>
+          ))}
         </div>
         <div className="row">
-          <span>回合 1/8</span>
+          <span>回合 {r?.number ?? state.lesson.completed.length}/8</span>
           <div className="dots" aria-hidden="true">
-            {Array.from('12345678', (i) => (
-              <i key={i} />
+            {Array.from('12345678', (v, i) => (
+              <i key={v} className={i < state.lesson.completed.length ? 'done' : ''} />
             ))}
           </div>
-          <span>知识点 0/4</span>
+          <b>{r?.title ?? (c ? '示例' : '')}</b>
         </div>
       </section>
       <div className="scroll">
-        <section aria-label="对话区">
-          <b>小芯</b>
-          <p>你好呀！我是小芯，一起点亮第一盏灯吧。</p>
-          <p>先猜一猜，整块板的“大脑”是哪颗元件？</p>
-          <div className="options">
-            {['主控 U1', '电阻 R1', '灯 D1'].map((v) => (
-              <button
-                type="button"
-                key={v}
-                aria-pressed={answer === v}
-                disabled={!!answer}
-                onClick={() => choose(v)}
-              >
-                {v}
-              </button>
-            ))}
-          </div>
-          {answer && (
-            <p role="status">
-              {answer === '主控 U1' ? '猜对了！' : '这块板的大脑是 U1。'}
-              {depth === 'beginner' ? '它能控制小灯亮灭。' : '它通过 GPIO 引脚 PA5 输出高低电平。'}
-            </p>
-          )}
+        <section aria-label="对话区" ref={dialog}>
+          <b>小芯 · 预设讲解</b>
+          {!c ? (
+            <>
+              <p>一起点亮第一盏灯吧！</p>
+              {project && <p>上次的工程 · {project}</p>}
+              <p>先打开一个空白工程来练习。自动新建练习工程还在做</p>
+            </>
+          ) : null}
+          <fieldset disabled={paused}>
+            {c && !r && (
+              <>
+                <p role="status">{intro[c.step]}</p>
+                {c.cards.map((card, i) => (
+                  <div
+                    className="card"
+                    ref={i === c.lastOpened ? opened : null}
+                    key={card.title ?? card.text}
+                  >
+                    {card.title &&
+                      c.step !== 5 &&
+                      button(card.title, { type: 'open', index: i }, !!card.detail)}
+                    {c.step === 5 && <b>{card.title}</b>}
+                    {card.detail && <p>{card.detail}</p>}
+                    {card.text && (
+                      <>
+                        <p>{card.text}</p>
+                        <div className="options">
+                          {card.options.map((v, j) => (
+                            <button
+                              type="button"
+                              key={v}
+                              aria-pressed={card.selected === j}
+                              onClick={() => send({ type: 'choose', index: i, value: j })}
+                            >
+                              {v}
+                            </button>
+                          ))}
+                        </div>
+                        <p role="status">{card.feedback}</p>
+                      </>
+                    )}
+                  </div>
+                ))}
+              </>
+            )}
+            {prompt && (
+              <>
+                <p>这回合，你打算先做什么？</p>
+                <div className="options">
+                  {r.intents.map((text) => button(text, { type: 'intent', text }))}
+                </div>
+                <form
+                  className="options"
+                  onSubmit={(e) => {
+                    e.preventDefault()
+                    if (draft.trim()) send({ type: 'intent', text: draft })
+                    setDraft('')
+                  }}
+                >
+                  <input
+                    aria-label="我的打算"
+                    placeholder="也可以自己说…"
+                    maxLength={200}
+                    value={draft}
+                    onChange={(e) => setDraft(e.target.value)}
+                  />
+                  <button type="submit" disabled={!draft.trim()}>
+                    说好了
+                  </button>
+                </form>
+              </>
+            )}
+            {r?.question && (
+              <>
+                <p>{r.reply}</p>
+                <p>{r.question.text}</p>
+                <div className="options">
+                  {r.question.options.map((v, i) => (
+                    <button
+                      type="button"
+                      key={v}
+                      disabled={r.question?.selected !== null}
+                      aria-pressed={r.question?.selected === i}
+                      onClick={() => send({ type: 'answer', value: i })}
+                    >
+                      {v}
+                    </button>
+                  ))}
+                </div>
+                <p role="status">{r.question.feedback}</p>
+              </>
+            )}
+            {r?.help && <p role="status">小芯提醒你，{r.help}</p>}
+          </fieldset>
         </section>
-        <section aria-label="动画区">
-          <small>点灯电路 · 示意</small>
+        <section aria-label="动画区" ref={watch}>
+          <small>点灯电路 · 示意（不是你的图）</small>
           <Diagram />
+          {r?.watch && <p>{r.watch}</p>}
+          {r?.phase === 'watch' && button('看完了，去画', { type: 'draw' }, paused)}
         </section>
       </div>
       <section className="action" aria-label="行动区">
@@ -201,26 +332,90 @@ function Lesson({ state }: { state: State }) {
             </button>
           </div>
         )}
-        <b>现在去嘉立创里</b>
-        <p>从元件库放一个主控 U1（STM32F103C8T6）。</p>
-        <div className="options">
-          {['给个提示', '帮我看看'].map((v) => (
-            <button
-              type="button"
-              key={v}
-              disabled={!connected}
-              onClick={() => show(`「${v}」这个功能还在做。`)}
-            >
-              {v}
-            </button>
+        {error && <p role="alert">{error}</p>}
+        {paused && (
+          <div role="status" className="warning">
+            {c ? '课程暂停。' : ''}
+            {!connected ? (
+              '请先打开嘉立创专业版 4.1 以上'
+            ) : !available ? (
+              '请先打开一个工程'
+            ) : (
+              <>
+                你现在打开的是另一个工程，原工程是「{project}」。
+                {button('改用这个工程', { type: 'bind' })}
+              </>
+            )}
+          </div>
+        )}
+        {!c &&
+          (!hasProgress ? (
+            button('开始第一课', { type: 'start' }, paused)
+          ) : confirming ? (
+            <>
+              <p>重新开始会清空上次的学习进度，确定吗？</p>
+              <div className="options">
+                {button('取消', { type: 'cancel' })}
+                {button('确认重新开始', { type: 'confirm' }, paused)}
+              </div>
+            </>
+          ) : (
+            <div className="options">
+              {button('继续上次学习', { type: 'resume' })}
+              {button('重新开始', { type: 'restart' })}
+            </div>
           ))}
-        </div>
-        <small role="status">
-          {!connected
-            ? '请先打开嘉立创专业版 4.1 以上'
-            : notice ||
-              (interval === 'save' ? '只在保存时检查（示例）' : `下次检查还有 ${interval} 秒（示例）`)}
-        </small>
+        <fieldset disabled={paused}>
+          {c &&
+            !r &&
+            (c.step === 4 && !c.scanned ? (
+              button('运行规则检查', { type: 'scan' })
+            ) : c.step <= 5 ? (
+              button(
+                c.step === 1 ? '确认选择' : c.step === 2 ? '确认方案，开始画图' : '继续',
+                { type: 'next' },
+                !c.ready,
+              )
+            ) : c.step === 6 ? (
+              button('我修好了', { type: 'fix' })
+            ) : c.step === 7 ? (
+              button('复检', { type: 'review' })
+            ) : (
+              <b>第一课完成 · 示例复检</b>
+            ))}
+          {r && (
+            <>
+              <p>{r.task ?? '先回答上面的问题，再去画'}</p>
+              {r.task && <small>只看元件和网络名，接线请自己核对。</small>}
+              {r.hints.map((h, i) => (
+                <p key={h}>
+                  提示 {i + 1}/3 · {h}
+                </p>
+              ))}
+              <div role="status" className={r.quiet ? 'quiet' : ''}>
+                {r.praise} {r.quiet ? '● ' : ''}
+                {r.message}
+              </div>
+              {r.demo && <p role="status">「示范这一步」还在做，先照提示试试。</p>}
+              {r.phase === 'passed' ? (
+                button(r.number === 8 ? '进入找问题' : '下一回合', { type: 'next' })
+              ) : (
+                <>
+                  <div className="options">
+                    {r.task && button('给个提示', { type: 'hint' }, !r.drawing || r.hints.length === 3)}
+                    {r.canDemo && button('示范这一步', { type: 'demo' }, !r.drawing)}
+                    {button('帮我看看', { type: 'manual' }, !r.drawing)}
+                  </div>
+                  {state.nextCheckAt !== null ? (
+                    <Countdown key={state.nextCheckAt} at={state.nextCheckAt} />
+                  ) : (
+                    r.drawing && !paused && <small>只在保存时检查</small>
+                  )}
+                </>
+              )}
+            </>
+          )}
+        </fieldset>
       </section>
     </aside>
   )
@@ -283,7 +478,16 @@ function App({ state }: { state: State }) {
           <Preferences settings={state.settings} />
         ) : page !== '原理图' ? (
           <article>
-            <h2>{page}</h2>还没有{page}。
+            <h2>{page}</h2>
+            {page === '学习档案'
+              ? state.lesson.completed.length
+                ? state.lesson.completed.map(({ title, mode }, i) => (
+                    <p key={title}>
+                      {i + 1}. {title} · {mode === 'hinted' ? '用了提示' : '独立完成'}
+                    </p>
+                  ))
+                : '还没有完成的回合。'
+              : '检查报告还在做。'}
           </article>
         ) : expanded ? (
           <article className="sheet">

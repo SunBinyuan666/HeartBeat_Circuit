@@ -63,7 +63,7 @@ try {
       const win = BrowserWindow.getAllWindows()[0]
       return { ...screen.dipToScreenRect(null, win.getBounds()), minimized: win.isMinimized() }
     })
-  // 缩放屏上 DIP 与像素互转会有 几像素误差。
+  // 缩放屏上 DIP 与像素互转会有几像素误差。
   async function gap(outside: boolean) {
     const [p, e] = [await panel(), bounds(eda.id)]
     if (!e) return Infinity

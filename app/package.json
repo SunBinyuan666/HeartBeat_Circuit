@@ -37,7 +37,8 @@
     "dist": "npm run build && electron-builder --win nsis --publish never",
     "pack": "npm run build && electron-builder --win --dir --publish never",
     "e2e": "node tests/e2e.mjs",
-    "live": "node tests/live.ts"
+    "live": "node tests/live.ts",
+    "live:lesson": "node tests/live-lesson.ts"
   },
   "build": {
     "electronDist": "node_modules/electron/dist",

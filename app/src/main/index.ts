@@ -3,9 +3,11 @@ import { statSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { app, BrowserWindow, ipcMain, type Rectangle, screen } from 'electron'
+import type { Parts } from '../../../backend/src/eda/adapter.ts'
 import type { EdaStatus, State } from '../shared/types'
 import { monitor } from './eda-monitor'
 import { dock } from './layout'
+import { controller, storage } from './lesson'
 import { readSettings, saveSettings } from './settings'
 import * as native from './windows'
 
@@ -36,7 +38,25 @@ function launch() {
 
 function start() {
   const file = join(app.getPath('userData'), 'settings.json')
+  let read: (() => Promise<Parts>) | undefined
+  const course = controller(
+    storage(app.getPath('userData')),
+    async () => {
+      if (fake) {
+        if (process.env.XINDONG_SLOW_READ === '1')
+          await new Promise((resolve) => setTimeout(resolve, 800))
+        return {
+          ...JSON.parse(process.env.XINDONG_FAKE_PARTS ?? '{"parts":[],"nets":[]}'),
+          projectId: 'fake',
+        }
+      }
+      if (!read) throw Error()
+      return read()
+    },
+    send,
+  )
   const state: State = {
+    ...course.snapshot(),
     settings: readSettings(file),
     status: { kind: 'connecting' },
     expanded: false,
@@ -77,15 +97,27 @@ function start() {
     )
   }
   function send() {
+    Object.assign(state, course.snapshot())
     if (!win.isDestroyed()) web.send('state', state)
   }
+  course.setInterval(state.settings.interval)
   function status(value: EdaStatus) {
     if (JSON.stringify(value) === JSON.stringify(state.status)) return
     state.status = value
+    course.connect(value)
     send()
   }
   let target: ReturnType<typeof native.topWindow> = null
-  const poll = monitor(() => target, status)
+  const poll = monitor(
+    () => target,
+    status,
+    undefined,
+    Date.now,
+    course.save,
+    (adapter) => {
+      read = adapter.readParts?.bind(adapter)
+    },
+  )
   let hidden = false,
     front = 0,
     ticks = 0
@@ -150,6 +182,7 @@ function start() {
               kind: 'connected',
               version: '4.1.128',
               project: '点灯板',
+              projectId: 'fake',
               page: 'P1',
               unsaved: s === 'orange',
             },
@@ -158,6 +191,7 @@ function start() {
       if (ticks++ % 5 === 0) target = native.topWindow(target?.id)
       void poll()
     }
+    course.tick()
     follow()
   }
   function attach() {
@@ -201,6 +235,9 @@ function start() {
       if (trusted(event, args)) run()
     })
   }
+  ipcMain.on('lesson', (e, ...args) => {
+    if (trusted(e, args, 1)) course.dispatch(args[0])
+  })
   ipcMain.handle('read', (e, ...args) => {
     if (trusted(e, args)) return state
   })
@@ -208,6 +245,7 @@ function start() {
   ipcMain.handle('save', (e, ...args) => {
     if (!trusted(e, args, 1)) throw Error('无效请求')
     state.settings = saveSettings(file, args[0])
+    course.setInterval(state.settings.interval)
     send()
   })
   app.on('second-instance', () => {

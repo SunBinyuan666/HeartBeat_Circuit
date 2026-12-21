@@ -211,7 +211,7 @@ i {
   width: 9px;
   height: 9px;
 }
-i:first-child {
+i.done {
   background: var(--copper);
   border-color: var(--copper);
 }
@@ -293,6 +293,15 @@ button:disabled {
   color: var(--muted);
   cursor: default;
 }
+:where(.action) > button:enabled,
+:where(.action) fieldset > button:enabled {
+  background: var(--copper);
+  color: var(--bg);
+  font-weight: bold;
+}
+.action button:enabled {
+  border-color: var(--copper);
+}
 button:enabled:hover,
 select:hover,
 button[aria-pressed="true"] {
@@ -313,4 +322,54 @@ header button:last-child:hover {
   background: var(--copper);
   color: var(--bg);
   font-weight: bold;
+}
+
+fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+.steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  color: var(--muted);
+  font-size: 12px;
+  margin: 8px 0;
+}
+.steps [aria-current] {
+  color: var(--gold);
+  font-weight: bold;
+}
+.card,
+form,
+.action .options {
+  margin-top: 10px;
+}
+input {
+  font: inherit;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  padding: 8px;
+  border-radius: 6px;
+  min-width: 0;
+  width: 68%;
+}
+.action {
+  max-height: 48%;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.quiet {
+  color: var(--muted);
+  font-size: 13px;
+}
+.action [role="status"] {
+  margin: 6px 0;
+}
+@media (max-height: 460px) {
+  .action {
+    max-height: none;
+  }
 }

@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer as ipc } from 'electron'
 import type { Panel, State } from '../shared/types'
 
 const api: Panel = {
+  lesson: (event) => ipc.send('lesson', event),
   read: () => ipc.invoke('read'),
   subscribe(listener) {
     const receive = (_: Electron.IpcRendererEvent, state: State) => listener(state)

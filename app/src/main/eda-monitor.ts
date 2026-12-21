@@ -11,12 +11,17 @@ export async function connect(title: string) {
   return { version, adapter: new EdaAdapter(session.sessionId) }
 }
 
-type Connection = { version: string; adapter: Pick<EdaAdapter, 'watchStatus'> }
+type Connection = {
+  version: string
+  adapter: Pick<EdaAdapter, 'watchStatus'> & Partial<Pick<EdaAdapter, 'readParts'>>
+}
 export function monitor(
   getWindow: () => { id: number; title: string } | null,
   publish: (s: EdaStatus) => void,
   open: (title: string) => Promise<Connection> = connect,
   now = Date.now,
+  onSave = () => {},
+  onAdapter?: (adapter: Connection['adapter']) => void,
 ) {
   let key: string | undefined,
     generation = 0,
@@ -45,14 +50,21 @@ export function monitor(
       const data = await client.adapter.watchStatus(previous)
       if (current !== generation) return
       failures = 0
+      const saved =
+        previous?.projectId &&
+        previous.projectId === data.projectId &&
+        previous.unsavedTabs.some((title) => !data.unsavedTabs.includes(title))
       previous = data
+      onAdapter?.(client.adapter)
       publish({
         kind: 'connected',
+        projectId: data.projectId,
         project: data.projectName,
         page: data.pageName,
         unsaved: data.unsaved,
         version: client.version,
       })
+      if (saved) onSave()
     } catch (error) {
       if (current !== generation) return
       const code = (error as NodeJS.ErrnoException)?.code
