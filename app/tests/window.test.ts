@@ -12,6 +12,7 @@ test('主进程校验来源，移动只跟随一次，拖出暂停，腾位置�
     send: vi.fn(),
     setWindowOpenHandler: vi.fn(),
   })
+  let minimized = false
   const win = Object.assign(events, {
     webContents: web,
     loadURL: (url: string) => {
@@ -19,12 +20,16 @@ test('主进程校验来源，移动只跟随一次，拖出暂停，腾位置�
     },
     setBounds: vi.fn(),
     isDestroyed: () => false,
-    isMinimized: () => false,
+    isMinimized: () => minimized,
     isFocused: () => false,
     moveTop: vi.fn(),
     showInactive: vi.fn(),
-    minimize: vi.fn(),
-    restore: vi.fn(),
+    minimize: vi.fn(() => {
+      minimized = true
+    }),
+    restore: vi.fn(() => {
+      minimized = false
+    }),
     getBounds: () => area,
   })
   const native = {
@@ -85,6 +90,23 @@ test('主进程校验来源，移动只跟随一次，拖出暂停，腾位置�
     native.minimized.mockReturnValue(false)
     vi.advanceTimersByTime(100)
     expect(win.restore).toHaveBeenCalledOnce()
+
+    // 嘉立创一直最小化时，用户点开面板要能留住，并停在屏幕右侧。
+    native.minimized.mockReturnValue(true)
+    vi.advanceTimersByTime(100)
+    expect(win.minimize).toHaveBeenCalledTimes(2)
+    minimized = false
+    vi.advanceTimersByTime(2000)
+    expect(win.minimize).toHaveBeenCalledTimes(2)
+    expect(win.setBounds).toHaveBeenLastCalledWith({ ...area, x: 1200, width: 400 })
+    // 用户自己收起的面板，嘉立创恢复或移动都不能把它弹出来。
+    minimized = true
+    native.minimized.mockReturnValue(false)
+    frame = { ...area, width: 700 }
+    const placed = win.setBounds.mock.calls.length
+    vi.advanceTimersByTime(500)
+    expect(win.restore).toHaveBeenCalledOnce()
+    expect(win.setBounds).toHaveBeenCalledTimes(placed)
   } finally {
     win.emit('closed')
     vi.useRealTimers()

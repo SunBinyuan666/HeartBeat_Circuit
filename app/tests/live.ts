@@ -45,16 +45,19 @@ async function openEda() {
 const edit = (session: string, y: number) =>
   invoke(session, `return !!await eda.sch_PrimitiveWire.create([1200,${y},1250,${y}],'M1_${y}')`)
 
+const launch = () =>
+  _electron.launch({
+    executablePath: electron as unknown as string,
+    args: ['.'],
+    env: { ...process.env, XINDONG_USER_DATA: join(data, 'user') } as Record<string, string>,
+  })
+
 let eda = await openEda()
 let app: Awaited<ReturnType<typeof _electron.launch>> | undefined
 try {
   show(eda.id, 9)
   move(eda.id, 0, 100, 60, 1700, 1200, 0x14)
-  app = await _electron.launch({
-    executablePath: electron as unknown as string,
-    args: ['.'],
-    env: { ...process.env, XINDONG_USER_DATA: join(data, 'user') } as Record<string, string>,
-  })
+  app = await launch()
   const page = await app.firstWindow()
   const label = (text: string) => page.getByRole('button', { name: text, exact: true })
   const electronApp = app
@@ -97,6 +100,22 @@ try {
   report.最小化跟随ms = await until(async () => (await panel()).minimized, 5000)
   show(eda.id, 9)
   report.恢复跟随ms = await until(async () => !(await panel()).minimized, 5000)
+
+  show(eda.id, 6)
+  await until(async () => (await panel()).minimized, 5000)
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].restore())
+  await delay(1500)
+  report.嘉立创最小化时能点开面板 = (await panel()).minimized ? null : true
+  await app.close()
+  app = await launch()
+  await app.firstWindow()
+  await delay(2500)
+  report.嘉立创最小化时能启动 = (await app.evaluate(({ BrowserWindow }) =>
+    BrowserWindow.getAllWindows()[0].isMinimized(),
+  ))
+    ? null
+    : true
+  show(eda.id, 9)
 
   await app.close()
   app = undefined

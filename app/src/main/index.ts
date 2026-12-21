@@ -129,6 +129,7 @@ function start() {
     front = 0,
     ticks = 0
   let last: Rectangle | undefined
+  let seen: { id: number; down: boolean } | undefined
   function place(bounds: Rectangle, overlap = false) {
     if (state.overlap !== overlap) {
       state.overlap = overlap
@@ -146,22 +147,26 @@ function start() {
     last = bounds
   }
   function follow() {
-    if (state.paused) return
     const id = target?.id
-    if (id && native.minimized(id)) {
-      if (!win.isMinimized()) {
-        hidden = true
-        win.minimize()
-      }
-      front = 0
+    const down = !!id && native.minimized(id)
+    // 只在嘉立创刚被最小化时跟着收一次。之后用户自己点开面板，就不能再收回去。
+    const justMinimized = down && seen?.id === id && !seen.down
+    seen = id ? { id, down } : undefined
+    if (state.paused) return
+    if (justMinimized && !win.isMinimized()) {
+      hidden = true
+      win.minimize()
       return
     }
-    if (hidden) {
+    if (hidden && !down) {
       hidden = false
       win.restore()
       last = undefined
     }
-    if (!id) {
+    // 收起时不摆位置，否则会把用户收起的面板又弹出来。
+    if (win.isMinimized()) return
+    hidden = false
+    if (!id || down) {
       front = 0
       const area = screen.getPrimaryDisplay().workArea
       place({ ...area, x: area.x + area.width - 400, width: 400 })
