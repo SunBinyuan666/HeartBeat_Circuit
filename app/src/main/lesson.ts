@@ -5,6 +5,7 @@ import { drcIssues, type EdaAdapter, type Undo } from '../../../backend/src/eda/
 import { lesson } from '../../../backend/src/lesson/content.ts'
 import {
   ahead,
+  answerHistory,
   checked,
   drawing,
   initial,
@@ -206,22 +207,22 @@ export function controller<T = Undo>(
     publish()
   }
   function snapshot() {
-    const current = data ? view(data.state) : null
+    const current = view(data?.state ?? initial())
     // 找问题之后由问题清单说明，不再重复提示。
     const lost =
-      active && circuit && current?.step === 3 && !current.free
+      active && circuit && current.step === 3 && !current.free
         ? lesson.rounds
-            .slice(0, current?.completed.length)
+            .slice(0, current.completed.length)
             .filter(({ goal }) => diagram.goals[goal].status !== 'pass')
         : []
     const last = history.at(-1)
-    const single = last && !last.auto && current?.step === 3 && data?.state.round === last.before.round
+    const single = last && !last.auto && current.step === 3 && data?.state.round === last.before.round
     return {
       nextCheckAt,
       lesson: {
         revision,
         courseId,
-        checklist: current?.free
+        checklist: current.free
           ? lesson.rounds.map(({ title, goal }) => ({ title, status: diagram.goals[goal].status }))
           : [],
         sketch: diagram,
@@ -235,12 +236,13 @@ export function controller<T = Undo>(
         busy: job && { kind: job.kind, since: job.since, stopping: job.stopping },
         undo: last ? (single ? '撤销这次示范' : '撤销自动画的内容') : '',
         checking,
-        report: current?.report,
+        report: current.report,
         project: data?.projectName,
         hasProgress: !!data,
         mismatch: active && !!projectId && !matches(),
         current: active ? current : null,
-        completed: current?.completed ?? [],
+        completed: current.completed,
+        archive: current.archive,
       },
     }
   }
@@ -394,7 +396,8 @@ export function controller<T = Undo>(
           show(buildCircuit(raw))
           data.state = refreshFree(data.state, diagram.goals)
         }
-        if (auto) data.state = prepare(data.state)
+        // 演示代答不占用学生的首次作答机会。
+        if (auto) data.state = { ...prepare(data.state), ...answerHistory(data.state) }
         if (data.state.step === 4) {
           void scan()
           return
@@ -455,7 +458,8 @@ export function controller<T = Undo>(
       if (raw.projectId !== data.projectId) throw Error()
       show(buildCircuit(raw))
       history.pop()
-      data.state = batch.before.free ? refreshFree(batch.before, diagram.goals) : batch.before
+      const restored = { ...batch.before, ...answerHistory(data.state) }
+      data.state = restored.free ? refreshFree(restored, diagram.goals) : restored
       conclusion = data.state.message
       cache = undefined
       finish(`已撤销。${keptText(kept)}`)
@@ -510,7 +514,10 @@ export function controller<T = Undo>(
       if (job?.kind === 'auto') {
         if (data.state.report?.issues.length)
           return finish(`整图检查发现问题，自动演示已停下，请逐项查看。${saveTip}`)
-        data.state = reduce(data.state, { type: 'answer', value: lesson.steps.explain.answer })
+        data.state = {
+          ...reduce(data.state, { type: 'answer', value: lesson.steps.explain.answer }),
+          ...answerHistory(data.state),
+        }
         return finish(saveTip)
       }
       update()
@@ -579,7 +586,14 @@ export function controller<T = Undo>(
         conclusion = ''
         show()
         if (data.state.step >= 4)
-          data.state = { ...initial(), step: 4, round: 7, completed: data.state.completed, choices: [] }
+          data.state = {
+            ...initial(),
+            ...answerHistory(data.state),
+            step: 4,
+            round: 7,
+            completed: data.state.completed,
+            choices: [],
+          }
         data.projectId = projectId
         data.projectName = projectName
         preview()

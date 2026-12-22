@@ -60,9 +60,12 @@ async function narrow(name, target, prefix = target ? 'm5' : 'm6') {
   if (target) await target.scrollIntoViewIfNeeded()
   assert.ok(
     await page.evaluate(() =>
-      [document.documentElement, ...document.querySelectorAll('.scroll, .action, article')].every(
-        (el) => el.scrollWidth <= el.clientWidth + 1,
-      ),
+      [
+        document.documentElement,
+        ...document.querySelectorAll(
+          '.progress, .scroll, .action, article, .archive, .topic, .archive details',
+        ),
+      ].every((el) => el.scrollWidth <= el.clientWidth + 1),
     ),
   )
   await shot(name, prefix)
@@ -378,6 +381,69 @@ async function checkFree() {
   await button('运行规则检查').waitFor()
 }
 const blank = { ...fixture.raw, pages: [{ id: 'P1', parts: [], ports: [], wires: [] }] }
+async function checkArchive(auto = false) {
+  await page.getByLabel('进度区').getByText('知识点 4/4').waitFor()
+  await click('展开')
+  await click('学习档案')
+  const archive = page.locator('.archive')
+  await archive.getByText('知识点 4/4').waitFor()
+  await archive.locator('.face.celebrate').waitFor()
+  await archive.getByText(content.archive.mastered).waitFor()
+  const topics = archive.locator('.topic')
+  assert.deepEqual(
+    await topics.locator('h3').allTextContents(),
+    content.topics.map((t) => t.title),
+  )
+  assert.equal(await topics.getByText(/已掌握/).count(), 4)
+  assert.equal(await topics.locator('li').count(), 8)
+  await archive.getByText('答错过的题').waitFor()
+  if (auto) {
+    assert.equal(await topics.getByText(/已掌握 · 看了示范/).count(), 4)
+    assert.equal(await topics.getByText(/看示范完成/).count(), 8)
+    await archive.getByText('目前没有答错的题，继续保持！').waitFor()
+    assert.equal(await archive.locator('details').count(), 0)
+    return
+  }
+  await topics
+    .first()
+    .getByText(/已掌握 · 用了提示/)
+    .waitFor()
+  assert.equal(await topics.getByText(/独立掌握/).count(), 3)
+  await topics.getByText('1. 放主控 · 用了提示').waitFor()
+  await topics.getByText('4. 放灯 · 独立完成').waitFor()
+  await topics.getByText('8. 下载口 · 独立完成').waitFor()
+  await picture('archive')
+  const module = content.steps.modules[1]
+  const power = content.rounds[1].question
+  for (const theme of ['dark', 'light']) {
+    if (theme === 'light') {
+      await click('设置')
+      await page.getByLabel('主题').selectOption(theme)
+      await page.locator('main[data-theme=light]').waitFor()
+      await click('学习档案')
+    }
+    await narrow(`archive-${theme}-360`, archive.locator('h2'), 'm7')
+    const mistakes = archive.locator('details')
+    assert.equal(await mistakes.count(), 2)
+    for (const [i, where, q, chosen, why] of [
+      [0, '看方案 · 主控模块', module, '导线', module.detail],
+      [1, '回合 2 · 接电源', power, '12 V', '3.3 V 是它的标准口粮。'],
+    ]) {
+      const item = mistakes.nth(i)
+      const summary = item.locator('summary')
+      assert.ok((await summary.innerText()).includes(where))
+      await summary.getByText(q.text, { exact: true }).waitFor()
+      assert.ok(await item.locator('dl').isHidden())
+      await summary.click()
+      await item.locator('dl').waitFor()
+      assert.deepEqual(await item.locator('dd').allTextContents(), [chosen, q.options[q.answer], why])
+    }
+    await narrow(`mistakes-${theme}-360`, mistakes.last(), 'm7')
+  }
+  await click('设置')
+  await page.getByLabel('主题').selectOption('dark')
+  await page.locator('main[data-theme=dark]').waitFor()
+}
 async function select(name) {
   await click(name)
   await page.getByRole('button', { name, exact: true, pressed: true }).waitFor()
@@ -450,6 +516,7 @@ try {
     await click(item.title)
     await button(item.options[item.answer]).waitFor()
     assert.equal(await rows.count(), materials.length)
+    if (item.title === '主控') await select('导线')
     await select(item.options[item.answer])
     for (const { ref, name, count, lcsc } of item.bom) materials.push([ref, name, String(count), lcsc])
     assert.deepEqual(
@@ -496,6 +563,14 @@ try {
   await shot('expanded')
   await button('检查报告').click()
   await button('学习档案').click()
+  await page.locator('.archive .face.wave').waitFor()
+  assert.equal(
+    await page
+      .locator('.topic')
+      .getByText(/未开始/)
+      .count(),
+    4,
+  )
   await button('收起').click()
   await button('展开').waitFor()
   assert.ok(await button('主控 U1').isDisabled())
@@ -617,7 +692,8 @@ try {
     } else await click(r.intents[r.match])
     await button(r.question.options[r.question.answer]).waitFor()
     assert.equal(await page.locator('details, .calculator').count(), 0)
-    await click(r.question.options[r.question.answer])
+    await click(r.question.options[r.goal === 'power' ? 0 : r.question.answer])
+    if (r.goal === 'power') await page.getByText(r.question.wrong, { exact: true }).waitFor()
     const why = page.locator('details[open]')
     const question = content.steps.questions[r.card]
     await why.getByText(question.why, { exact: true }).waitFor()
@@ -745,11 +821,7 @@ try {
   await page.locator('main[data-theme=dark]').waitFor()
   await click('返回')
   await picture('finished')
-  await click('展开')
-  await click('学习档案')
-  await page.getByText('放主控 · 用了提示', { exact: false }).waitFor()
-  await page.getByText('下载口 · 独立完成', { exact: false }).waitFor()
-  await picture('archive')
+  await checkArchive()
   await app.close()
   await writeFile(file, step4)
   await start()
@@ -778,10 +850,7 @@ try {
   await page.getByText('图还没保存，满意就按 Ctrl+S').waitFor()
   assert.deepEqual(await page.evaluate(async () => (await window.panel.read()).messages), [])
   await narrow('auto-done-360')
-  await click('展开')
-  await click('学习档案')
-  await page.getByText(/下载口 · 看示范完成/).waitFor()
-  assert.equal(await page.getByText(/看示范完成/).count(), 8)
+  await checkArchive(true)
   await shot('auto-archive')
   await click('收起')
   await click('撤销自动画的内容')

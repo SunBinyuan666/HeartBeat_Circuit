@@ -5,8 +5,42 @@ import { initial, view } from '../../backend/src/lesson/engine.ts'
 import { sketch } from '../../backend/src/lesson/sketch.ts'
 import fixture from '../../backend/tests/fixtures/blink-circuit.json'
 import { controller } from '../src/main/lesson'
-import { Calculator, Why } from '../src/renderer/learning'
+import { Archive, Calculator, Why } from '../src/renderer/learning'
 import { Sketch } from '../src/renderer/sketch'
+
+test('学习档案按画图进度切换小芯表情，未完成和已掌握都有文字说明', () => {
+  const state = initial()
+  const html = () => renderToStaticMarkup(<Archive archive={view(state).archive} />)
+  expect(html()).toContain('小芯，挥手')
+  expect(html().match(/未开始/g)).toHaveLength(4)
+  expect(html()).toContain('目前没有答错的题，继续保持！')
+  state.completed.push('hinted')
+  expect(html()).toContain('小芯，开心')
+  expect(html()).toContain('学习中')
+  expect(html()).toContain('1. 放主控 · 用了提示')
+  expect(html()).toContain('2. 接电源 · 未完成')
+  state.completed.push('demo', ...Array(6).fill('independent'))
+  expect(html()).toContain('小芯，庆祝')
+  expect(html()).toContain('已掌握 · 看了示范')
+  expect(html().match(/独立掌握/g)).toHaveLength(3)
+})
+
+test('错题按作答顺序生成折叠项，题目、选择、答案和原因都能复习', () => {
+  const { archive } = view({
+    ...initial(),
+    mistakes: [
+      { id: 'module:2', chosen: 1 },
+      { id: 'round:power', chosen: 0 },
+    ],
+  })
+  const html = renderToStaticMarkup(<Archive archive={archive} />)
+  expect(html).not.toContain('目前没有答错的题')
+  expect(html).not.toMatch(/<details[^>]* open/)
+  const items = html.split('<details').slice(1)
+  expect(items).toHaveLength(2)
+  expect(items[0]).toMatch(/看方案 · 主控模块.*谁来执行程序？.*导线.*主控芯片.*全场最忙/)
+  expect(items[1]).toMatch(/回合 2 · 接电源.*几伏.*12 V.*3\.3 V.*为什么.*标准口粮/)
+})
 
 test('讲解深度决定初始展开状态，手册按钮不含网址，DRC 只给讲解', () => {
   const issues = (['R01', 'DRC'] as const).map((rule) => ({

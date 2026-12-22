@@ -52,7 +52,7 @@ test('首页走到完成，错误三次提示，重启续学，档案保留', as
     for (const r of lesson.rounds) {
       send('intent', { text: r.intents[r.match] })
       expect(snap().current?.round?.card).toBeUndefined()
-      send('answer', { value: r.question.answer })
+      send('answer', { value: r.goal === 'power' ? 0 : r.question.answer })
       const round = snap().current?.round
       expect(round?.calculator).toBe(r.goal === 'resistor')
       if (r.card) {
@@ -134,11 +134,22 @@ test('首页走到完成，错误三次提示，重启续学，档案保留', as
     expect(snap().current?.explain).toBeTruthy()
     send('answer', { value: 0 })
     expect(snap().current?.finished).toBe(true)
-    expect(
-      boot()
-        .snapshot()
-        .lesson.completed.map((item) => item.mode),
-    ).toEqual(['hinted', ...Array(7).fill('independent')])
+    const restored = boot().snapshot().lesson
+    expect(restored.completed.map((item) => item.mode)).toEqual([
+      'hinted',
+      ...Array(7).fill('independent'),
+    ])
+    expect(restored.archive.mastered).toBe(4)
+    expect(restored.archive.mistakes.map((m) => m.id)).toEqual([
+      'module:5',
+      'round:power',
+      'card:R01',
+      'explain',
+    ])
+    c.connect({ ...connected, projectId: 'b' })
+    send('bind')
+    expect(snap().current?.step).toBe(4)
+    expect(snap().archive).toEqual(restored.archive)
   } finally {
     rmSync(dir, { recursive: true })
   }
@@ -240,6 +251,7 @@ test('进度原子存取，重启首页，检查恢复为画，重新开始需�
     expect(db.load()).toBeNull()
     const data = progress()
     data.state.phase = 'check'
+    data.state.mistakes = [{ id: 'module:2', chosen: 1 }]
     writeFileSync(
       join(dir, 'lesson.json'),
       JSON.stringify({ ...data, version: 1, state: { ...data.state, report: undefined } }),
@@ -254,6 +266,7 @@ test('进度原子存取，重启首页，检查恢复为画，重新开始需�
     }
     const a = boot()
     expect(a.snapshot().lesson.current).toBeNull()
+    expect(a.snapshot().lesson.archive.mistakes[0].chosen).toBe('导线')
     a.dispatch({ revision: 1, action: { type: 'resume' } })
     expect(a.snapshot().lesson.current?.round?.phase).toBe('draw')
     const b = boot()
@@ -262,6 +275,8 @@ test('进度原子存取，重启首页，检查恢复为画，重新开始需�
     expect(db.load()?.state.step).toBe(3)
     b.dispatch({ revision: 2, action: { type: 'confirm' } })
     expect(db.load()?.state.step).toBe(1)
+    expect(db.load()?.state.mistakes).toEqual([])
+    expect(b.snapshot().lesson.archive.mistakes).toEqual([])
     for (const raw of ['{', JSON.stringify({ ...data, version: 3 })]) {
       writeFileSync(join(dir, 'lesson.json'), raw)
       expect(db.load()).toBeNull()

@@ -9,7 +9,7 @@ import {
   type Settings,
   type State,
 } from '../shared/types'
-import { Calculator, Materials, Why } from './learning'
+import { Archive, Calculator, Materials, TopicCount, Why } from './learning'
 import { Sketch } from './sketch'
 import { AISettings, Bubble, Chat, ChatPanel, Exchange } from './xiaoxin'
 import './style.css'
@@ -379,7 +379,7 @@ function Lesson({ state, settings }: { state: State; settings: () => void }) {
             </span>
           ))}
         </div>
-        <div className="row">
+        <div className="row progress">
           <span>
             {c?.free ? '自由画图' : '回合'}{' '}
             {c?.free ? c.completed.length : (r?.number ?? state.lesson.completed.length)}/8
@@ -397,6 +397,7 @@ function Lesson({ state, settings }: { state: State; settings: () => void }) {
             ))}
           </div>
           <b>{r?.title ?? (c && c.step < 3 ? steps[c.step - 1] : '')}</b>
+          <TopicCount archive={state.lesson.archive} />
         </div>
       </section>
       {chatting && (
@@ -931,23 +932,12 @@ function App({ state }: { state: State }) {
         )}
         {page === '设置' ? (
           <Preferences settings={state.settings} hasKey={state.hasKey} />
-        ) : page !== '原理图' ? (
+        ) : page === '学习档案' ? (
+          <Archive archive={state.lesson.archive} />
+        ) : page === '检查报告' ? (
           <article>
             <h2>{page}</h2>
-            {page === '学习档案' ? (
-              state.lesson.completed.length ? (
-                state.lesson.completed.map(({ title, mode, number }) => (
-                  <p key={title}>
-                    {number}. {title} ·{' '}
-                    {mode === 'demo' ? '看示范完成' : mode === 'hinted' ? '用了提示' : '独立完成'}
-                  </p>
-                ))
-              ) : (
-                '还没有完成的回合。'
-              )
-            ) : (
-              <Report lesson={state.lesson} />
-            )}
+            <Report lesson={state.lesson} />
           </article>
         ) : expanded ? (
           <article className="sheet">

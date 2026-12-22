@@ -1,7 +1,7 @@
 {
   "name": "@heartbeat-circuit/app",
   "productName": "芯动回路",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "private": true,
   "type": "module",
   "main": "out/main/index.js",
@@ -40,7 +40,8 @@
     "live": "node tests/live.ts",
     "live:lesson": "node tests/live-lesson.ts",
     "live:ai": "node tests/live-ai.ts",
-    "live:demo": "node tests/live-demo.ts"
+    "live:demo": "node tests/live-demo.ts",
+    "live:zero": "node tests/live-zero.ts"
   },
   "build": {
     "electronDist": "node_modules/electron/dist",

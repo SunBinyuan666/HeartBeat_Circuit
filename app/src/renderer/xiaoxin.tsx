@@ -2,7 +2,6 @@ import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 're
 import type { Message, Settings } from '../shared/types'
 import { type Emotion, Face } from './face'
 
-const api = window.panel
 const moods = {
   wave: '挥手',
   think: '思考',
@@ -25,6 +24,7 @@ function reason(value: Message['reason']) {
 }
 
 export function AISettings({ ai, hasKey }: { ai: Settings['ai']; hasKey: boolean }) {
+  const api = window.panel
   const field = useRef<HTMLInputElement>(null)
   const [error, setError] = useState('')
   const [result, setResult] = useState('')
@@ -152,13 +152,13 @@ export function Exchange({
       <Bubble emotion={m.emotion}>
         <div>{replyText(m)}</div>
         {(m.status === 'thinking' || m.status === 'typing') && (
-          <button type="button" onClick={api.stop}>
+          <button type="button" onClick={window.panel.stop}>
             停止
           </button>
         )}
         {m.status === 'error' && (
           <div className="options">
-            <button type="button" onClick={() => api.retry(m.id)}>
+            <button type="button" onClick={() => window.panel.retry(m.id)}>
               重试
             </button>
             {(m.reason === 'auth' || m.reason === 'balance' || m.reason === 'not_installed') && (
@@ -227,7 +227,7 @@ export function ChatPanel({
             <Bubble emotion="wave">想从哪里聊起？</Bubble>
             <div className="quick">
               {[`${title}是干嘛的？`, '为什么要这样接？', '我卡住了，先看哪里？'].map((text) => (
-                <button key={text} type="button" onClick={() => api.ask(text)}>
+                <button key={text} type="button" onClick={() => window.panel.ask(text)}>
                   {text}
                 </button>
               ))}
@@ -270,7 +270,7 @@ export function Chat({
         e.preventDefault()
         if (disabled || composing.current || !draft.trim()) return
         show()
-        api.ask(draft.trim())
+        window.panel.ask(draft.trim())
         setDraft('')
       }}
     >

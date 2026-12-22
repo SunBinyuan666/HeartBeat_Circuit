@@ -86,10 +86,12 @@ test('不必求助就能示范，写图时不检查，成功后撤销，重新�
 })
 
 test('进入下一回合后还能撤销示范，保留学生改过的图元', async () => {
-  const { send, demo, board, env, snap } = setup()
+  const { c, send, demo, board, env, snap } = setup()
   send('demo')
   await wait(150)
   send('next')
+  c.dispatch({ revision: snap().revision, action: { type: 'intent', text: '接电源' } })
+  c.dispatch({ revision: snap().revision, action: { type: 'answer', value: 0 } })
   expect(snap().undo).toBe('撤销自动画的内容')
   const raw = await board.readCircuit()
   raw.pages[0].parts[0].designator = 'U5'
@@ -99,6 +101,7 @@ test('进入下一回合后还能撤销示范，保留学生改过的图元', as
   expect(await board.readCircuit()).toEqual(raw)
   expect(snap().notice).toContain('有 1 处你后来改过，已保留')
   expect(snap().current?.round).toMatchObject({ number: 1, phase: 'draw' })
+  expect(snap().archive.mistakes).toMatchObject([{ id: 'round:power', chosen: '12 V' }])
 })
 
 test('规划失败原样提示，写入失败区分是否恢复，允许重试', async () => {
@@ -192,6 +195,8 @@ test('新建后只在同一工程自动走课，八回合复用回读，不发 A
   expect(snap().current?.finished, snap().error).toBe(true)
   expect(snap().current?.explain?.feedback).toBe(lesson.steps.explain.right)
   expect(snap().completed.map((v) => v.mode)).toEqual(Array(8).fill('demo'))
+  expect(snap().archive.topics.map((t) => t.method)).toEqual(Array(4).fill('demo'))
+  expect(save.mock.lastCall?.[0].state).toMatchObject({ firstCorrect: [], mistakes: [] })
   expect(snap().notice).toContain('图还没保存，满意就按 Ctrl+S')
   expect(read).toHaveBeenCalledTimes(2)
   expect(drc).toHaveBeenCalledOnce()
