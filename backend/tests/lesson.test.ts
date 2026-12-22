@@ -6,11 +6,24 @@ import {readCircuit} from '../src/eda/scripts.ts'
 import {ledCurrent} from '../src/lesson/calculator.ts'
 import {lesson,schema} from '../src/lesson/content.ts'
 import {goals} from '../src/lesson/goals.ts'
+import {sketch} from '../src/lesson/sketch.ts'
 import {checked,initial,progress,reduce,view} from '../src/lesson/engine.ts'
 
 test('八回合配置和第一课内容严格校验',()=>{
   assert.deepEqual(lesson.rounds.map(r=>r.goal),goals)
+  assert.deepEqual(lesson.topics.map(t=>[t.id,...t.rounds]),[
+    ['power','mcu','power','decoupling'],['light','led','resistor'],['boot','boot0','reset'],['swd','swd']
+  ])
   for (const mutate of [
+    (d:typeof lesson)=>Reflect.deleteProperty(d,'topics'),
+    (d:typeof lesson)=>d.topics.pop(),
+    (d:typeof lesson)=>d.topics[0]!.summary=' ',
+    (d:typeof lesson)=>d.topics[0]!.id=d.topics[1]!.id,
+    (d:typeof lesson)=>d.topics[0]!.rounds.pop(),
+    (d:typeof lesson)=>d.topics[0]!.rounds.push('swd'),
+    (d:typeof lesson)=>d.topics[0]!.rounds[0]='led',
+    (d:typeof lesson)=>d.topics[0]!.rounds[0]='unknown',
+    (d:typeof lesson)=>d.archive.mastered=' ',
     (d:typeof lesson)=>d.rounds.pop(),
     (d:typeof lesson)=>d.rounds[0]!.hello=' ',
     (d:typeof lesson)=>d.rounds[0]!.id=d.rounds[1]!.id,
@@ -40,6 +53,91 @@ test('八回合配置和第一课内容严格校验',()=>{
     const copy=structuredClone(lesson)
     mutate(copy)
     assert.equal(schema.safeParse(copy).success,false)
+  }
+})
+
+test('首次作答记录按时间排列，喜好和改选不记，问题卡不依赖最新报告',()=>{
+  let s=initial()
+  for(const index of [0,1,2]) s=reduce(s,{type:'choose',index,value:1})
+  s=reduce(s,{type:'next'})
+  assert.deepEqual(s.mistakes,[])
+  for(const index of [1,0,2,3,4]){
+    s=reduce(s,{type:'open',index})
+    const {answer}=lesson.steps.modules[index]!
+    for(const value of [index===1?1:answer,1-answer,answer,1-answer])
+      s=reduce(s,{type:'choose',index,value})
+  }
+  assert.deepEqual(s.mistakes,[{id:'module:2',chosen:1}])
+  s=reduce(s,{type:'next'})
+  for(const r of lesson.rounds){
+    s=reduce(s,{type:'intent',text:r.title})
+    s=reduce(s,{type:'answer',value:r.id==='led'?2:r.question.answer})
+    s=reduce(s,{type:'draw'})
+    s=reduce(check(s,{status:'pass'}),{type:'next'})
+  }
+  const issue={id:'a',rule:'R01' as const,title:'灯',message:'',primitiveIds:[]}
+  s=checked(s,{issues:[issue],at:1,warnings:0})
+  s=reduce(reduce(s,{type:'open',index:0}),{type:'next'})
+  for(const value of [1,0,1]) s=reduce(s,{type:'choose',index:0,value})
+  s=reduce(reduce(s,{type:'next'}),{type:'fix'})
+  s=checked(s,{issues:[],at:2,warnings:0})
+  s=progress.parse(reduce(s,{type:'answer',value:0}))
+  assert.deepEqual(s.mistakes,[{id:'module:2',chosen:1},{id:'round:led',chosen:2},
+    {id:'card:R01',chosen:1},{id:'explain',chosen:0}])
+  const list=view(s).archive.mistakes
+  assert.deepEqual(list.map(m=>m.where),['看方案 · 主控模块','回合 4 · 放灯','弄懂原因 · R01','复检 · 解释你的设计'])
+  assert.deepEqual(list.map(m=>m.why),[lesson.steps.modules[1]!.detail,lesson.rounds[3]!.question.right,
+    lesson.steps.questions.R01.why,lesson.steps.explain.right])
+  assert.deepEqual(list.map(m=>m.chosen),['导线','VDD','在电阻两端再接一根线','让芯片复位'])
+  assert.deepEqual(list.map(m=>m.correct),['主控芯片','PA5','把电阻串进灯的支路','限制流过灯和引脚的电流'])
+  assert.deepEqual(initial().mistakes,[])
+})
+test('旧进度补空错题，拒绝重复、未知题号、越界和正确选项',()=>{
+  const old={...initial(),mistakes:undefined,firstCorrect:undefined}
+  for(const version of [1,2]){
+    const state=version===1 ? {...old,report:undefined} : old
+    const file=JSON.stringify({version,projectId:'p',projectName:'',state})
+    assert.deepEqual(saved.parse(JSON.parse(file)).state,initial())
+  }
+  const wrong={id:'module:2',chosen:1}
+  for(const mistakes of [[wrong,wrong],[{...wrong,id:'need:1'}],[{...wrong,id:'card:R99'}],
+    [{...wrong,chosen:2}],[{...wrong,chosen:0}],Array(31).fill(wrong)])
+    assert.ok(!progress.safeParse({...initial(),mistakes}).success)
+})
+test('引导看已过回合，自由画图按实际通过项统计，掌握方式按示范、提示、独立排序',()=>{
+  let s=start()
+  assert.equal(view(s).archive.status,'new')
+  s=reduce(check(reduce(draw(s),{type:'hint'}),{status:'pass'}),{type:'next'})
+  assert.equal(view(s).archive.status,'learning')
+  assert.deepEqual(view(s).archive.topics.map(t=>t.status),['learning','new','new','new'])
+  const results=sketch().goals
+  for(const goal of ['mcu','led','resistor','swd'] as const) results[goal]={status:'pass'}
+  const free=progress.parse(reduce(s,{type:'free'},results))
+  assert.deepEqual(free.mistakes,s.mistakes)
+  const a=view(free).archive
+  assert.equal(a.mastered,2)
+  assert.deepEqual(a.topics.map(t=>t.status),['learning','mastered','new','mastered'])
+  assert.deepEqual(a.topics.map(t=>t.method),[undefined,'independent',undefined,'independent'])
+  s=progress.parse(reduce(free,{type:'guided'},results))
+  assert.equal(view(s).archive.mastered,0)
+  s=reduce(reduce(draw(s),{type:'demoed',round:1}),{type:'next'})
+  s=check(draw(s),{status:'pass'})
+  assert.equal(view(s).archive.topics[0]!.method,'demo')
+  for(const goal of goals) results[goal]={status:'pass'}
+  const all=progress.parse(reduce(s,{type:'free'},results))
+  assert.equal(view(all).archive.mastered,4)
+  assert.equal(view(all).archive.status,'mastered')
+  assert.deepEqual(view(reduce(all,{type:'next'})).archive,view(all).archive)
+})
+test('切换模式重答，保留第一次答错的选项，第一次答对的题也不会误记',()=>{
+  for(const value of [0,1]){
+    const ask=reduce(start(),{type:'intent',text:'主控'})
+    const first=reduce(ask,{type:'answer',value})
+    const free=reduce(first,{type:'free'},sketch().goals)
+    const again=reduce(reduce(free,{type:'guided'}),{type:'intent',text:'主控'})
+    const last=reduce(again,{type:'answer',value:2})
+    assert.equal(last.answer,2)
+    assert.deepEqual(last.mistakes,first.mistakes)
   }
 })
 
@@ -229,6 +327,7 @@ test('七步和八回合，提示按级显示，答案锁定',()=>{
     s=reduce(s,{type:'next'})
   }
   assert.equal(s.step,4)
+  assert.deepEqual(view(s).archive.topics.map(t=>t.method),['hinted','independent','independent','independent'])
   assert.equal(view(s).cards.length,0)
   const old={version:1,projectId:'a',projectName:'板',state:{...s,step:6,report:undefined}}
   assert.deepEqual(saved.parse(JSON.parse(JSON.stringify(old))).state,s)

@@ -1,4 +1,35 @@
 {
+  "archive": {
+    "new": "从放好第一颗芯片开始，咱们一起点亮小灯吧！",
+    "learning": "你画好的每一步都记在这里啦，看看接下来想练哪一项？",
+    "mastered": "四个知识点都拿下啦，这块板你已经能讲明白了！"
+  },
+  "topics": [
+    {
+      "id": "power",
+      "title": "给芯片供电",
+      "summary": "接好电源和地，再用小电容稳住电压。",
+      "rounds": ["mcu", "power", "decoupling"]
+    },
+    {
+      "id": "light",
+      "title": "点亮一盏灯",
+      "summary": "认准小灯的正负极，串上电阻管住电流。",
+      "rounds": ["led", "resistor"]
+    },
+    {
+      "id": "boot",
+      "title": "让芯片正常启动",
+      "summary": "拉低 BOOT0，按一下复位键就能重跑程序。",
+      "rounds": ["boot0", "reset"]
+    },
+    {
+      "id": "swd",
+      "title": "把程序送进芯片",
+      "summary": "接好 SWD 的数据线和时钟线，让程序进得去。",
+      "rounds": ["swd"]
+    }
+  ],
   "steps": {
     "needs": [
       {

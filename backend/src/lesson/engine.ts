@@ -33,21 +33,42 @@ const report = z.strictObject({
   }))
 })
 export type Report = z.infer<typeof report>
-function topics(r:Report|null) {
+function reportRules(r:Report|null) {
   return [...new Set(r?.issues.map(i=>i.rule))]
 }
+// 只存题号和选项下标。复检会替换报告，用规则号才能找回原题。
+type Quiz = {where:string,text:string,options:string[],answer:number,why:string}
+const quizzes = new Map<string,Quiz>()
+for (const [i,c] of steps.modules.entries())
+  quizzes.set('module:'+(i+1),{...c,where:'看方案 · '+c.title+'模块',why:c.detail})
+for (const [i,r] of rounds.entries())
+  // 答对的夸奖放在错题里不合适，去掉开头的「对」「没错」之类。
+  quizzes.set('round:'+r.id,{...r.question,where:'回合 '+(i+1)+' · '+r.title,why:r.question.right.replace(/^(对喽|对|没错|是的)[，！]/,'')})
+for (const [id,c] of Object.entries(steps.questions))
+  quizzes.set('card:'+id,{...c,where:'弄懂原因 · '+id})
+quizzes.set('explain',{...steps.explain,where:'复检 · 解释你的设计',why:steps.explain.right})
+
+const quizId=z.string().refine(id=>quizzes.has(id))
+const mistake=z.strictObject({id:quizId,chosen:index.max(2)}).refine(({id,chosen})=>{
+  const q=quizzes.get(id)
+  return q && chosen<q.options.length && chosen!==q.answer
+})
 export const legacy = z.strictObject({
   step:z.int().min(1).max(8),round,phase:z.enum(['intent','ask','watch','draw','check','help','passed']),
   choices:z.array(choice.nullable()),opened:z.array(index),scanned:z.boolean(),
   intent:z.string().max(200),answer:index.max(2).nullable(),hints:index.max(3),demo:z.boolean(),
   token:index,count:index,problem:z.string(),message:z.string(),quiet:z.boolean(),
   mode,completed:z.array(mode).max(8),
+  mistakes:z.array(mistake).max(30).default([]),
+  firstCorrect:z.array(quizId).max(30).default([]),
   free:z.boolean().default(false),
   work:z.array(z.strictObject({mode,hints:index.max(3),passed:z.boolean()})).refine(items=>!items.length || items.length===8).default([])
 })
 export const progress = legacy.extend({report:report.nullable()}).refine(s=>{
+  const answered=[...s.firstCorrect,...s.mistakes.map(m=>m.id)]
+  if (new Set(answered).size!==answered.length) return false
   const count = s.report?.issues.length ?? 0
-  const size = [0,3,5,0,count,topics(s.report).length,0,0,0][s.step]!
+  const size = [0,3,5,0,count,reportRules(s.report).length,0,0,0][s.step]!
   if (s.step<4 && s.report || s.step>4 && !s.report) return false
   if (s.step===4 && s.scanned!==!!s.report || s.step>=4 && s.step<=6 && s.report && !count) return false
   if (s.step===8 && (count || s.answer===null) || s.step===7 && s.answer!==null) return false
@@ -74,14 +95,17 @@ export type State = z.infer<typeof progress>
 export function initial():State {
   return {free:false,work:[],report:null,step:1,round:0,phase:'intent',choices:[null,null,null],opened:[],scanned:false,
     intent:'',answer:null,hints:0,demo:false,token:0,count:0,problem:'',message:'',quiet:false,
-    mode:'independent',completed:[]}
+    mode:'independent',completed:[],mistakes:[],firstCorrect:[]}
+}
+export function answerHistory(s:State) {
+  return {mistakes:s.mistakes,firstCorrect:s.firstCorrect}
 }
 function advance(s:State,step:number,round=s.round):State {
-  const size = step===2 ? 5 : step===5 ? topics(s.report).length : 0
+  const size = step===2 ? 5 : step===5 ? reportRules(s.report).length : 0
   const work=step===3 ? s.work : []
   const item=work[round]
   return {...initial(),report:s.report,step,round,choices:Array(size).fill(null),completed:s.completed,token:s.token,
-    work,mode:item?.mode ?? 'independent',hints:item?.hints ?? 0}
+    ...answerHistory(s),work,mode:item?.mode ?? 'independent',hints:item?.hints ?? 0}
 }
 export function checked(s:State,report:Report):State {
   if (!report.issues.length) return {...advance(s,7),report}
@@ -130,18 +154,31 @@ function finishCheck(s:State,r:Result|null,quiet:boolean):State {
 export function ahead(s:State):State {
   return {...finishCheck(s,{status:'pass'},false),message:'这一步你已经提前画好了'}
 }
+// 切回引导、撤销示范后可能再次遇到同一题，首次答对也要记住。
+function record(s:State,id:string,chosen:number):State {
+  if (s.firstCorrect.includes(id) || s.mistakes.some(m=>m.id===id)) return s
+  return chosen===quizzes.get(id)!.answer
+    ? {...s,firstCorrect:[...s.firstCorrect,id]}
+    : {...s,mistakes:[...s.mistakes,{id,chosen}]}
+}
 export function reduce(s:State,event:unknown,results?:Results):State {
   const e = eventSchema.safeParse(event).data
   if (!e) return s
   if (s.step!==3) {
     if (e.type==='next' && ready(s)) return advance(s,s.step+1)
     if (e.type==='fix' && s.step===6) return advance(s,7)
-    if (e.type==='answer' && s.step===7 && s.report?.issues.length===0) return {...advance(s,8),answer:e.value}
+    if (e.type==='answer' && s.step===7 && s.report?.issues.length===0)
+      return {...advance(record(s,'explain',e.value),8),answer:e.value}
     if (e.type==='open' && (s.step===2 || s.scanned) && e.index<s.choices.length && !s.opened.includes(e.index))
       return {...s,opened:[...s.opened,e.index]}
     if (e.type==='choose' && (s.step===1 || s.step===5 || s.step===2 && s.opened.includes(e.index))
-      && e.index<s.choices.length && s.choices[e.index]!==e.value)
+      && e.index<s.choices.length && s.choices[e.index]!==e.value) {
+      if (s.step!==1 && s.choices[e.index]===null) {
+        const id=s.step===2 ? 'module:'+(e.index+1) : 'card:'+reportRules(s.report)[e.index]
+        s=record(s,id,e.value)
+      }
       return {...s,choices:s.choices.with(e.index,e.value)}
+    }
     return s
   }
   switch (e.type) {
@@ -161,7 +198,7 @@ export function reduce(s:State,event:unknown,results?:Results):State {
       break
     case 'intent': if (s.phase==='intent') return {...s,intent:e.text,phase:'ask'}
       break
-    case 'answer': if (s.phase==='ask') return {...s,answer:e.value,phase:'watch'}
+    case 'answer': if (s.phase==='ask') return {...record(s,'round:'+rounds[s.round]!.id,e.value),answer:e.value,phase:'watch'}
       break
     case 'draw': if (s.phase==='watch') {
       const r=results?.[rounds[s.round]!.goal]
@@ -212,6 +249,27 @@ function feedback(correct:boolean,answer:string,i:number) {
   return correct ? ['抓住重点了！','正是这样。','好眼力！'][i%3] :
     ['差一点，再看看「'+answer+'」。','换个角度想想，应该选「'+answer+'」。','这里容易混，选「'+answer+'」更合适。'][i%3]
 }
+function archive(s:State) {
+  const items=rounds.map(({id,title},i)=>({
+    id,title,number:i+1,mode:s.free ? (s.work[i]?.passed ? s.work[i].mode : undefined) : s.completed[i]
+  }))
+  const completed=items.flatMap(({title,number,mode})=>mode ? [{title,number,mode}] : [])
+  const topics=lesson.topics.map(({rounds:ids,...topic})=>{
+    const members=ids.map(id=>items.find(r=>r.id===id)!)
+    const modes=members.map(r=>r.mode)
+    const status=!modes.some(Boolean) ? 'new' : modes.includes(undefined) ? 'learning' : 'mastered'
+    const method=status!=='mastered' ? undefined :
+      modes.includes('demo') ? 'demo' : modes.includes('hinted') ? 'hinted' : 'independent'
+    return {...topic,rounds:members,status,method} as const
+  })
+  const mastered=topics.filter(t=>t.status==='mastered').length
+  const status=mastered===topics.length ? 'mastered' : completed.length ? 'learning' : 'new'
+  const mistakes=s.mistakes.map(({id,chosen})=>{
+    const {where,text,options,answer,why}=quizzes.get(id)!
+    return {id,where,text,chosen:options[chosen]!,correct:options[answer]!,why}
+  })
+  return {completed,archive:{topics,mastered,status,message:lesson.archive[status],mistakes} as const}
+}
 export function view(s:State) {
   const r = rounds[s.round]!
   const q = r.question
@@ -220,7 +278,7 @@ export function view(s:State) {
   const turn=s.round%3
   const learned=s.free || s.answer!==null
   const focusPassed=s.free && !!s.work[s.round]?.passed
-  const rules = s.step===5 ? topics(s.report) : []
+  const rules = s.step===5 ? reportRules(s.report) : []
   const cards = s.step===2 ? steps.modules : rules.map(id=>steps.questions[id])
   const final = steps.explain
   const questions = s.step===1 ? steps.needs : cards
@@ -249,10 +307,7 @@ export function view(s:State) {
         feedback:!card || !answered ? undefined :
           feedback(s.choices[i]===card.answer,card.options[card.answer]!,i)+(s.step===5?card.detail:'')}
     }),
-    completed:rounds.flatMap(({title},i)=>{
-      const mode=s.free ? s.work[i]?.passed && s.work[i]!.mode : s.completed[i]
-      return mode ? [{mode,title,number:i+1}] : []
-    }),
+    ...archive(s),
     round:started ? {
       hello:r.hello,focusPassed,number:s.round+1,goal:r.goal,title:r.title,phase:s.phase,intents:s.phase==='intent'?r.intents:[],
       reply:!s.intent ? undefined : match ?

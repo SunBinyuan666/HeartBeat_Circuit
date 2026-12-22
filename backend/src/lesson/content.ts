@@ -19,11 +19,17 @@ const round = z.strictObject({
   question,card:rule.optional(),
   watch:text,task:text,goal:z.enum(goals),hints:z.array(text).length(3),praise:text
 }).refine(r=>r.match<r.intents.length)
+const topic = z.strictObject({id:text,title:text,summary:text,rounds:z.array(text).min(1)})
 export const schema = z.strictObject({
+  archive:z.strictObject({new:text,learning:text,mastered:text}),
+  topics:z.array(topic).length(4).refine(items=>new Set(items.map(t=>t.id)).size===items.length),
   manuals:z.record(text,manual),
   steps:z.strictObject({needs:z.array(need).length(3),modules:z.array(moduleCard).length(5),questions:z.record(rule,ruleCard),explain:question}),
   rounds:z.array(round).length(8).refine(rs=>new Set(rs.map(r=>r.id)).size===8)
-}).superRefine(({steps,manuals},ctx)=>{
+}).superRefine(({steps,manuals,topics,rounds},ctx)=>{
+  const ids=topics.flatMap(t=>t.rounds)
+  if (ids.length!==rounds.length || !rounds.every(r=>ids.includes(r.id)))
+    ctx.addIssue({code:'custom',path:['topics'],message:'每个回合必须恰好属于一个知识点'})
   for (const [id,{source}] of Object.entries(steps.questions)) {
     if (source ? !Object.hasOwn(manuals,source.manual) : id!=='DRC')
       ctx.addIssue({code:'custom',path:['steps','questions',id,'source'],message:'请指定课程中的手册'})
