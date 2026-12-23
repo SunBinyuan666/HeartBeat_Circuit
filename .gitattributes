@@ -1,3 +1,5 @@
 # 嘉立创工程文件和真实采集样本必须逐字节保留
 test_projects/** -text
 backend/tests/fixtures/** -text
+# 面板代码统一用 LF，否则 Windows 上检出后格式检查会失败
+app/** text=auto eol=lf
