@@ -10,12 +10,6 @@ function chat(index: number, said: string): Context {
   }
 }
 
-function intent(index: number, matches: boolean): Context {
-  const round = lesson.rounds[index]!
-  const said = round.intents.find((_, i) => (i === round.match) === matches)!
-  return { ...chat(index, said), kind: 'intent', matches }
-}
-
 function scenarios(): [string, Context][] {
   const history = [{ said: '限流电阻是干嘛的？', reply: '它能限制流过灯和引脚的电流。' }]
   const follow = '那换大一点会怎样？'
@@ -32,7 +26,6 @@ function scenarios(): [string, Context][] {
     }])
   }
   cases.push(
-    ['打算不符 1', intent(0, false)], ['打算不符 2', intent(1, false)], ['打算符合', intent(2, true)],
     ['正常提问 1', chat(2, '为什么要在电源旁边放小电容？')],
     ['正常提问 2', { ...chat(4, '为什么不能直接连？'), circuit: 'U1.PA5 与 D1.A 直连。',
       conclusion: 'D1 正极直接接到了 U1 的 PA5，请给灯串入 680 Ω 电阻。' }],

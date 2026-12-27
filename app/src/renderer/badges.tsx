@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import type { State } from '../shared/types'
 import { Face } from './face'
+import { defaults } from './start'
 
 type Topic = State['lesson']['archive']['topics'][number]
 const icons: Record<string, string> = {
@@ -97,39 +98,37 @@ export function useCelebration(state: State, visible: boolean) {
 }
 
 export function Completion({
-  topics,
+  lesson,
   playing,
-  open,
+  later,
 }: {
-  topics: Topic[]
+  lesson: State['lesson']
   playing: boolean
-  open: () => void
+  later: number
 }) {
+  const count = Object.values(lesson.sketch.parts).filter((p) => p.present).length
+  const byDemo = lesson.completed.filter((r) => r.mode === 'demo').length
   return (
     <div className={playing ? 'completion playing' : 'completion'}>
-      <div className="salute" aria-hidden="true">
-        <svg viewBox="0 0 260 64" fill="none" stroke="currentColor" strokeWidth="1.5">
-          <title>铜线与火花</title>
-          <path d="M10 41h34l14-14h28M32 53h30l10-10h18M250 41h-34l-14-14h-28M228 53h-30l-10-10h-18" />
-          <circle cx="7" cy="41" r="3" />
-          <circle cx="253" cy="41" r="3" />
-          <path
-            className="sparks"
-            d="M42 10v12m-6-6h12M76 7v8m-4-4h8M218 10v12m-6-6h12M184 7v8m-4-4h8"
-          />
-        </svg>
-        <Face emotion="celebrate" size={64} />
-      </div>
-      <strong role="status">第一课完成！</strong>
-      <p>从选元件到查接线，你已经走完了点灯板的设计流程。</p>
+      <Face emotion="celebrate" size={64} />
+      <h1 role="status">点灯板画完了，检查通过</h1>
       <div className="badges">
-        {topics.map((topic) => (
+        {lesson.archive.topics.map((topic) => (
           <Badge key={topic.id} topic={topic} />
         ))}
       </div>
-      <button type="button" onClick={open}>
-        看学习档案
-      </button>
+      <dl>
+        <dt>画了什么</dt>
+        <dd>
+          {count} 个元件，八个步骤
+          {byDemo === 8 ? '都由小芯画' : byDemo ? `，其中 ${byDemo} 步由小芯画` : '都是你自己画的'}。
+        </dd>
+        <dt>按默认定的</dt>
+        <dd>{defaults}</dd>
+        <dt>可以回顾</dt>
+        <dd>{later ? `还有 ${later} 道题没做，随时能回来看。` : '题目都做过了。'}</dd>
+      </dl>
+      <small>图还没保存，满意就在嘉立创里按 Ctrl+S。</small>
     </div>
   )
 }

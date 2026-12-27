@@ -20,6 +20,8 @@ export const choices = {
   depth: ['beginner', 'advanced'],
   theme: ['dark', 'light'],
   ai: ['codex', 'claude', 'deepseek', 'off'],
+  questions: ['normal', 'few', 'off'],
+  motion: ['full', 'light', 'off'],
 } as const
 export type Settings = { [K in keyof typeof choices]: (typeof choices)[K][number] }
 export type KeyVendor = Exclude<Vendor, 'codex'>
@@ -43,9 +45,13 @@ export type State = ReturnType<ReturnType<typeof controller>['snapshot']> & {
   paused: boolean
   overlap: boolean
 }
-export const demoActions = ['auto', 'stopAuto', 'undoDemo', 'practice', 'practiceAuto'] as const
+export const ways = ['auto', 'together', 'self'] as const
+export type Way = (typeof ways)[number]
+export const demoActions = ['pause', 'stop', 'undoLast', 'undoAll', 'allow', 'deny'] as const
 export type DemoAction = (typeof demoActions)[number]
 export type Panel = {
+  begin: (way: Way, target: 'current' | 'practice', revision: number) => void
+  way: (way: Way, revision: number) => void
   demo: (action: DemoAction, revision: number) => void
   ask: (text: string) => void
   stop: () => void

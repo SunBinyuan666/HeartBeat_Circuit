@@ -16,7 +16,7 @@ const success = { ok: true, value: reply } as const
 function sample(): NonNullable<Material> {
   return {
     projectId: '板',
-    state: { ...initial(), step: 3, choices: [], phase: 'draw', intent: '先放主控', answer: 0 },
+    state: initial(),
     circuit: undefined,
     conclusion: '',
     checking: false,
@@ -138,10 +138,10 @@ test('错误可重试，沿用原提示级别，采用最新检查结论，错�
   expect(talk.snapshot().at(-1)).toMatchObject({ said: '问题', status: 'done' })
 })
 
-test('排队追问到发送时才取历史，打算、提示和已完成的对话跨回合与步骤保留', async () => {
+test('排队追问到发送时才取历史，提示和已完成的对话跨回合与步骤保留', async () => {
   const { talk, data, ask } = setup()
   data.state.hints = 1
-  await talk.ask('intent', '先放芯片')
+  await talk.ask('chat', '先放芯片')
   await talk.ask('hint', '')
   ask.mockResolvedValueOnce({ ok: false, reason: 'network' })
   await talk.ask('chat', '没发出去')
@@ -150,7 +150,7 @@ test('排队追问到发送时才取历史，打算、提示和已完成的对�
   const first = talk.ask('chat', '限流电阻做什么？')
   data.state.round++
   await talk.ask('chat', '那换大一点呢？')
-  data.state.step++
+  data.state.step = 4
   gate.resolve(success)
   await first
   expect(ask.mock.calls.at(-1)?.[0].history).toEqual(
@@ -181,19 +181,17 @@ test.each(['工程', '重新开始'])('换%s会清空对话，中止尚未返回
 })
 
 test('最多保留 40 条，切换来源或密钥释放旧实例，关闭 AI 和无效输入都不发请求', async () => {
-  const { talk, ask, create, dispose, data, check } = setup()
+  const { talk, ask, create, dispose, check } = setup()
   for (const input of [2, null, {}, '  ', '问'.repeat(201)]) await talk.ask('chat', input)
   expect(create).not.toHaveBeenCalled()
-  data.state.phase = 'intent'
-  await talk.ask('chat', '还没说打算')
+  await talk.ask('chat', '还没动笔')
   expect(create).toHaveBeenCalledOnce()
-  data.state.phase = 'ask'
   for (let i = 0; i < 42; i++) await talk.ask('chat', String(i))
   expect(talk.snapshot()).toHaveLength(40)
   expect(talk.snapshot()[0].said).toBe('2')
   expect(create).toHaveBeenCalledOnce()
   talk.configure('claude')
-  await talk.ask('intent', '主控')
+  await talk.ask('chat', '主控')
   talk.configure('claude')
   expect(dispose).toHaveBeenCalledTimes(2)
   await talk.ask('chat', '问题')
@@ -201,7 +199,7 @@ test('最多保留 40 条，切换来源或密钥释放旧实例，关闭 AI 和
   expect(dispose).toHaveBeenCalledTimes(3)
   ask.mockClear()
   create.mockClear()
-  for (const kind of ['chat', 'intent', 'hint'] as const) await talk.ask(kind, '问题')
+  for (const kind of ['chat', 'hint'] as const) await talk.ask(kind, '问题')
   await talk.test()
   expect([ask, check, create].every((fn) => fn.mock.calls.length === 0)).toBe(true)
   expect(talk.snapshot()).toEqual([])
@@ -230,15 +228,13 @@ test('连接测试可停，切换来源中止，30 秒超时，过期结果不�
   expect(dispose).toHaveBeenCalledTimes(2)
 })
 
-test.each([
-  [' 我想先画板框 ', false],
-  [' 试试 STM32 ', true],
-] as const)('课程接受打算后才提问，%s 不写盘', async (text, matches) => {
+test('新课立即可聊天和要提示，用户原话不写盘', async () => {
+  const text = ' 试试 STM32 '
   const saved: Saved = {
-    version: 2,
+    version: 3,
     projectId: 'a',
     projectName: '板',
-    state: { ...initial(), step: 3, choices: [] },
+    state: initial(),
   }
   const save = vi.fn()
   let board = { projectId: 'a', pages: [] as typeof fixture.raw.pages }
@@ -254,27 +250,20 @@ test.each([
   const send = (type: string, fields = {}) =>
     course.dispatch({ revision: course.snapshot().lesson.revision, action: { type, ...fields } })
   send('resume')
-  const action = send('intent', { text })
-  expect(action).toEqual({ type: 'intent', text: text.trim() })
-  expect(send('intent', { text })).toBeUndefined()
-  expect(course.snapshot().lesson.current?.round?.phase).toBe('ask')
+  expect(course.snapshot().lesson.current?.round?.phase).toBe('draw')
   expect(JSON.stringify(save.mock.calls)).not.toContain(text.trim())
   const round = lesson.rounds[0]
-  expect(context(course.material(), 'intent', text)).toEqual({
+  expect(context(course.material(), 'chat', text)).toEqual({
     goal: `${round.title} · ${round.task}`,
-    kind: 'intent',
+    kind: 'chat',
     facts: expect.stringMatching(/3\.3 V.*2\.0 V.*680 Ω.*1\.9 mA/),
-    canHint: false,
+    canHint: true,
     said: text.trim(),
     conclusion: '还没检查',
-    matches,
     unanswered: round.question.text,
     passed: false,
     later: lesson.rounds.slice(1).map((r) => r.title),
   })
-  send('answer', { value: 0 })
-  send('draw')
-  expect(course.material()?.checking).toBe(true)
   await new Promise((resolve) => setImmediate(resolve))
   expect(context(course.material(), 'chat', '怎么画？')?.canHint).toBe(true)
   for (const [i, hint] of round.hints.entries()) {
@@ -295,7 +284,6 @@ test.each([
   expect(result?.circuit).not.toContain('680Ω')
   send('next')
   expect(context(course.material(), 'chat', '下一步')?.unanswered).toBe(lesson.rounds[1].question.text)
-  send('intent', { text: '供电' })
   expect(context(course.material(), 'chat', '哪颗？')).toMatchObject({
     conclusion: '还没检查',
     passed: false,
@@ -307,7 +295,7 @@ test.each([
 test('只在画图或求助且按钮可点时建议提示，自由画图看当前项', () => {
   const data = sample()
   const ask = () => context(data, 'chat', '怎么接？')?.canHint
-  for (const phase of ['intent', 'ask', 'watch', 'check', 'passed', 'draw', 'help'] as const) {
+  for (const phase of ['check', 'passed', 'draw', 'help'] as const) {
     data.state.phase = phase
     expect(ask(), phase).toBe(phase === 'draw' || phase === 'help')
   }
@@ -323,28 +311,16 @@ test('只在画图或求助且按钮可点时建议提示，自由画图看当�
   expect(ask()).toBe(false)
 })
 
-test('供电题和同时打开的下载口题未答时隐藏供电和电流，答完恢复', () => {
+test('供电题未答时隐藏供电和电流，答完恢复', () => {
   const data = sample()
   const ask = () => context(data, 'chat', '限流电阻怎么算？')
   const full = ask()?.facts
   expect(full).toMatch(/3\.3 V.*2\.0 V.*680 Ω.*1\.9 mA/)
   data.state = initial()
-  data.state.step = 2
-  const index = lesson.steps.modules.findIndex((m) => m.title === '下载口')
-  data.state.choices = lesson.steps.modules.map(() => null)
-  data.state.opened = [index, 0]
-  expect(ask()?.unanswered).toContain(lesson.steps.modules[index].text)
-  expect(ask()?.facts).not.toMatch(/3\.3|供电|1\.9/)
-  data.state.choices[index] = 0
-  expect(ask()?.facts).toBe(full)
-  data.state.step = 3
   data.state.round = lesson.rounds.findIndex((r) => r.goal === 'power')
   data.circuit = buildCircuit(fixture.raw)
   expect(JSON.stringify(ask())).not.toMatch(/3\.3|3V3|1\.9/)
-  data.state.phase = 'ask'
-  expect(context(data, 'intent', '给主控供电')?.facts).not.toMatch(/3\.3|供电|1\.9/)
-  data.state.answer = 1
-  data.state.phase = 'watch'
+  data.state.firstCorrect = ['round:power']
   expect(ask()?.facts).toBe(full)
   expect(ask()?.goal).toContain('3V3')
 })
@@ -375,44 +351,35 @@ test('只给相关电路和规则结论，整图按步骤取目标，电路限�
       },
     ],
   }
-  for (const goal of ['找问题', '弄懂原因', '动手修', '复检']) {
+  for (const [step, goal] of [
+    [4, '整图检查'],
+    [6, '动手修'],
+  ] as const) {
+    data.state.step = step
     expect(chat()).toMatchObject({ goal, passed: false, conclusion: '拉低启动脚：请接地', later: [] })
     expect(chat()?.canHint).toBe(false)
     expect(chat()?.circuit).toContain('10kΩ')
     expect(chat()?.circuit).not.toContain('680Ω')
-    data.state.step++
   }
+  data.state.step = 8
   expect(chat()?.goal).toContain('第一课完成')
   expect(chat()?.canHint).toBe(false)
   expect(chat()?.facts).toContain('1.9 mA')
-  data.state.step = 7
   data.state.report.issues = []
   expect(chat()?.passed).toBe(true)
   expect(chat()?.circuit).toContain('680Ω')
-  expect(chat()?.circuit).not.toContain('10kΩ')
+  expect(chat()?.circuit).toContain('10kΩ')
   data.state.step = 3
   for (const p of raw.pages[0].parts) p.name = '长'.repeat(2000)
   expect(chat()?.circuit).toHaveLength(1500)
 })
 
-test('需求、方案和画图前都能聊天，未答题只传问题，切到自由画图没有后续标题', () => {
+test('只传未答的题面，切到自由画图没有后续标题', () => {
   const data = sample()
   const ask = () => context(data, 'chat', '它呢？')
-  data.state = initial()
-  expect(ask()?.goal).toContain('说需求')
-  expect(ask()?.canHint).toBe(false)
-  expect(ask()?.facts).toContain('3.3 V')
-  data.state.step = 2
-  data.state.opened = [0]
-  expect(ask()?.canHint).toBe(false)
-  expect(ask()?.unanswered).toEqual(lesson.steps.modules[0].text)
-  data.state.step = 3
-  for (const phase of ['intent', 'ask', 'watch'] as const) {
-    data.state.phase = phase
-    data.state.answer = phase === 'watch' ? 0 : null
-    expect(ask()?.goal).toContain(lesson.rounds[0].title)
-    expect(ask()?.unanswered).toBe(phase === 'watch' ? undefined : lesson.rounds[0].question.text)
-  }
+  expect(ask()?.unanswered).toBe(lesson.rounds[0].question.text)
+  data.state.firstCorrect = ['round:mcu']
+  expect(ask()?.unanswered).toBeUndefined()
   data.state.free = true
   expect(ask()?.later).toEqual([])
 })

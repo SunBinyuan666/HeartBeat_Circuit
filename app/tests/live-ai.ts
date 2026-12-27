@@ -57,14 +57,11 @@ try {
     step: 3,
     round: 4,
     phase: 'draw',
-    choices: [],
-    intent: r.intents[r.match],
-    answer: r.question.answer,
     completed: Array(4).fill('independent'),
   }
   await writeFile(
     join(user, 'lesson.json'),
-    JSON.stringify({ version: 2, projectId: raw.projectId, projectName: name, state }),
+    JSON.stringify({ version: 3, projectId: raw.projectId, projectName: name, state }),
   )
   app = await _electron.launch({
     executablePath: resolve('dist/win-unpacked/芯动回路.exe'),
@@ -91,8 +88,10 @@ try {
     await page.getByLabel('问小芯').press('Enter')
     await page.getByText(text, { exact: true }).waitFor()
   }
-  await click('继续上次学习')
-  await click('帮我看看')
+  await click('接着画')
+  // 副本里限流电阻这步的题先跳过。
+  await click('稍后再学')
+  await click('我画好了')
   await page.getByText('绕过了 R1', { exact: false }).waitFor()
   const before = await hash()
   const drawn = JSON.stringify(await circuit())

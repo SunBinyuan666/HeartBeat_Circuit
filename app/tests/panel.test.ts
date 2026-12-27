@@ -55,7 +55,14 @@ test('设置逐项恢复，坏文件回默认，非法写入不破坏已有值',
   const dir = mkdtempSync(join(tmpdir(), 'panel-'))
   try {
     const file = join(dir, 'settings.json')
-    const defaults = { interval: '60', theme: 'dark', depth: 'beginner', ai: 'codex' }
+    const defaults = {
+      interval: '60',
+      theme: 'dark',
+      depth: 'beginner',
+      ai: 'codex',
+      questions: 'normal',
+      motion: 'full',
+    }
     expect(readSettings(file)).toEqual(defaults)
     writeFileSync(file, '{')
     expect(readSettings(file)).toEqual(defaults)
@@ -63,8 +70,8 @@ test('设置逐项恢复，坏文件回默认，非法写入不破坏已有值',
     expect(readSettings(file)).toEqual({ ...defaults, theme: 'light' })
     const old = { interval: 'save', depth: 'advanced', theme: 'light' }
     writeFileSync(file, JSON.stringify(old))
-    expect(readSettings(file)).toEqual({ ...old, ai: 'codex' })
-    const next = { ...old, ai: 'off' }
+    expect(readSettings(file)).toEqual({ ...old, ai: 'codex', questions: 'normal', motion: 'full' })
+    const next = { ...old, ai: 'off', questions: 'few', motion: 'light' }
     saveSettings(file, next)
     expect(readSettings(file)).toEqual(next)
     expect(() => saveSettings(file, { ...next, depth: 'x' })).toThrow()

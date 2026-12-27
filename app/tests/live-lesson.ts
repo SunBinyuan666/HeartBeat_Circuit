@@ -109,38 +109,21 @@ try {
     const { settings } = await window.panel.read()
     await window.panel.save({ ...settings, interval: '30', ai: 'off' })
   })
-  await click('开始第一课')
-  for (const item of lesson.steps.needs) await click(item.options[item.lesson])
-  await text('需求摘要')
-  await click('确认选择')
-  for (const item of lesson.steps.modules) {
-    await click(item.title)
-    await click(item.options[item.answer])
-  }
-  await page.locator('tbody tr').nth(7).waitFor()
-  assert.equal(await page.locator('tbody tr').count(), 8)
-  await click('确认方案，开始画图')
-  async function draft(r: (typeof lesson.rounds)[number]) {
-    await click(r.intents[r.match])
-    await click(r.question.options[r.question.answer])
-    await click('看完了，去画')
-  }
-  for (const r of lesson.rounds.slice(0, 4)) {
-    // 第 2 回合停在 PCB 页检查，确认那里也读得到导线。
-    if (r.goal === 'power') await invoke(session, openCopyPage, { pcb: true })
-    // 副本已经画好，进入画图时应当直接通过。
-    await draft(r)
-    await text(r.praise)
-    if (r.goal === 'power') await invoke(session, openCopyPage, { pcb: false })
-    await click('下一回合')
-  }
+  // 「我自己画」不弹题。副本已经画好，八步应当全部打勾，PCB 页也读得到导线。
+  await page.getByText('我自己画', { exact: true }).click()
+  await click('看看方案')
+  await page.getByText('当前工程').click()
+  await click('开始画')
+  const passed = page.locator('.track .node.pass')
+  await invoke(session, openCopyPage, { pcb: true })
+  await click('帮我看看')
+  await passed.nth(7).waitFor()
   report.PCB页能判断接线 = true
-
-  // 第 5 回合：R1 已经串上，进入画图前补一条直连线把它绕过去。
+  await invoke(session, openCopyPage, { pcb: false })
   const fifth = lesson.rounds[4]
-  await click(fifth.intents[fifth.match])
-  await click(fifth.question.options[fifth.question.answer])
-  await page.locator('output').getByText('1.91 mA').waitFor()
+  await page.getByRole('button', { name: new RegExp(`^${fifth.title}`) }).click()
+
+  // R1 已经串上，补一条直连线把它绕过去。
   const a = (await wiresAt('R1', '1')).pin
   const b = (await wiresAt('R1', '2')).pin
   const line = [
@@ -167,8 +150,6 @@ try {
   }
   await bridge()
   await page.getByRole('button', { name: `嘉立创未保存 · ${name}`, exact: true }).waitFor()
-  await click('看完了，去画')
-  await page.getByText(fifth.task, { exact: true }).waitFor()
   const before = await hash()
   report.点帮我看看ms = await checked(() => click('帮我看看'))
   await text('绕过了 R1')
@@ -179,7 +160,7 @@ try {
     found.id === 'bypass' &&
     shorted.wires.some((w) => found.primitiveIds.includes(w.primitiveId))
   assert.ok(found.status === 'problem')
-  await page.locator('.action [role=status] .locate').click()
+  await page.getByRole('button', { name: '在嘉立创里看', exact: true }).click()
   const selected = async () =>
     invoke<string[]>(
       session,
@@ -201,7 +182,7 @@ try {
   assert.equal((await page.evaluate(() => window.panel.read())).lesson.location, undefined)
   report.检查没有存盘 = before === (await hash())
   report.原理图保存触发ms = await checked(() => invoke(session, saveSchematic))
-  const demo = page.getByRole('button', { name: '示范这一步', exact: true })
+  const demo = page.getByRole('button', { name: '帮我画这步', exact: true })
   report.第二次可示范 = await demo.isEnabled()
   const uuid = await invoke<string>(session, openCopyPage, { pcb: true })
   // 先让面板看到“未保存”，再保存，和学生手动操作的节奏一样。
@@ -217,25 +198,14 @@ try {
   await invoke(session, openCopyPage, { pcb: false })
   await restore()
   await click('帮我看看')
-  await text(lesson.rounds[4].praise)
+  await passed.nth(7).waitFor()
 
   await app?.close()
   await start()
-  await click('继续上次学习')
-  await text(lesson.rounds[4].praise)
+  await click('接着画')
+  await passed.nth(7).waitFor()
   report.重开后回到原位 = true
-  for (const r of lesson.rounds.slice(5)) {
-    await click('下一回合')
-    await draft(r)
-    await text(r.praise)
-  }
-  // 切到自由画图，真实工程里八项都应当打勾。
-  await click('我想自己连着画')
-  await page.getByRole('group', { name: '自由画图清单' }).waitFor()
-  assert.equal(await page.locator('.checklist .pass').count(), 8)
-  report.自由画图八项全对 = true
   await shot('free')
-  await click('进入找问题')
 
   // 综合题：旁路、BOOT0 悬空、下载时钟断开，再叠两颗电阻触发嘉立创的致命错误。
   await bridge()
@@ -245,11 +215,11 @@ try {
   await delay(800)
   const dirty = await hash()
   await invoke(session, openCopyPage, { pcb: true })
-  await click('运行规则检查')
+  await click('检查整张图')
   await text('先切回原理图页')
   report.PCB页提示切回 = true
   await invoke(session, openCopyPage, { pcb: false })
-  await click('运行规则检查')
+  await click('再查一次')
   const issues = async () =>
     page.evaluate(async () => (await window.panel.read()).lesson.report?.issues.map((i) => i.id))
   await scanned(0)
@@ -258,21 +228,11 @@ try {
   await delay(1000)
   report.整图检查没有存盘 = dirty === (await hash())
   await shot('issues')
-  const cards = await page.evaluate(async () => (await window.panel.read()).lesson.report?.issues ?? [])
-  for (const [i] of cards.entries())
-    await page.getByRole('button', { name: `${i + 1}. ${cards[i].title}`, exact: true }).click()
-  await click('继续')
-  for (const rule of new Set(cards.map((i) => i.rule))) {
-    const q = lesson.steps.questions[rule]
-    await click(q.options[q.answer])
-  }
-  await click('继续')
   await restore()
   await invoke(session, createFault, { kind: 'overlap' })
   async function again() {
     const at = (await page.evaluate(async () => (await window.panel.read()).lesson.report?.at)) ?? 0
-    await click('我修好了')
-    await click('复检')
+    await click('改好了，再查一次')
     await scanned(at)
   }
   await again()
@@ -285,10 +245,9 @@ try {
     })
   await again()
   assert.deepEqual(await issues(), [])
-  await click(lesson.steps.explain.options[lesson.steps.explain.answer])
-  await text('第一课完成')
+  await text('点灯板画完了，检查通过')
   await shot('finished')
-  report.走完七步 = true
+  report.走完第一课 = true
   const failed = Object.entries(report).filter(([, value]) => value === null || value === false)
   assert.deepEqual(failed, [])
   report.pass = true

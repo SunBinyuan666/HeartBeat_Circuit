@@ -320,10 +320,50 @@ async function selectPage(pageId) {
 }
 `
 
-export const locate = pageControl + `
-const {primitiveIds,pageId} = __CLI__.args
+// 同一段几何计算也用于注入嘉立创的脚本，不能引用模块作用域。
+export function region(points:number[][]) {
+  let left=Infinity,right=-Infinity,top=-Infinity,bottom=Infinity
+  for (const [x,y] of points) {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return
+    left=Math.min(left,x!)
+    right=Math.max(right,x!)
+    top=Math.max(top,y!)
+    bottom=Math.min(bottom,y!)
+  }
+  if (!points.length) return
+  const x=(left+right)/2,y=(top+bottom)/2
+  const w=Math.max(right-left,180),h=Math.max(top-bottom,108)
+  return {left:x-w,right:x+w,top:y+h,bottom:y-h}
+}
+const viewport = `
+async function zoom(points) {
+  try {
+    const area = (${region})(points)
+    if (!area) return false
+    const {left,right,top,bottom} = area
+    return await eda.dmt_EditorControl.zoomToRegion(left,right,top,bottom)!==false
+  } catch { return false }
+}
+`
+export const locate = pageControl + viewport + `
+const {primitiveIds,pageId,all} = __CLI__.args
 const active = await eda.dmt_SelectControl.getCurrentDocumentInfo()
 const page = await selectPage(pageId ?? (active?.documentType===1 ? active.uuid : undefined))
+if (all) {
+  const coords = []
+  for (const p of await components.getAll(undefined,false)) {
+    coords.push([p.getState_X(),p.getState_Y()])
+    for (const q of await components.getAllPinsByPrimitiveId(p.getState_PrimitiveId()))
+      coords.push([q.getState_X(),q.getState_Y()])
+  }
+  for (const w of await wires.getAll()) {
+    const line = w.getState_Line().flat()
+    for (let i=0;i<line.length;i+=2) coords.push(line.slice(i,i+2))
+  }
+  await ensure(page,false)
+  await eda.sch_SelectControl.clearSelected?.()
+  return {located:await zoom(coords)}
+}
 // 选中列表里的导线会换编号、按拐角拆成几段，还带上网络名标签，所以导线按经过的坐标点核对。
 const points = w=>{
   const line = w.getState_Line().flat()
@@ -338,16 +378,7 @@ await selection.clearSelected?.()
 await selection.doSelectPrimitives(primitiveIds)
 const bounds = await eda.dmt_EditorControl.zoomToSelectedPrimitives()
 const {left,right,top,bottom} = bounds ?? {}
-if ([left,right,top,bottom].every(Number.isFinite)) {
-  // 退远一些，让小元件周围的电路也能看见（原理图单位）。
-  const scale = 2, minWidth = 360, minHeight = 216
-  const x = (left+right)/2, y = (top+bottom)/2
-  const halfWidth = Math.max(scale*(right-left),minWidth)/2
-  const halfHeight = Math.max(scale*(top-bottom),minHeight)/2
-  try {
-    await eda.dmt_EditorControl.zoomToRegion(x-halfWidth,x+halfWidth,y+halfHeight,y-halfHeight)
-  } catch { /* 退远失败时保留框选视野 */ }
-}
+await zoom([[left,top],[right,bottom]])
 const selected = (await selection.getAllSelectedPrimitives())
   .filter(p=>p.getState_PrimitiveType()!=='Attribute')
   .flatMap(p=>p.getState_PrimitiveType()==='Wire' ? points(p) : p.getState_PrimitiveId())
@@ -453,7 +484,7 @@ async function restore(item,now) {
 }
 `
 
-export const draw = canvas + `
+export const draw = canvas + viewport + `
 const {plan} = __CLI__.args
 if (projectId!==__CLI__.args.projectId) throw Error('工程已切换')
 const pageId = await selectPage(plan.pageId)
@@ -465,6 +496,8 @@ const parts = plan.parts.map(p=>{
   return {...p,device,rotation:0,mirror:false}
 })
 await ensure(pageId)
+await zoom([...plan.parts.flatMap(p=>p.pins.map(q=>[q.x,q.y])),...plan.wires.flatMap(w=>w.points)])
+await ensure(pageId,false)
 const before = await snapshot()
 if (parts.some(p=>before.parts.some(a=>a.designator?.toUpperCase()===p.designator.toUpperCase() &&
   !plan.removeParts.includes(a.id)))) throw Error('位号已存在，请重新检查')

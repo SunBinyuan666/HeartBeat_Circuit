@@ -1,4 +1,4 @@
-// 真机验收只跟踪面板本次创建的练习工程，已有工程和窗口都不动。
+// 真机验收「AI 帮我画」：一题不答画完、暂停再继续、整批撤销。只跟踪面板本次创建的练习工程，已有工程和窗口都不动。
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
@@ -10,6 +10,7 @@ import template from '../../backend/content/practice.json' with { type: 'json' }
 import { EdaAdapter } from '../../backend/src/eda/adapter.ts'
 import { projectInfo } from '../../backend/src/eda/scripts.ts'
 import { closeSession, invoke, listSessions } from '../../backend/src/eda/session.ts'
+import { record } from './record.ts'
 
 async function hashes(dir: string, name: string) {
   const result: Record<string, string> = {}
@@ -43,6 +44,7 @@ const sessions = new Set((await listSessions()).map((s) => s.sessionId))
 let name = '',
   id = ''
 let session: string | undefined
+let stop: (() => Promise<void>) | undefined
 app.on('console', (message) => {
   const match = /^已新建练习工程 · (芯动回路练习 \d{4}-\d{4}(?:-\d+)?)$/.exec(message.text())
   if (match && !old.has(match[1])) name = match[1]
@@ -72,12 +74,14 @@ async function findSession() {
 }
 
 try {
-  await button('新建练习工程并自动演示').waitFor()
+  await button('看看方案').click()
+  await button('开始画').waitFor()
   assert.equal(await page.evaluate(async () => (await window.panel.read()).settings.ai), 'off')
   const start = Date.now()
-  await button('新建练习工程并自动演示').click()
+  await button('开始画').click()
   let before: Record<string, string> | undefined
   let passed = 0
+  let paused = false
   for (;;) {
     const { lesson, status } = await page.evaluate(() => window.panel.read())
     const current = lesson.current
@@ -89,16 +93,30 @@ try {
       before = await hashes(await directory(), name)
     }
     const round = current?.round
-    if (round?.phase === 'passed' && round.number > passed && lesson.busy) {
-      assert.equal(round.number, ++passed)
-      console.log(`${passed}/8 · ${round.title} ${Date.now() - lesson.busy.since} ms`)
+    assert.equal(await page.locator('.part-card').count(), 0, '自动画图时弹了题')
+    if (lesson.completed.length > passed) {
+      passed = lesson.completed.length
+      console.log(`${passed}/8 · ${Date.now() - start} ms`)
+    }
+    if (before && !stop && round) stop = await record(app, name, resolve('.artifacts/v9-live-auto.mp4'))
+    if (!paused && passed === 3 && lesson.busy?.drawing) {
+      paused = true
+      await button('暂停').click()
+      await button('继续画').waitFor({ timeout: 60000 })
+      await shot('paused')
+      await delay(1000)
+      await button('继续画').click()
+      await delay(300)
+      continue
     }
     if (current?.finished) break
     if (!lesson.busy && (current || lesson.notice)) throw Error(lesson.notice || '演示提前停止')
     if (Date.now() - start > 480000) throw Error('自动演示超时')
     await delay(40)
   }
-  await page.getByText('第一课完成 · 检查通过').waitFor()
+  await page.getByText('点灯板画完了，检查通过').waitFor()
+  await delay(3000)
+  await stop?.()
   console.log(`第一课完成，共 ${Date.now() - start} ms`)
   assert.equal(passed, 8)
   await shot('done')
@@ -108,8 +126,9 @@ try {
   assert.equal(drawn.projectId, id)
   assert.ok(drawn.pages.some((p) => p.parts.length && p.wires.length))
   assert.deepEqual(await hashes(await directory(), name), before, '示范时工程文件被存盘')
-  await button('撤销自动画的内容').click()
-  await button('确认选择').waitFor({ timeout: 60000 })
+  await page.getByRole('button', { name: /^撤销刚才自动画的全部/ }).click()
+  await delay(500)
+  while ((await page.evaluate(() => window.panel.read())).lesson.busy) await delay(100)
   const raw = await adapter.readCircuit()
   assert.equal(raw.projectId, id)
   assert.ok(raw.pages.length)
@@ -121,6 +140,7 @@ try {
   await shot('error').catch(() => {})
   throw error
 } finally {
+  await stop?.()
   try {
     await app.close()
     if (name) {

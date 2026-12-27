@@ -11,6 +11,7 @@ const plan:Plan={pageId:'a',parts:[resistor],removeParts:[],removeWires:[],wires
 
 function canvas(fail=''){
   const calls:string[]=[],events:string[]=[]
+  const views:number[][]=[]
   let next=0,active='pcb'
   const parts=[{id:'old',designator:'R8',x:100,y:200,rotation:90,mirror:true,device,value:'4k7'}]
   const wires=[{id:'oldwire',line:[50,40,30,40],net:'GND'}]
@@ -38,7 +39,14 @@ function canvas(fail=''){
       getAllSchematicPagesInfo:()=>(fail==='missingPage'?['b']:['a','b']).map(uuid=>({uuid,name:uuid,parentSchematicUuid:'sch',titleBlockData:{}})),
       getSchematicInfo:(id:string)=>{events.push(id);return {name:'原理图'}}
     },
+    sch_SelectControl:{clearSelected:()=>events.push('清空选择')},
     dmt_EditorControl:{
+      zoomToRegion:(...area:number[])=>{
+        views.push(area)
+        if (fail==='zoom') throw Error('缩放失败')
+        if (fail==='order') events.push('缩放')
+        return true
+      },
       openDocument:(id:string)=>{events.push('打开 '+id);return id},
       waitForDocumentReady:(id:string)=>{active=id;return true}
     },
@@ -103,7 +111,7 @@ function canvas(fail=''){
     const value=await new AsyncFunction('eda','__CLI__',code)(eda,{args:input})
     return {stdout:JSON.stringify({ok:true,value}),exitCode:0}
   }})
-  return {adapter:new EdaAdapter('s',cli),parts,wires,events,calls}
+  return {views,adapter:new EdaAdapter('s',cli),parts,wires,events,calls}
 }
 
 test('单次调用切页、匹配器件和回读，空标题栏按原理图只查一次',async()=>{
@@ -182,4 +190,15 @@ test('创建失败等全部落定再清理，坐标、连线、回读失败同�
     assert.deepEqual(parts,[{...original,id:parts[0]!.id}])
     if(stage!=='restore') assert.deepEqual(wires.map(w=>w.net),['GND'])
   }
+})
+
+test('写入前按新引脚和线端点取景，整图包括旧图元且不选中，视野失败照常画',async()=>{
+  const {adapter,views,events}=canvas('order')
+  await adapter.draw('u',plan)
+  assert.deepEqual(views,[[710,1070,708,492]])
+  assert.ok(events.indexOf('缩放')<events.indexOf('开始 900'))
+  assert.deepEqual(await adapter.locate([],'a',true),{located:true})
+  assert.deepEqual(events.slice(-2),['清空选择','缩放'])
+  assert.deepEqual(views[1],[-415,1365,880,-240])
+  assert.equal((await canvas('zoom').adapter.draw('u',plan)).undo.added.length,1)
 })

@@ -26,7 +26,7 @@ test('三个通道显式选择，空密钥不读取默认凭据', async () => {
 test('只发当前任务白名单，嵌套提示不透传，保留 false，电路按字符截断', async () => {
   const { goal, conclusion, passed, said } = context
   const hint = { level: 1 as const, text: '看电阻', extra: '不发送' }
-  const input = { ...context, matches: false, hint, circuit: '灯'.repeat(1499) + '💡尾巴', next: '不发送' }
+  const input = { ...context, hint, circuit: '灯'.repeat(1499) + '💡尾巴', next: '不发送' }
   const base = { goal, conclusion, passed, facts: lessonFacts(), canHint: true, circuit: '灯'.repeat(1499) + '💡' }
   const users: unknown[] = []
   const systems: string[] = []
@@ -36,17 +36,16 @@ test('只发当前任务白名单，嵌套提示不透传，保留 false，电�
     assert.deepEqual(Object.keys(schema.toJSONSchema().properties!), ['reply', 'emotion', 'action'])
     return valid
   }
-  for (const kind of ['chat', 'intent', 'hint'] as const) {
+  for (const kind of ['chat', 'hint'] as const) {
     assert.deepEqual(await askXiaoxin({ ...input, kind }, { provider }), valid)
   }
   assert.deepEqual(users, [
-    { ...base, kind: 'chat', said }, { ...base, kind: 'intent', said, matches: false },
+    { ...base, kind: 'chat', said },
     { ...base, kind: 'hint', hint: { level: 1, text: hint.text } },
   ])
   assert.match(systems[0]!, /拒绝/)
-  assert.match(systems[1]!, /接住/)
-  assert.match(systems[2]!, /1 级.*2 级.*3 级/)
-  assert.match(systems[2]!, /只用本级 hint.text.*不得从 facts/)
+  assert.match(systems[1]!, /1 级.*2 级.*3 级/)
+  assert.match(systems[1]!, /只用本级 hint.text.*不得从 facts/)
   for (const system of systems) {
     assert.match(system, /举例和计算优先用 facts.*别的电压/)
     assert.match(system, /unanswered.*不要直接报.*数值/)
@@ -217,7 +216,7 @@ test('半截越界立即中止，清空再重试，违规内容没有进入显�
 
 test('连续越界按任务给固定回答，第二次格式错则报错', async () => {
   const replies = new Set<string>()
-  for (const kind of ['chat', 'intent', 'hint'] as const) {
+  for (const kind of ['chat', 'hint'] as const) {
     let calls = 0
     const displayed: string[] = []
     const result = await askXiaoxin({ ...context, kind }, {
@@ -233,7 +232,7 @@ test('连续越界按任务给固定回答，第二次格式错则报错', async
     assert.deepEqual(displayed, ['', result.value.reply])
     replies.add(result.value.reply)
   }
-  assert.equal(replies.size, 3)
+  assert.equal(replies.size, 2)
   let bad = true
   const result = await askXiaoxin(context, { async provider() {
     const reply = bad ? '通过了！' : ''
@@ -330,8 +329,8 @@ test('M4 探针离线跑全场景，限制三路并发，区分首次和重试',
   })
   assert.ok(ok)
   assert.equal(peak, 3)
-  assert.equal(calls, 16)
-  assert.equal(log.mock.callCount(), 15)
+  assert.equal(calls, 13)
+  assert.equal(log.mock.callCount(), 12)
   const lines = log.mock.calls.map(call => call.arguments.join(' '))
   assert.equal(lines.filter(line => line.includes('首次合规 否')).length, 1)
   assert.ok(lines.some(line => line.includes('中途停止') && line.includes('aborted')))

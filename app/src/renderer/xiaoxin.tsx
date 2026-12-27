@@ -1,6 +1,7 @@
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { Message, Settings } from '../shared/types'
 import { type Emotion, Face } from './face'
+import { Icon } from './icons'
 
 const moods = {
   wave: '挥手',
@@ -207,9 +208,9 @@ export function ChatPanel({
   const finished = messages.findLast((m) => ['done', 'stopped', 'error'].includes(m.status))
   return (
     <section aria-label="和小芯聊天" className="chat-panel">
-      <div className="row">
+      <div className="between">
         <strong>和小芯聊天</strong>
-        <button type="button" onClick={close}>
+        <button type="button" className="link" onClick={close}>
           回到课程
         </button>
       </div>
@@ -255,11 +256,13 @@ export function Chat({
   show,
   unread,
   disabled,
+  waiting,
 }: {
   open: boolean
   show: () => void
   unread: boolean
   disabled: boolean
+  waiting: boolean
 }) {
   const [draft, setDraft] = useState('')
   const composing = useRef(false)
@@ -282,13 +285,13 @@ export function Chat({
         disabled={disabled}
         onClick={show}
       >
-        <Face emotion="wave" size={32} />
+        <Icon name="words" />
         {unread && <span className="sr-only">有新回答</span>}
       </button>
       <input
         disabled={disabled}
         aria-label="问小芯"
-        placeholder={disabled ? '课程开始后就能问我' : '问问小芯…'}
+        placeholder={waiting ? '画完这一段就能问我' : disabled ? '连上课程的工程就能问我' : '问问小芯…'}
         maxLength={200}
         value={draft}
         onCompositionStart={() => {
@@ -302,8 +305,8 @@ export function Chat({
         }}
         onChange={(e) => setDraft(e.target.value)}
       />
-      <button type="submit" disabled={disabled || !draft.trim()}>
-        发送
+      <button type="submit" className="square" aria-label="发送" disabled={disabled || !draft.trim()}>
+        <Icon name="send" />
       </button>
     </form>
   )

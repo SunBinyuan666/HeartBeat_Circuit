@@ -39,39 +39,22 @@ test('首页走到完成，错误三次提示，重启续学，档案保留', as
     const send = (type: string, args: object = {}) => {
       const { revision } = snap()
       c.dispatch({ revision, action: { type, ...args } })
-      expect(snap().revision, type).toBe(revision + 1)
     }
-    send('start')
-    for (const n of [3, 5]) {
-      for (let index = 0; index < n; index++) {
-        if (n === 5) send('open', { index })
-        send('choose', { index, value: 0 })
-      }
-      send('next')
-    }
+    c.begin({ way: 'together', target: 'current', revision: snap().revision })
+    drc.mockRejectedValueOnce(Object.assign(Error(), { code: 'NEED_SCHEMATIC' }))
     for (const r of lesson.rounds) {
-      send('intent', { text: r.intents[r.match] })
-      expect(snap().current?.round?.card).toBeUndefined()
-      send('answer', { value: r.goal === 'power' ? 0 : r.question.answer })
-      const round = snap().current?.round
-      expect(round?.calculator).toBe(r.goal === 'resistor')
-      if (r.card) {
-        expect(round?.card?.why).toBe(lesson.steps.questions[r.card].why)
-        expect(round?.card?.source).not.toHaveProperty('url')
-      }
-      send('draw')
-      await new Promise((resolve) => setImmediate(resolve))
+      expect(snap().current?.round).toMatchObject({ phase: 'draw', goal: r.goal, canDemo: true })
+      if (r.card) expect(snap().current?.round?.card?.why).toBe(lesson.steps.questions[r.card].why)
       if (r.goal === 'mcu') {
         for (let i = 0; i < 3; i++) {
           send('manual')
           await Promise.resolve()
         }
         expect(snap().current?.round?.phase).toBe('help')
-        expect(snap().current?.round?.canDemo).toBe(true)
         board = good
-        send('manual')
-        await Promise.resolve()
-      } else expect(snap().current?.round?.message).toContain('提前画好了')
+      }
+      send('manual')
+      await Promise.resolve()
       if (r.goal === 'mcu') {
         c = boot()
         expect(snap().current).toBeNull()
@@ -80,6 +63,9 @@ test('首页走到完成，错误三次提示，重启续学，档案保留', as
       expect(snap().current?.round?.phase).toBe('passed')
       send('next')
     }
+    expect(snap().checking).toBe(true)
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(snap().current?.step).toBe(4)
     const scan = async (type: string) => {
       send(type)
       expect(snap().checking).toBe(true)
@@ -87,8 +73,6 @@ test('首页走到完成，错误三次提示，重启续学，档案保留', as
       await Promise.resolve()
       expect(snap().checking).toBe(false)
     }
-    drc.mockRejectedValueOnce(Object.assign(Error(), { code: 'NEED_SCHEMATIC' }))
-    await scan('scan')
     expect(snap().error).toContain('先切回原理图页')
     board = structuredClone(good)
     const page = board.pages[0]
@@ -107,15 +91,7 @@ test('首页走到完成，错误三次提示，重启续学，档案保留', as
     c = boot()
     expect(snap().report?.issues.length).toBe(3)
     send('resume')
-    for (const index of [0, 1, 2]) send('open', { index })
-    send('next')
-    for (const index of [0, 1, 2]) {
-      expect(snap().current?.cards[index].why).toBeUndefined()
-      send('choose', { index, value: 1 })
-      expect(snap().current?.cards[index].why).toBeTruthy()
-      expect(snap().current?.cards[index].calculator).toBe(index === 0)
-    }
-    send('next')
+    expect(snap().current?.fixes.map((f) => f.issues)).toEqual([[0], [1], [2]])
     page.parts = good.pages[0].parts
     page.wires.pop()
     c.save()
@@ -124,15 +100,12 @@ test('首页走到完成，错误三次提示，重启续学，档案保留', as
     expect(snap().resolved).toEqual([snap().report?.issues[0].id])
     expect(snap().report?.issues).toHaveLength(3)
     expect(snap().sketch.links.bypass).toBeUndefined()
-    send('fix')
     await scan('review')
     expect(snap().current?.message).toBe('还剩 2 处')
     board = good
-    send('fix')
     await scan('review')
     expect(drc).toHaveBeenCalledTimes(4)
-    expect(snap().current?.explain).toBeTruthy()
-    send('answer', { value: 0 })
+    expect(snap().current?.later).toHaveLength(17)
     expect(snap().current?.finished).toBe(true)
     const restored = boot().snapshot().lesson
     expect(restored.completed.map((item) => item.mode)).toEqual([
@@ -140,12 +113,7 @@ test('首页走到完成，错误三次提示，重启续学，档案保留', as
       ...Array(7).fill('independent'),
     ])
     expect(restored.archive.mastered).toBe(4)
-    expect(restored.archive.mistakes.map((m) => m.id)).toEqual([
-      'module:5',
-      'round:power',
-      'card:R01',
-      'explain',
-    ])
+    expect(restored.archive.mistakes).toEqual([])
     c.connect({ ...connected, projectId: 'b' })
     send('bind')
     expect(snap().current?.step).toBe(4)
@@ -156,10 +124,10 @@ test('首页走到完成，错误三次提示，重启续学，档案保留', as
 })
 function progress(): Saved {
   return {
-    version: 2,
+    version: 3,
     projectId: 'a',
     projectName: '板',
-    state: { ...initial(), step: 3, choices: [], phase: 'draw', intent: '主控', answer: 0 },
+    state: initial(),
   }
 }
 function setup() {
@@ -252,12 +220,49 @@ test('进度原子存取，重启首页，检查恢复为画，重新开始需�
     const data = progress()
     data.state.phase = 'check'
     data.state.mistakes = [{ id: 'module:2', chosen: 1 }]
+    const file = join(dir, 'lesson.json')
+    const backup = join(dir, 'lesson.v2.json')
+    const state = {
+      step: 3,
+      round: 0,
+      phase: 'check',
+      choices: [],
+      opened: [],
+      scanned: false,
+      intent: '主控',
+      answer: 0,
+      hints: 0,
+      demo: false,
+      token: 0,
+      count: 0,
+      problem: '',
+      message: '',
+      quiet: false,
+      mode: 'independent',
+      completed: [],
+      mistakes: [{ id: 'module:2', chosen: 1 }],
+      firstCorrect: [],
+      free: false,
+      work: [],
+    }
+    const old = JSON.stringify({ version: 1, projectId: 'a', projectName: '板', state }, null, 2)
+    writeFileSync(file, old)
+    expect(db.load()).toEqual(data)
+    expect(() => readFileSync(backup)).toThrow()
+    db.save(data)
+    expect(readFileSync(backup, 'utf8')).toBe(old)
     writeFileSync(
-      join(dir, 'lesson.json'),
-      JSON.stringify({ ...data, version: 1, state: { ...data.state, report: undefined } }),
+      file,
+      JSON.stringify({
+        version: 2,
+        projectId: 'a',
+        projectName: '板',
+        state: { ...state, report: null },
+      }),
     )
     expect(db.load()).toEqual(data)
     db.save(data)
+    expect(readFileSync(backup, 'utf8')).toBe(old)
     expect(db.load()).toEqual(data)
     const boot = () => {
       const c = controller(db, async () => blank, vi.fn())
@@ -270,14 +275,14 @@ test('进度原子存取，重启首页，检查恢复为画，重新开始需�
     a.dispatch({ revision: 1, action: { type: 'resume' } })
     expect(a.snapshot().lesson.current?.round?.phase).toBe('draw')
     const b = boot()
-    b.dispatch({ revision: 1, action: { type: 'confirm' } })
+    b.begin({ way: 'auto', target: 'current', revision: 1 })
     b.dispatch({ revision: 1, action: { type: 'restart' } })
     expect(db.load()?.state.step).toBe(3)
-    b.dispatch({ revision: 2, action: { type: 'confirm' } })
-    expect(db.load()?.state.step).toBe(1)
+    b.begin({ way: 'together', target: 'current', revision: 2 })
+    expect(db.load()?.state.step).toBe(3)
     expect(db.load()?.state.mistakes).toEqual([])
     expect(b.snapshot().lesson.archive.mistakes).toEqual([])
-    for (const raw of ['{', JSON.stringify({ ...data, version: 3 })]) {
+    for (const raw of ['{', JSON.stringify({ ...data, version: 4 })]) {
       writeFileSync(join(dir, 'lesson.json'), raw)
       expect(db.load()).toBeNull()
       expect(readFileSync(join(dir, 'lesson.bad.json'), 'utf8')).toBe(raw)
@@ -305,7 +310,7 @@ test('自由画图按真实接线刷新八项，保存、定时、手动共用�
   focus(4)
   expect(snap().current?.round).toMatchObject({
     canDemo: false,
-    calculator: true,
+    quiz: { id: 'pick:resistor' },
     watch: lesson.rounds[4].watch,
   })
   expect(snap().current?.round?.message).toContain('型号不同')
@@ -341,7 +346,7 @@ test('过期和伪造事件不会改变进度', () => {
   const { c, snap, save } = setup()
   const revision = snap().revision
   for (const action of [
-    { type: 'intent', text: 'x'.repeat(201) },
+    { type: 'answer', value: 0 },
     { type: 'hint', extra: 1 },
     { type: 'check', round: 0, token: 1 },
   ]) {
@@ -389,7 +394,7 @@ test('原理图、PCB 未保存标题消失触发保存，换工程和重连不�
 
 test.each([false, true])('整图超时后重试，迟到的结果无效，DRC 阻断 %s', async (blocked) => {
   const data = progress()
-  data.state = { ...initial(), step: 4, round: 7, choices: [], completed: Array(8).fill('independent') }
+  data.state = { ...initial(), step: 4, round: 7, completed: Array(8).fill('independent') }
   const late = Promise.withResolvers<RawCircuit>()
   const read = vi
     .fn(async (): Promise<RawCircuit> => ({ ...fixture.raw, projectId: 'a' }))
@@ -407,7 +412,7 @@ test.each([false, true])('整图超时后重试，迟到的结果无效，DRC �
   const send = (type: string) => c.dispatch({ revision: snap().revision, action: { type } })
   c.connect(connected)
   send('resume')
-  send('scan')
+  expect(snap().checking).toBe(true)
   send('scan')
   expect(read).toHaveBeenCalledTimes(1)
   time = 15000
@@ -418,7 +423,7 @@ test.each([false, true])('整图超时后重试，迟到的结果无效，DRC �
   late.resolve(blank)
   await vi.waitFor(() => expect(snap().checking).toBe(false))
   expect(snap().report?.warnings).toBe(1)
-  expect(snap().current?.step).toBe(blocked ? 4 : 7)
+  expect(snap().current?.step).toBe(blocked ? 6 : 8)
   expect(snap().report?.issues.length).toBe(Number(blocked))
   expect(read).toHaveBeenCalledTimes(2)
   expect(drc).toHaveBeenCalledTimes(1)
@@ -482,7 +487,7 @@ test('跨页问题仅选首个目标所在页，拒绝裸图元编号，失败�
     ...initial(),
     step: 6,
     round: 7,
-    choices: [],
+    seen: ['DRC'],
     completed: Array(8).fill('demo'),
     report: { issues: [issue], at: 0, warnings: 0 },
   }
@@ -558,4 +563,31 @@ test('已过回合丢线仅提示，静默预览与手动检查排队，补好�
   c.connect(connected)
   await new Promise((resolve) => setImmediate(resolve))
   expect(snap().lost).toEqual([])
+})
+
+test.each(['self', 'together'] as const)('%s 不答题直接完成，末回合立即整图检查和 DRC', async (way) => {
+  const drc = vi.fn(async () => classifyDrc([]))
+  const c = controller(
+    { load: () => null, save: vi.fn() },
+    async () => ({ ...fixture.raw, projectId: 'a' }),
+    vi.fn(),
+    Date.now,
+    drc,
+  )
+  const snap = () => c.snapshot().lesson
+  const send = (type: string) => c.dispatch({ revision: snap().revision, action: { type } })
+  c.connect(connected)
+  c.begin({ way, target: 'current', revision: snap().revision })
+  expect(snap().way).toBe(way)
+  for (let i = 0; i < (way === 'self' ? 1 : 8); i++) {
+    send('manual')
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(snap().current?.round?.phase).toBe('passed')
+    send('next')
+  }
+  expect(snap().checking).toBe(true)
+  await new Promise((resolve) => setImmediate(resolve))
+  expect(snap().current?.step).toBe(8)
+  expect(snap().current?.later).toHaveLength(14)
+  expect(drc).toHaveBeenCalledOnce()
 })

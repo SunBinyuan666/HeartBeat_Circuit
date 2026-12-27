@@ -99,7 +99,7 @@ function start() {
             return adapter.undo(items)
           },
         },
-        async (ids, page) => (await adapter.locate?.(ids, page)) ?? { located: false },
+        async (ids, page, all) => (await adapter.locate?.(ids, page, all)) ?? { located: false },
       )
   const talk = conversation(course.material, send, (vendor) => {
     const key = vendor === 'codex' ? undefined : vault.read(vendor)
@@ -298,6 +298,11 @@ function start() {
       if (trusted(event, args)) run()
     })
   }
+  for (const name of ['begin', 'way'] as const) {
+    ipcMain.on(name, (e, ...args) => {
+      if (trusted(e, args, 1)) course[name](args[0])
+    })
+  }
   for (const action of demoActions) {
     ipcMain.on(`demo:${action}`, (e, ...args) => {
       if (trusted(e, args, 1)) course.demo(action, args[0])
@@ -309,7 +314,6 @@ function start() {
   ipcMain.on('lesson', (e, ...args) => {
     if (!trusted(e, args, 1)) return
     const action = course.dispatch(args[0])
-    if (action?.type === 'intent') void talk.ask('intent', action.text)
     if (action?.type === 'hint') void talk.ask('hint', '')
   })
   ipcMain.on('ask', (e, ...args) => {

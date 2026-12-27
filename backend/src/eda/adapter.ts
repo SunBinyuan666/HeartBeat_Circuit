@@ -91,10 +91,10 @@ export class EdaAdapter {
     }
   }
 
-  async locate(primitiveIds:string[],pageId?:string):Promise<{located:boolean;missing?:boolean}> {
-    if (!primitiveIds.length) return {located:false,missing:true}
+  async locate(primitiveIds:string[],pageId?:string,all=false):Promise<{located:boolean;missing?:boolean}> {
+    if (!all && !primitiveIds.length) return {located:false,missing:true}
     try {
-      return await this.read(scripts.locate,{primitiveIds:[...new Set(primitiveIds)],pageId})
+      return await this.read(scripts.locate,{primitiveIds:[...new Set(primitiveIds)],pageId,all})
     } catch {
       return {located:false}
     }

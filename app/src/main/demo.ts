@@ -1,8 +1,8 @@
+import { isDeepStrictEqual } from 'node:util'
 import { buildCircuit, type RawCircuit } from '../../../backend/src/circuit.ts'
 import { lesson } from '../../../backend/src/lesson/content.ts'
-import { reduce, type State } from '../../../backend/src/lesson/engine.ts'
 import { checkGoal } from '../../../backend/src/lesson/goals.ts'
-import { type Plan, planGoal } from '../../../backend/src/lesson/plan.ts'
+import type { Plan } from '../../../backend/src/lesson/plan.ts'
 
 export type DemoEditor<T> = {
   practice: (signal: AbortSignal) => Promise<{ projectId: string }>
@@ -10,27 +10,76 @@ export type DemoEditor<T> = {
   undo: (items: T[]) => Promise<{ raw: RawCircuit; kept: number }>
 }
 
-// 自动走课只驱动课程引擎，不经过会提问的面板入口。
-export function prepare(s: State) {
-  if (s.free) s = reduce(s, { type: 'guided' })
-  if (s.step === 1) {
-    for (const [index, need] of lesson.steps.needs.entries())
-      s = reduce(s, { type: 'choose', index, value: need.lesson })
-    s = reduce(s, { type: 'next' })
+type Page = RawCircuit['pages'][number]
+type Item = Page['parts'][number] | Page['wires'][number]
+
+function pageOf(raw: RawCircuit, plan: Plan) {
+  const page = raw.pages.find((p) => p.id === plan.pageId)
+  if (!page) throw Error('工程或页面已切换')
+  return page
+}
+
+export function drawingInfo(raw: RawCircuit, plan: Plan, round: number) {
+  const { goal, title } = lesson.rounds[round]
+  const page = pageOf(raw, plan)
+  const added = plan.parts.map((p) => ({
+    primitiveId: p.designator,
+    designator: p.designator,
+    name: null,
+    value: null,
+    led: false,
+    pins: p.pins.map((q) => ({ ...q, id: `${p.designator}.${q.number}`, name: '' })),
+  }))
+  const graph = buildCircuit({
+    projectId: raw.projectId,
+    pages: [
+      {
+        ...page,
+        parts: added,
+        wires: [
+          ...page.wires.filter((w) => !plan.removeWires.includes(w.primitiveId)),
+          ...plan.wires.map((w, i) => ({ ...w, primitiveId: String(i) })),
+        ],
+      },
+    ],
+  })
+  const parts = added.map((p) => ({
+    ref: p.designator,
+    nets: p.pins.flatMap((q) => graph.names(graph.net(q))),
+  }))
+  return { goal, title, parts, nets: [...new Set(plan.wires.map((w) => w.net))] }
+}
+
+export type UndoIds = { added: { id: string }[]; after: { id: string }[] }
+export function additions(raw: RawCircuit, plan: Plan, undo: UndoIds) {
+  const page = pageOf(raw, plan)
+  const parts = page.parts.filter((p) => undo.added.some((a) => a.id === p.primitiveId))
+  const wires = page.wires.filter((w) => undo.after.some((a) => a.id === w.primitiveId))
+  return { pageId: page.id, items: structuredClone([...parts, ...wires]) }
+}
+
+export function replacement(
+  raw: RawCircuit,
+  plan: Plan,
+  round: number,
+  history: ReturnType<typeof additions>[],
+) {
+  const page = pageOf(raw, plan)
+  // 只认撤销记录里仍保持原样的图元，学生改过的也需要确认。
+  const owned = (item: Item) =>
+    history.some(
+      (entry) =>
+        entry.pageId === page.id &&
+        entry.items.some((a) => a.primitiveId === item.primitiveId && isDeepStrictEqual(a, item)),
+    )
+  const parts = page.parts.filter((p) => plan.removeParts.includes(p.primitiveId) && !owned(p))
+  const wires = page.wires.filter((w) => plan.removeWires.includes(w.primitiveId) && !owned(w))
+  if (!parts.length && !wires.length) return
+  return {
+    key: JSON.stringify([page.id, round, plan.removeParts, plan.removeWires, parts, wires]),
+    refs: parts.map((p) => p.designator || p.name || p.primitiveId),
+    wires: wires.length,
   }
-  if (s.step === 2) {
-    for (const [index, card] of lesson.steps.modules.entries()) {
-      s = reduce(s, { type: 'open', index })
-      s = reduce(s, { type: 'choose', index, value: card.answer })
-    }
-    s = reduce(s, { type: 'next' })
-  }
-  if (s.phase === 'passed') s = reduce(s, { type: 'next' })
-  if (s.step !== 3) return s
-  const r = lesson.rounds[s.round]
-  s = reduce(s, { type: 'intent', text: r.intents[r.match] })
-  s = reduce(s, { type: 'answer', value: r.question.answer })
-  return reduce(s, { type: 'draw' })
 }
 
 export const keptText = (kept: number) => (kept ? `有 ${kept} 处你后来改过，已保留。` : '')
@@ -39,14 +88,13 @@ export async function drawRound<T>(
   editor: DemoEditor<T>,
   raw: RawCircuit,
   round: number,
+  plan: Plan,
   signal: AbortSignal,
 ) {
   const goal = lesson.rounds[round].goal
-  const result = planGoal(goal, raw)
-  if (!result.ok) throw Error(result.message)
   let drawn: { raw: RawCircuit; undo: T }
   try {
-    drawn = await editor.draw(raw.projectId, result.plan)
+    drawn = await editor.draw(raw.projectId, plan)
   } catch (e) {
     const reason = e instanceof Error ? e.message : ''
     if (/未能恢复|恢复不完整|未完全恢复|回滚失败|无法恢复/.test(reason)) throw Error(reason)
@@ -59,7 +107,6 @@ export async function drawRound<T>(
       throw Error('没能确认画图结果，请检查原图后再试。')
     throw Error('没画成，图已恢复原样')
   }
-  signal.throwIfAborted()
   if (drawn.raw.projectId !== raw.projectId) throw Error('工程已切换，示范已中止，请检查原工程。')
   let reason = '没能核对画好的图。'
   try {
@@ -70,6 +117,7 @@ export async function drawRound<T>(
   } catch {
     // 返回的图不完整也要撤销。
   }
+  signal.throwIfAborted()
   let restored: { raw: RawCircuit; kept: number }
   try {
     restored = await editor.undo([drawn.undo])

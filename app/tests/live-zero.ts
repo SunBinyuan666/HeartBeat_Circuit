@@ -1,7 +1,6 @@
-// M7.1 真机验收：新建练习工程，从零走完第一课。每回合像学生一样在画布上画，
-// 第 5 回合故意留一根绕过 R1 的线，第 7 回合用一次示范。全程只录练习窗口和面板所在的区域。
+// 真机验收「一起画」：新建练习工程，从零走完第一课。大多数步骤像学生一样在画布上画，
+// 第 5 步故意留一根绕过 R1 的线，第 7 步让小芯画。答题有答有跳过。
 import assert from 'node:assert/strict'
-import { type ChildProcess, spawn } from 'node:child_process'
 import { lstat, mkdir, mkdtemp, readdir, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -12,7 +11,7 @@ import { projectInfo } from '../../backend/src/eda/scripts.ts'
 import { closeSession, invoke, listSessions } from '../../backend/src/eda/session.ts'
 import { lesson } from '../../backend/src/lesson/content.ts'
 import { planGoal } from '../../backend/src/lesson/plan.ts'
-import { bounds, topWindow } from '../src/main/windows.ts'
+import { record } from './record.ts'
 
 const video = resolve('.artifacts/m7-live-zero.mp4')
 const data = await mkdtemp(join(tmpdir(), 'xindong-zero-'))
@@ -39,7 +38,7 @@ const old = new Set(
 const sessions = new Set((await listSessions()).map((s) => s.sessionId))
 let name = '',
   session: string | undefined,
-  recorder: ChildProcess | undefined
+  stop: (() => Promise<void>) | undefined
 app.on('console', (message) => {
   const match = /^已新建练习工程 · (芯动回路练习 \d{4}-\d{4}(?:-\d+)?)$/.exec(message.text())
   if (match && !old.has(match[1])) name = match[1]
@@ -66,40 +65,6 @@ async function findSession() {
   assert.equal(matches.length, 1, '未能唯一确定练习工程窗口')
   return matches[0]
 }
-// 嘉立创窗口和面板的并集，单位是物理像素，和 ffmpeg 一致。
-async function record() {
-  const eda = topWindow()
-  assert.ok(eda, '找不到练习窗口')
-  assert.ok(eda.title.startsWith(`${name} | `), '练习窗口不在最前面')
-  const a = bounds(eda.id)
-  const b = await app.evaluate(({ BrowserWindow, screen }) => {
-    const win = BrowserWindow.getAllWindows()[0]
-    return screen.dipToScreenRect(win, win.getBounds())
-  })
-  assert.ok(a)
-  const x = Math.max(0, Math.min(a.x, b.x))
-  const y = Math.max(0, Math.min(a.y, b.y))
-  const w = (Math.max(a.x + a.width, b.x + b.width) - x) & ~1
-  const h = (Math.max(a.y + a.height, b.y + b.height) - y) & ~1
-  report.录屏区域 = { x, y, w, h }
-  recorder = spawn(
-    'ffmpeg',
-    [
-      ...['-hide_banner', '-loglevel', 'error', '-y', '-f', 'gdigrab', '-framerate', '8'],
-      ...['-offset_x', `${x}`, '-offset_y', `${y}`, '-video_size', `${w}x${h}`, '-i', 'desktop'],
-      ...['-vf', 'scale=trunc(iw/4)*2:trunc(ih/4)*2', '-c:v', 'libx264', '-preset', 'ultrafast'],
-      ...['-crf', '30', '-pix_fmt', 'yuv420p', video],
-    ],
-    { stdio: ['pipe', 'ignore', 'inherit'] },
-  )
-}
-async function stopRecording() {
-  if (!recorder || recorder.exitCode !== null) return
-  const done = new Promise((resolve) => recorder?.once('exit', resolve))
-  recorder.stdin?.end('q')
-  await Promise.race([done, delay(10000)])
-  if (recorder.exitCode === null) recorder.kill()
-}
 // 学生画完会把视野拉到图上，录屏才看得见。只改视野，不改图。
 const showAll = () =>
   invoke(session as string, 'await eda.dmt_EditorControl.zoomToAllPrimitives(); return true')
@@ -107,7 +72,7 @@ const showAll = () =>
 const revision = () => page.evaluate(async () => (await window.panel.read()).lesson.revision)
 async function check() {
   const before = await revision()
-  await click('帮我看看')
+  await click('我画好了')
   const at = Date.now()
   while ((await revision()) < before + 2) {
     if (Date.now() - at > 20000) throw Error('检查没有结果')
@@ -116,34 +81,30 @@ async function check() {
 }
 
 try {
-  await button('新建练习工程').waitFor()
+  await page.getByText('一起画', { exact: true }).click()
+  await click('看看方案')
   const start = Date.now()
-  await click('新建练习工程')
-  await button('确认选择').waitFor({ timeout: 120000 })
+  await click('开始画')
+  await page.locator('.part-card').first().waitFor({ timeout: 120000 })
   await delay(1500)
   session = await findSession()
   const adapter = new EdaAdapter(session)
-  await record()
+  stop = await record(app, name, video)
   report.新建工程ms = Date.now() - start
 
-  for (const item of lesson.steps.needs) await click(item.options[item.lesson])
-  await click('确认选择')
-  for (const item of lesson.steps.modules) {
-    await click(item.title)
-    await click(item.options[item.answer])
-  }
-  await click('确认方案，开始画图')
   const modes: string[] = []
   for (const [i, r] of lesson.rounds.entries()) {
-    await text(r.hello)
-    await click(r.intents[r.match])
-    await click(r.question.options[r.question.answer])
-    await click('看完了，去画')
+    await page.locator('.part-card').first().waitFor()
+    if (i % 2 === 0) {
+      await page.locator('.part-card').nth(r.question.answer).click()
+      await text(r.question.right)
+      await delay(1200)
+      await click('继续画')
+    } else await click('稍后再学')
     await text(r.task)
     if (r.goal === 'reset') {
-      await click('示范这一步')
-      await text(/示范完成/)
-      await showAll()
+      await click('帮我画这步')
+      await button('下一步').waitFor({ timeout: 60000 })
       modes.push('demo')
     } else {
       const raw = await adapter.readCircuit()
@@ -179,29 +140,20 @@ try {
     }
     await text(r.praise)
     if (i === 3) await shot('round4')
-    await click(i === 7 ? '进入找问题' : '下一回合')
+    await click(i === 7 ? '检查整张图' : '下一步')
   }
   report.八回合 = modes
-  await click('运行规则检查')
-  await text(/整张图都检查过了/)
+  await text('点灯板画完了，检查通过')
   report.整图检查没有问题 = await page.evaluate(
     async () => (await window.panel.read()).lesson.report?.issues.length === 0,
   )
-  const final = lesson.steps.explain
-  await click(final.options[final.answer])
-  await text('第一课完成 · 检查通过')
-  await page.locator('.sketch [data-slot="D1"].lit').waitFor()
+  await page.locator('.stage .lit').waitFor()
   report.灯亮 = true
+  await button('回顾 4 道题').waitFor()
   await delay(3000)
   await shot('finished')
-  await click('展开')
-  await click('学习档案')
-  await delay(2000)
-  await shot('archive')
-  const archive = await page.locator('article').innerText()
-  report.档案有示范 = archive.includes('看示范完成')
+  await stop()
   report.用时s = Math.round((Date.now() - start) / 1000)
-  await click('收起')
   const failed = Object.entries(report).filter(([, v]) => v === false)
   assert.deepEqual(failed, [])
   report.pass = true
@@ -210,7 +162,7 @@ try {
   throw error
 } finally {
   console.log(JSON.stringify(report, null, 2))
-  await stopRecording()
+  await stop?.()
   try {
     await app.close()
     if (name) {
