@@ -83,6 +83,12 @@ export function replacement(
 }
 
 export const keptText = (kept: number) => (kept ? `有 ${kept} 处你后来改过，已保留。` : '')
+const drawStartTimeoutMessage = '嘉立创反应太慢，还没开始画，图没有变'
+
+export function isEdaTimeout(error: unknown) {
+  const code = (error as NodeJS.ErrnoException)?.code
+  return code === 'REQUEST_TIMEOUT' || code === 'TIMEOUT'
+}
 
 export async function drawRound<T>(
   editor: DemoEditor<T>,
@@ -96,11 +102,13 @@ export async function drawRound<T>(
   try {
     drawn = await editor.draw(raw.projectId, plan)
   } catch (e) {
+    if (isEdaTimeout(e)) throw Error('嘉立创反应太慢，没能确认画图结果，请看看图再继续。')
     const reason = e instanceof Error ? e.message : ''
+    if (reason.includes(drawStartTimeoutMessage)) throw Error(drawStartTimeoutMessage)
     if (/未能恢复|恢复不完整|未完全恢复|回滚失败|无法恢复/.test(reason)) throw Error(reason)
     if (/已切换|切回原理图/.test(reason)) throw Error(reason)
     if (
-      ['TIMEOUT', 'INVALID_JSON', 'INVALID_ENVELOPE', 'PROCESS_ERROR', 'DISCONNECTED'].includes(
+      ['INVALID_JSON', 'INVALID_ENVELOPE', 'PROCESS_ERROR', 'DISCONNECTED'].includes(
         (e as NodeJS.ErrnoException)?.code ?? '',
       )
     )

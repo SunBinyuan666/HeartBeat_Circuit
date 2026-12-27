@@ -267,6 +267,19 @@ test('保存探针分别改动和保存当前文档，PCB 使用文档 uuid',asy
     assert.deepEqual(calls,pcb?['line','doc']:['wire','sch'])
   }
 })
+test('画图和撤销都允许命令行等待 150 秒，并透传 REQUEST_TIMEOUT',async()=>{
+  const error={code:'REQUEST_TIMEOUT',message:'gave up waiting; the code may still be running in the render'}
+  const cli=createCli({run:async(_,args,code,timeout)=>{
+    assert.equal(args[args.indexOf('--timeout')+1],'150000')
+    assert.equal(timeout,155000)
+    const input=JSON.parse(args[args.indexOf('--args')+1]!)
+    assert.equal(input.startTimeoutMs,code===scripts.draw?60000:undefined)
+    return {stdout:JSON.stringify({ok:false,error}),exitCode:1}
+  }})
+  const adapter=new EdaAdapter('id',cli)
+  await assert.rejects(adapter.draw('u',{parts:[],wires:[],removeParts:[],removeWires:[]}),error)
+  await assert.rejects(adapter.undo([]),error)
+})
 test('从 PCB 切页，只读选中元件和导线，导线换编号、拆段后按坐标核对',async()=>{
   const {adapter,eda,parts,events,reads}=editor()
   const doc=eda.dmt_SelectControl.getCurrentDocumentInfo()

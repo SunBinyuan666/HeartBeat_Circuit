@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { classifyDrc } from '../../backend/src/eda/adapter.ts'
+import { EdaError } from '../../backend/src/eda/cli.ts'
 import { lesson } from '../../backend/src/lesson/content.ts'
 import { initial } from '../../backend/src/lesson/engine.ts'
 import { type Saved, saved } from '../../backend/src/lesson/protocol.ts'
@@ -127,22 +128,112 @@ test('规划失败原样提示，写入失败区分是否恢复，允许重试',
   expect(snap().completed).toHaveLength(1)
 })
 
-test.each([false, true])('回读未通过自动撤销，撤销失败 %s', async (fail) => {
-  const { board, editor, send, snap } = setup()
-  const before = await board.readCircuit()
-  editor.draw.mockImplementationOnce(async (...args) => ({
-    ...(await board.draw(...args)),
-    raw: before,
-  }))
-  if (fail) editor.undo.mockRejectedValueOnce(Error())
+const timeout = (code: string) =>
+  new EdaError(code, 'gave up waiting; the code may still be running in the render')
+
+test.each(['REQUEST_TIMEOUT', 'TIMEOUT'])('%s 不确认画图结果，重试按新画布规划', async (code) => {
+  const { send, snap, editor, read, board, env } = setup()
+  editor.draw.mockRejectedValueOnce(timeout(code))
   send('demo')
-  await wait(300)
-  expect(editor.undo).toHaveBeenCalledOnce()
-  expect(snap().error).toContain('还没找到主控')
-  expect(snap().error).toContain(fail ? '没能确认完整恢复' : '已撤销')
+  await wait(0)
+  expect(snap().error).toBe('嘉立创反应太慢，没能确认画图结果，请看看图再继续。')
   expect(snap().completed).toEqual([])
-  if (!fail) expect(await board.readCircuit()).toEqual(before)
+  expect(snap().undo).toBeNull()
+  expect(snap().current).toMatchObject({ finished: false, round: { phase: 'draw' } })
+  expect(editor.undo).not.toHaveBeenCalled()
+
+  const raw = await board.readCircuit()
+  raw.pages[0].id = 'P2'
+  env.XINDONG_FAKE_CIRCUIT = JSON.stringify(raw)
+  read.mockClear()
+  send('demo')
+  await wait(150)
+  expect(read).toHaveBeenCalledOnce()
+  expect(editor.draw.mock.calls.map(([, plan]) => plan.pageId)).toEqual(['P1', 'P2'])
+  expect(snap().completed).toHaveLength(1)
 })
+
+test.each(['manual', 'demo'])(
+  '最后一步超时后迟到的写入已达标，%s 直接通过，不重复画',
+  async (action) => {
+    const { way, send, snap, editor, board, drc, read } = setup()
+    way('auto')
+    await wait(5000)
+    editor.draw.mockRejectedValueOnce(timeout('REQUEST_TIMEOUT'))
+    await wait(500)
+    expect(snap().busy).toBeUndefined()
+    expect(snap().current).toMatchObject({ finished: false, round: { number: 8, phase: 'draw' } })
+    expect(snap().completed).toHaveLength(7)
+    expect(drc).not.toHaveBeenCalled()
+    const late = board.draw(...editor.draw.mock.calls[7])
+    await wait(150)
+    await late
+    read.mockClear()
+    send(action)
+    await wait(0)
+    expect(read).toHaveBeenCalledOnce()
+    expect(snap().current?.round?.phase).toBe('passed')
+    expect(snap().error).toBe('')
+    expect(snap().completed).toHaveLength(8)
+    expect(editor.draw).toHaveBeenCalledTimes(8)
+    expect(snap().undo?.count).toBe(7)
+  },
+)
+
+test('首次写入前过期，面板原样显示脚本提示', async () => {
+  const { editor, send, snap } = setup()
+  const message = '嘉立创反应太慢，还没开始画，图没有变'
+  editor.draw.mockRejectedValueOnce(new EdaError('SCRIPT_ERROR', `Error: ${message}`))
+  send('demo')
+  await wait(0)
+  expect(snap().error).toBe(message)
+  expect(snap().completed).toEqual([])
+  expect(editor.undo).not.toHaveBeenCalled()
+})
+
+test.each(['INVALID_JSON', 'INVALID_ENVELOPE', 'PROCESS_ERROR', 'DISCONNECTED'])(
+  '%s 保留无法确认画图结果的提示',
+  async (code) => {
+    const { editor, send, snap } = setup()
+    editor.draw.mockRejectedValueOnce(new EdaError(code, '调用失败'))
+    send('demo')
+    await wait(0)
+    expect(snap().error).toBe('没能确认画图结果，请检查原图后再试。')
+  },
+)
+
+test.each(['REQUEST_TIMEOUT', 'TIMEOUT'])('手动撤销 %s 保留记录，不报成功', async (code) => {
+  const { editor, send, demo, snap } = setup()
+  send('demo')
+  await wait(150)
+  editor.undo.mockRejectedValueOnce(timeout(code))
+  demo('undoLast')
+  await wait(0)
+  expect(snap().error).toBe('嘉立创反应太慢，没能确认撤销结果，请看看图再继续。')
+  expect(snap().notice).toBe('')
+  expect(snap().undo?.count).toBe(1)
+})
+
+test.each(['', 'REQUEST_TIMEOUT', 'TIMEOUT', 'FAILED'])(
+  '回读未通过自动撤销，撤销错误 %s',
+  async (fail) => {
+    const { board, editor, send, snap } = setup()
+    const before = await board.readCircuit()
+    editor.draw.mockImplementationOnce(async (...args) => ({
+      ...(await board.draw(...args)),
+      raw: before,
+    }))
+    if (fail) editor.undo.mockRejectedValueOnce(fail === 'FAILED' ? Error() : timeout(fail))
+    send('demo')
+    await wait(300)
+    expect(editor.undo).toHaveBeenCalledOnce()
+    expect(snap().error).toContain('还没找到主控')
+    expect(snap().error).toContain(fail ? '没能确认完整恢复' : '已撤销')
+    if (fail) expect(snap().error).not.toMatch(/已撤销|已恢复/)
+    expect(snap().completed).toEqual([])
+    if (!fail) expect(await board.readCircuit()).toEqual(before)
+  },
+)
 
 test.each([true, false])('换工程或断开中止，忽略旧回调，写入中 %s', async (writing) => {
   const { c, board, way, snap, env, editor } = setup()

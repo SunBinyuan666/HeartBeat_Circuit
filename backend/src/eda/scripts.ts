@@ -307,7 +307,7 @@ async function ensure(pageId,wait=true) {
   if (doc?.uuid!==pageId || doc.documentType!==1 || doc.parentProjectUuid!==projectId ||
     (await eda.dmt_Project.getCurrentProjectInfo())?.uuid!==projectId) throw Error('工程或页面已切换')
 }
-async function selectPage(pageId) {
+async function selectPage(pageId,wait=true) {
   const doc = await eda.dmt_SelectControl.getCurrentDocumentInfo()
   if (!pageId) pageId = (await eda.dmt_Schematic.getAllSchematicPagesInfo())?.[0]?.uuid
   if (!pageId) throw Error('找不到原理图页')
@@ -315,7 +315,7 @@ async function selectPage(pageId) {
     const tab = await eda.dmt_EditorControl.openDocument(pageId)
     if (!tab || !(await eda.dmt_EditorControl.waitForDocumentReady(tab))) throw Error('打开原理图失败')
   }
-  await ensure(pageId)
+  await ensure(pageId,wait)
   return pageId
 }
 `
@@ -484,10 +484,13 @@ async function restore(item,now) {
 }
 `
 
-export const draw = canvas + viewport + `
+export const draw = `
+const startDeadline = Date.now() + __CLI__.args.startTimeoutMs
+` + canvas + viewport + `
 const {plan} = __CLI__.args
 if (projectId!==__CLI__.args.projectId) throw Error('工程已切换')
-const pageId = await selectPage(plan.pageId)
+const pageId = await selectPage(plan.pageId,false)
+await zoom([...plan.parts.flatMap(p=>p.pins.map(q=>[q.x,q.y])),...plan.wires.flatMap(w=>w.points)])
 const ids = [...new Set(plan.parts.map(p=>p.lcsc))]
 const devices = ids.length ? await eda.lib_Device.getByLcscIds(ids) : []
 const parts = plan.parts.map(p=>{
@@ -496,9 +499,8 @@ const parts = plan.parts.map(p=>{
   return {...p,device,rotation:0,mirror:false}
 })
 await ensure(pageId)
-await zoom([...plan.parts.flatMap(p=>p.pins.map(q=>[q.x,q.y])),...plan.wires.flatMap(w=>w.points)])
-await ensure(pageId,false)
 const before = await snapshot()
+await ensure(pageId,false)
 if (parts.some(p=>before.parts.some(a=>a.designator?.toUpperCase()===p.designator.toUpperCase() &&
   !plan.removeParts.includes(a.id)))) throw Error('位号已存在，请重新检查')
 for (const id of plan.removeParts) {
@@ -506,6 +508,8 @@ for (const id of plan.removeParts) {
   if (!p?.device.uuid || !p.device.libraryUuid) throw Error('无法还原原元件，请检查后再试')
 }
 if (plan.removeWires.some(id=>!before.lines.some(w=>w.id===id))) throw Error('导线已变，请重新检查')
+// 截止时间只管首次写入。尚未动图时直接退出，不能进入回滚。
+if (Date.now()>=startDeadline) throw Error('嘉立创反应太慢，还没开始画，图没有变')
 try {
   await remove(wires,plan.removeWires)
   await remove(components,plan.removeParts)
@@ -516,7 +520,8 @@ try {
       String(a.getState_PinNumber())===q.number && a.getState_X()===q.x && a.getState_Y()===q.y)))
       throw Error(p.designator+' 引脚坐标与计划不一致')
   }))
-  await ensure(pageId)
+  // 只新增导线时还没有写入，无需再次等待同步。
+  if (plan.removeWires.length || plan.removeParts.length || parts.length) await ensure(pageId)
   for (const w of plan.wires) await line(w.points.flat(),w.net)
   await ensure(pageId)
   const after = await snapshot()

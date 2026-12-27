@@ -26,6 +26,7 @@ export type Undo = {
   projectId:string; pageId:string; added:Component[]; removed:Component[]; before:Wire[]; after:Wire[]
 }
 type Demo = Omit<Placement,'rotation'> & {deviceName:string; nets:[string,string]}
+const editTimeoutMs = 150_000
 
 export function hashFingerprint(state:object) {
   return createHash('sha256').update(JSON.stringify(state)).digest('hex')
@@ -51,11 +52,11 @@ export class EdaAdapter {
   }
 
   draw(projectId:string,plan:Plan) {
-    return this.read<{raw:RawCircuit;undo:Undo}>(scripts.draw,{projectId,plan},45000)
+    return this.read<{raw:RawCircuit;undo:Undo}>(scripts.draw,{projectId,plan,startTimeoutMs:60_000},editTimeoutMs)
   }
 
   undo(items:Undo[]) {
-    return this.read<{raw:RawCircuit;kept:number}>(scripts.undo,{items},45000)
+    return this.read<{raw:RawCircuit;kept:number}>(scripts.undo,{items},editTimeoutMs)
   }
 
   getContext() {

@@ -9,7 +9,7 @@ const device={uuid:'r',libraryUuid:'lib'}
 const resistor={lcsc:'C23228',designator:'R1',x:900,y:600,pins:[{number:'1',x:880,y:600},{number:'2',x:920,y:600}]}
 const plan:Plan={pageId:'a',parts:[resistor],removeParts:[],removeWires:[],wires:[{points:[[880,600],[860,600]],net:'PA5'}]}
 
-function canvas(fail=''){
+function canvas(fail='',now=Date.now){
   const calls:string[]=[],events:string[]=[]
   const views:number[][]=[]
   let next=0,active='pcb'
@@ -44,16 +44,19 @@ function canvas(fail=''){
       zoomToRegion:(...area:number[])=>{
         views.push(area)
         if (fail==='zoom') throw Error('缩放失败')
-        if (fail==='order') events.push('缩放')
+        events.push('缩放')
         return true
       },
       openDocument:(id:string)=>{events.push('打开 '+id);return id},
       waitForDocumentReady:(id:string)=>{active=id;return true}
     },
-    lib_Device:{getByLcscIds:()=>[{...device,uuid:'other',otherProperty:{'Supplier Part':'C232280'}},
-      {...device,otherProperty:{'Supplier Part':'C23228'}}]},
+    lib_Device:{getByLcscIds:()=>{
+      events.push('查器件')
+      return [{...device,uuid:'other',otherProperty:{'Supplier Part':'C232280'}},
+        {...device,otherProperty:{'Supplier Part':'C23228'}}]
+    }},
     sch_Document:{
-      waitForAllDocsConsistent:()=>({ok:true}),
+      waitForAllDocsConsistent:()=>{events.push('同步');return {ok:true}},
       getElementsInRegion:({schematicName,pageName}:{schematicName:string;pageName:string})=>{
         assert.equal(schematicName,'原理图')
         assert.ok(['a','b'].includes(pageName))
@@ -68,7 +71,7 @@ function canvas(fail=''){
       designator:parts.find(p=>p.id===primitiveId)!.designator,pins:[]
     }})},
     sch_PrimitiveComponent:{
-      getAll:()=>parts.map(state),delete:remove(parts),
+      getAll:()=>{events.push('读元件');return parts.map(state)},delete:remove(parts),
       create:async(d:typeof device,x:number,y:number,_unit:string,rotation:number,mirror:boolean)=>{
         assert.deepEqual(d,device)
         events.push('开始 '+x)
@@ -92,6 +95,7 @@ function canvas(fail=''){
     sch_PrimitiveWire:{
       getAll:()=>wires.map(wire),delete:remove(wires),
       create:(line:number[],net:string)=>{
+        events.push('画线')
         if(fail==='line' && net==='PA5' || fail==='restore') return false
         const old=wires.find(w=>w.line[0]===line[0] && w.line[1]===line[1])
         if(old){
@@ -108,17 +112,17 @@ function canvas(fail=''){
     calls.push(args.at(-1)!)
     const input=JSON.parse(args[args.indexOf('--args')+1]!)
     assert.doesNotMatch(code,/getNetlist|\.save\(|Source\w+\.add\(/)
-    const value=await new AsyncFunction('eda','__CLI__',code)(eda,{args:input})
+    const value=await new AsyncFunction('eda','__CLI__','Date',code)(eda,{args:input},{now})
     return {stdout:JSON.stringify({ok:true,value}),exitCode:0}
   }})
-  return {views,adapter:new EdaAdapter('s',cli),parts,wires,events,calls}
+  return {eda,views,adapter:new EdaAdapter('s',cli),parts,wires,events,calls}
 }
 
 test('单次调用切页、匹配器件和回读，空标题栏按原理图只查一次',async()=>{
   const {adapter,calls,events}=canvas()
   const {raw,undo}=await adapter.draw('u',plan)
-  assert.deepEqual(calls,['45000'])
-  assert.deepEqual(events,['打开 a','开始 900','放好 900','sch'])
+  assert.deepEqual(calls,['150000'])
+  assert.deepEqual(events,['打开 a','缩放','查器件','同步','读元件','开始 900','放好 900','同步','画线','同步','读元件','sch'])
   assert.deepEqual(raw.pages.map(p=>p.id),['a','b'])
   assert.equal(raw.pages[0]!.parts.at(-1)?.designator,'R1')
   assert.deepEqual(undo.before,[])
@@ -128,12 +132,67 @@ test('单次调用切页、匹配器件和回读，空标题栏按原理图只�
   await assert.rejects(adapter.undo([undo,{...undo,projectId:'wrong'}]),/工程已切换/)
   await assert.rejects(adapter.draw('u',{...plan,parts:[{...resistor,lcsc:'C23'}]}),/器件库/)
 })
-test('撤销数据经 JSON 往返、字段重排后仍能识别未改图元',async()=>{
-  const {adapter,parts,wires}=canvas()
+test('从脚本启动累计到快照结束，超过 60 秒不删不画，也不进入回滚',async()=>{
+  let now=1_800_000_000_000
+  const {adapter,eda,events,parts,wires}=canvas('',()=>now)
+  const original=structuredClone({parts,wires})
+  const project=eda.dmt_Project.getCurrentProjectInfo
+  eda.dmt_Project.getCurrentProjectInfo=()=>{
+    eda.dmt_Project.getCurrentProjectInfo=project
+    now+=20_000
+    return project()
+  }
+  const sync=eda.sch_Document.waitForAllDocsConsistent
+  eda.sch_Document.waitForAllDocsConsistent=()=>{now+=20_000;return sync()}
+  const lines=eda.sch_PrimitiveWire.getAll
+  eda.sch_PrimitiveWire.getAll=()=>{now+=20_001;return lines()}
+  await assert.rejects(adapter.draw('u',{...plan,removeParts:['old'],removeWires:['oldwire']}),
+    /嘉立创反应太慢，还没开始画，图没有变/)
+  assert.deepEqual(events,['打开 a','缩放','查器件','同步','读元件'])
+  assert.deepEqual({parts,wires},original)
+})
+test('60 秒内已开始写入，后续同步跨过期限仍完成画线和回读',async()=>{
+  let now=0
+  const {adapter,eda}=canvas('',()=>now)
+  eda.sch_Document.waitForAllDocsConsistent=()=>{now+=now===0?59_999:10_000;return {ok:true}}
   const {undo}=await adapter.draw('u',plan)
+  assert.equal(now,79_999)
+  assert.equal(undo.after.length,1)
+})
+test('只补导线时快照后直接写入，画完仍同步',async()=>{
+  const {adapter,events}=canvas()
+  await adapter.draw('u',{...plan,parts:[]})
+  assert.deepEqual(events,['打开 a','缩放','同步','读元件','画线','同步','读元件','sch'])
+})
+test('切页后立即核对页面和工程，同步期间切页也不能写入',async()=>{
+  for(const stage of ['page','project','sync']){
+    const {adapter,eda,events}=canvas()
+    const switchPage=()=>eda.dmt_EditorControl.waitForDocumentReady('b')
+    if(stage==='sync') eda.sch_Document.waitForAllDocsConsistent=()=>{
+      events.push('同步')
+      switchPage()
+      return {ok:true}
+    }
+    else {
+      const ready=eda.dmt_EditorControl.waitForDocumentReady
+      eda.dmt_EditorControl.waitForDocumentReady=id=>{
+        if(stage==='project') eda.dmt_Project.getCurrentProjectInfo=()=>({uuid:'other'})
+        return ready(stage==='page'?'b':id)
+      }
+    }
+    await assert.rejects(adapter.draw('u',plan),/工程或页面已切换/)
+    assert.deepEqual(events,stage==='sync'?['打开 a','缩放','查器件','同步']:['打开 a'])
+  }
+})
+test('撤销数据经 JSON 往返、字段重排后仍能识别未改图元',async()=>{
+  const {adapter,parts,wires,calls,events}=canvas()
+  const {undo}=await adapter.draw('u',plan)
+  events.length=0
   const sorted=JSON.parse(JSON.stringify(undo,(_,v)=>v && typeof v==='object' && !Array.isArray(v)
     ? Object.fromEntries(Object.entries(v).reverse()) : v))
   assert.equal((await adapter.undo([sorted])).kept,0)
+  assert.deepEqual(calls,['150000','150000'])
+  assert.deepEqual(events.slice(0,2),['同步','读元件'])
   assert.deepEqual(parts.map(p=>p.id),['old'])
   assert.deepEqual(wires.map(w=>w.id),['oldwire'])
 })
@@ -186,19 +245,19 @@ test('创建失败等全部落定再清理，坐标、连线、回读失败同�
     await assert.rejects(adapter.draw('u',{...plan,parts:batch,removeParts:['old'],removeWires:['oldwire']}),
       stage==='restore'?/恢复不完整/:/放置失败|坐标|画线失败|读取失败|导线回读不一致|没有读到示范所在页/)
     if(stage==='parallel') assert.ok(events.indexOf('开始 500')<events.indexOf('放好 900'))
-    assert.deepEqual(calls,['45000'])
+    assert.deepEqual(calls,['150000'])
     assert.deepEqual(parts,[{...original,id:parts[0]!.id}])
     if(stage!=='restore') assert.deepEqual(wires.map(w=>w.net),['GND'])
   }
 })
 
 test('写入前按新引脚和线端点取景，整图包括旧图元且不选中，视野失败照常画',async()=>{
-  const {adapter,views,events}=canvas('order')
+  const {adapter,views,events}=canvas()
   await adapter.draw('u',plan)
   assert.deepEqual(views,[[710,1070,708,492]])
-  assert.ok(events.indexOf('缩放')<events.indexOf('开始 900'))
+  events.length=0
   assert.deepEqual(await adapter.locate([],'a',true),{located:true})
-  assert.deepEqual(events.slice(-2),['清空选择','缩放'])
+  assert.deepEqual(events,['同步','读元件','清空选择','缩放'])
   assert.deepEqual(views[1],[-415,1365,880,-240])
   assert.equal((await canvas('zoom').adapter.draw('u',plan)).undo.added.length,1)
 })

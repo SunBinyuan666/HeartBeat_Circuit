@@ -23,6 +23,7 @@ import {
   type DemoEditor,
   drawingInfo,
   drawRound,
+  isEdaTimeout,
   keptText,
   replacement,
   type UndoIds,
@@ -641,8 +642,14 @@ export function controller<T extends UndoIds = Undo>(
       conclusion = data.state.message
       cache = undefined
       finish(`已撤销。${keptText(kept)}`)
-    } catch {
-      if (job === run) finish('', '撤销未完成，请检查原图后重试。')
+    } catch (e) {
+      if (job !== run) return
+      finish(
+        '',
+        isEdaTimeout(e)
+          ? '嘉立创反应太慢，没能确认撤销结果，请看看图再继续。'
+          : '撤销未完成，请检查原图后重试。',
+      )
     }
   }
   function demo(action: DemoAction, input: unknown) {
