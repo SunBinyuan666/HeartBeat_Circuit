@@ -1,5 +1,5 @@
 import type { RawCircuit } from '../circuit.ts'
-import type { Plan } from '../lesson/plan.ts'
+import type { PinLayouts, Plan, PlanPart } from '../lesson/plan.ts'
 import type { Issue } from '../rules.ts'
 import { createHash } from 'node:crypto'
 import { EdaError, type Cli } from './cli.ts'
@@ -23,7 +23,8 @@ type Placement = {designator:string; x:number; y:number; rotation:number}
 type Component = Placement & {id:string; mirror:boolean; device:{libraryUuid:string;uuid:string}; value:string|null}
 type Wire = {id:string; line:number[]; net:string|null}
 export type Undo = {
-  projectId:string; pageId:string; added:Component[]; removed:Component[]; before:Wire[]; after:Wire[]
+  projectId:string; pageId:string; added:Component[]; removed:(Component & {pins?:PlanPart['pins']})[]
+  before:Wire[]; after:Wire[]
 }
 type Demo = Omit<Placement,'rotation'> & {deviceName:string; nets:[string,string]}
 const editTimeoutMs = 150_000
@@ -51,8 +52,12 @@ export class EdaAdapter {
     return this.read<RawCircuit>(scripts.readCircuit,{},15000)
   }
 
-  draw(projectId:string,plan:Plan) {
-    return this.read<{raw:RawCircuit;undo:Undo}>(scripts.draw,{projectId,plan,startTimeoutMs:60_000},editTimeoutMs)
+  async draw(projectId:string,plan:Plan) {
+    const result = await this.read<{raw:RawCircuit;undo:Undo}|{code:'PIN_LAYOUT';layouts:PinLayouts}>(
+      scripts.draw,{projectId,plan,startTimeoutMs:60_000},editTimeoutMs)
+    if ('code' in result)
+      throw Object.assign(new EdaError(result.code,'引脚坐标或脚名与计划不一致，图已恢复原样'),{layouts:result.layouts})
+    return result
   }
 
   undo(items:Undo[]) {

@@ -71,7 +71,7 @@ export function fakeEda(env = process.env) {
       parts: page.parts.filter((p) => plan.removeParts.includes(p.primitiveId)),
       wires: page.wires.filter((w) => plan.removeWires.includes(w.primitiveId)),
     }
-    // 型号、数值和脚名取自参考板，位号和坐标按这次的计划放置。
+    // 型号、数值取自参考板，脚名和坐标使用本次计划的符号版本。
     const parts = plan.parts.map(({ lcsc, designator, pins }): Part => {
       const model = fixture.raw.pages[0].parts.find((p) => p.designator === devices[lcsc])
       if (!model) throw Error('找不到器件')
@@ -83,7 +83,6 @@ export function fakeEda(env = process.env) {
         pins: pins.map((q) => ({
           ...q,
           id: `${primitiveId}.${q.number}`,
-          name: model.pins.find((p) => p.number === q.number)?.name ?? q.number,
         })),
       }
     })

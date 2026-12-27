@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -12,8 +12,10 @@ import { openCopyPage, readCircuit } from '../../backend/src/eda/scripts.ts'
 import { closeSession, invoke, openProject } from '../../backend/src/eda/session.ts'
 import { lesson } from '../../backend/src/lesson/content.ts'
 import { initial } from '../../backend/src/lesson/engine.ts'
+import { removeLater, sweep } from './leftover.ts'
 
 const name = '芯动回路M0点灯板'
+await sweep()
 const data = await mkdtemp(join(tmpdir(), 'xindong-ai-'))
 const project = join(data, 'p')
 const user = join(data, 'user')
@@ -152,7 +154,7 @@ try {
   console.log(JSON.stringify(report, null, 2))
   await app?.close()
   await closeSession(session, true)
-  await rm(data, { recursive: true, force: true, maxRetries: 5 }).catch(() => {})
+  await removeLater(data)
 }
 const failed = Object.entries(report).filter(([, value]) => value === false)
 assert.deepEqual(failed, [])

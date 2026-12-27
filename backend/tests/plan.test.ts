@@ -9,7 +9,13 @@ import {runRules} from '../src/rules.ts'
 import {board,faults} from './board.ts'
 
 const reference=board()
-const expected=reference.circuit()
+const expected=board().circuit()
+// 保留原始样图供旧符号回归。新画的图独立对照当前库符号和两根引线。
+Object.assign(reference.pin('D1.A'),{number:'1',x:980,y:595})
+Object.assign(reference.pin('D1.C'),{number:'2',x:1020,y:595})
+for (const w of reference.page.wires) {
+  if (w.points[0]![1]===592) w.points=w.points.map(([x])=>[x!,595])
+}
 const centers:Record<string,[string,number,number]>={
   C8734:['U1',550,420],C14663:['C1',150,150],C72044:['D1',1000,600],C23228:['R1',900,600],
   C25804:['R2',900,450],C318884:['SW1',200,700],C124378:['J2',900,250]
@@ -29,7 +35,7 @@ function apply(raw:RawCircuit,plan:Plan) {
       q.x+=p.x-x
       q.y+=p.y-y
       q.id=p.designator+'.'+q.number
-      assert.deepEqual(p.pins.find(a=>a.number===q.number),{number:q.number,x:q.x,y:q.y})
+      assert.deepEqual(p.pins.find(a=>a.number===q.number),{number:q.number,name:q.name,x:q.x,y:q.y})
     }
     assert.equal(p.pins.length,part.pins.length)
     page.parts.push(part)
@@ -112,6 +118,45 @@ test('已通过只返回空计划',()=>{
     const plan=draw(board().raw,goal)
     assert.deepEqual([plan.parts,plan.wires,plan.removeParts,plan.removeWires],[[],[],[],[]])
   }
+})
+test('旧灯按脚名接线，新灯避开障碍后两端仍精确落在 5 单位网格',()=>{
+  const old=board()
+  assert.equal(old.pin('D1.C').number,'1')
+  old.cut('D1.C')
+  assert.deepEqual(draw(old.raw,'led').wires,[{net:'GND',points:[[1020,592],[1040,592]]}])
+  assert.equal(old.goal('resistor').status,'pass')
+  const raw=empty()
+  draw(raw,'mcu')
+  raw.pages[0]!.wires.push({primitiveId:'block',points:[[1020,595],[1040,595]],net:'blocked'})
+  const led=draw(raw,'led')
+  const {x,y}=led.parts[0]!
+  assert.deepEqual([x,y],[1000,635])
+  assert.deepEqual(led.wires,[{net:'GND',points:[[x+20,y-5],[x+40,y-5]]}])
+  const lamp=draw(raw,'resistor').wires.find(w=>w.net==='LED_A' && w.points[0]![0]===x-20)
+  assert.deepEqual(lamp?.points,[[x-20,y-5],[x-40,y-5]])
+  const blocked=empty()
+  draw(blocked,'led')
+  blocked.pages[0]!.wires=[{primitiveId:'near',net:'other',points:[[1035,595],[1035,605]]}]
+  assert.deepEqual(draw(blocked,'led').wires,[{net:'GND',points:[[1020,595],[1030,595]]}])
+})
+test('布局按脚名校验数量和集合，不能根据脚号推断 LED 极性',()=>{
+  const a={number:'1',name:'A',dx:-20,dy:-5}
+  const c={number:'2',name:'C',dx:20,dy:-5}
+  for(const pins of [[a],[a,{...c,name:'K'}],[a,{...c,name:'A'}],[a,{...c,name:''}],[a,c,{...c,number:'3'}]]){
+    assert.deepEqual(planGoal('led',empty(),{C72044:pins}),
+      {ok:false,message:'器件库里的 D1 符号变了，暂时画不了这一步。'})
+  }
+  const swapped=planGoal('led',empty(),{C72044:[{...a,name:'C'},{...c,name:'A'}]})
+  assert.ok(swapped.ok)
+  assert.deepEqual(swapped.plan.wires,[{net:'GND',points:[[980,595],[960,595]]}])
+  const caps=[{...c,name:'',dy:5},{...a,name:'',dy:5}]
+  const result=planGoal('decoupling',empty(),{C14663:caps})
+  assert.ok(result.ok)
+  assert.deepEqual(result.plan.wires.slice(0,2),[
+    {net:'3V3',points:[[130,155],[110,155]]},{net:'GND',points:[[170,155],[190,155]]}
+  ])
+  assert.deepEqual(planGoal('decoupling',empty(),{C14663:[a,{...c,number:'3'}]}),
+    {ok:false,message:'器件库里的 C1 符号变了，暂时画不了这一步。'})
 })
 for(const [goal,id,mutate] of faults) test('规划修复 '+id,()=>{
   const b=board()

@@ -11,9 +11,11 @@ import { projectInfo } from '../../backend/src/eda/scripts.ts'
 import { closeSession, invoke, listSessions } from '../../backend/src/eda/session.ts'
 import { lesson } from '../../backend/src/lesson/content.ts'
 import { planGoal } from '../../backend/src/lesson/plan.ts'
+import { removeLater, sweep } from './leftover.ts'
 import { record } from './record.ts'
 
 const video = resolve('.artifacts/m7-live-zero.mp4')
+await sweep()
 const data = await mkdtemp(join(tmpdir(), 'xindong-zero-'))
 await mkdir('.artifacts', { recursive: true })
 await writeFile(join(data, 'settings.json'), JSON.stringify({ ai: 'off', interval: '120' }))
@@ -149,7 +151,13 @@ try {
   )
   await page.locator('.stage .lit').waitFor()
   report.灯亮 = true
-  await button('回顾 4 道题').waitFor()
+  // 四个步骤点了「稍后再学」，开头没问过的选型题也留到这里。
+  const left = await page.evaluate(
+    async () =>
+      (await window.panel.read()).lesson.current?.quizzes.filter((q) => !q.answered).length ?? 0,
+  )
+  assert.ok(left >= 4)
+  await button(`回顾 ${left} 道题`).waitFor()
   await delay(3000)
   await shot('finished')
   await stop()
@@ -167,7 +175,7 @@ try {
     await app.close()
     if (name) {
       await closeSession(session ?? (await findSession()), true)
-      await rm(await directory(), { recursive: true, maxRetries: 5, retryDelay: 300 })
+      await removeLater(await directory())
     }
   } finally {
     await rm(data, { recursive: true, force: true, maxRetries: 5 })

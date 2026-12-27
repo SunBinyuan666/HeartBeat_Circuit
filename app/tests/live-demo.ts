@@ -10,6 +10,7 @@ import template from '../../backend/content/practice.json' with { type: 'json' }
 import { EdaAdapter } from '../../backend/src/eda/adapter.ts'
 import { projectInfo } from '../../backend/src/eda/scripts.ts'
 import { closeSession, invoke, listSessions } from '../../backend/src/eda/session.ts'
+import { removeLater, sweep } from './leftover.ts'
 import { record } from './record.ts'
 
 async function hashes(dir: string, name: string) {
@@ -23,6 +24,7 @@ async function hashes(dir: string, name: string) {
   return result
 }
 
+await sweep()
 const data = await mkdtemp(join(tmpdir(), 'xindong-demo-'))
 await mkdir('.artifacts', { recursive: true })
 await writeFile(join(data, 'settings.json'), JSON.stringify({ ai: 'off' }))
@@ -145,7 +147,7 @@ try {
     await app.close()
     if (name) {
       await closeSession(session ?? (await findSession()), true)
-      await rm(await directory(), { recursive: true, maxRetries: 5, retryDelay: 300 })
+      await removeLater(await directory())
     }
   } finally {
     await rm(data, { recursive: true, force: true, maxRetries: 5 })

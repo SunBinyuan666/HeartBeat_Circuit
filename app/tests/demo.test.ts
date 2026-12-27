@@ -3,6 +3,7 @@ import { classifyDrc } from '../../backend/src/eda/adapter.ts'
 import { EdaError } from '../../backend/src/eda/cli.ts'
 import { lesson } from '../../backend/src/lesson/content.ts'
 import { initial } from '../../backend/src/lesson/engine.ts'
+import type { PinLayouts, PlanPart } from '../../backend/src/lesson/plan.ts'
 import { type Saved, saved } from '../../backend/src/lesson/protocol.ts'
 import { board as sampleBoard } from '../../backend/tests/board.ts'
 import { fakeEda } from '../src/main/fake-eda'
@@ -126,6 +127,125 @@ test('规划失败原样提示，写入失败区分是否恢复，允许重试',
   await wait(150)
   expect(snap().error).toBe('')
   expect(snap().completed).toHaveLength(1)
+})
+
+const mismatch = (layouts: PinLayouts) =>
+  Object.assign(new EdaError('PIN_LAYOUT', '引脚与计划不一致'), { layouts })
+const shiftedChip = ({ pins, x, y }: PlanPart) =>
+  mismatch({
+    C8734: pins.map((q) => ({ number: q.number, name: q.name, dx: q.x - x, dy: q.y - y + 5 })),
+  })
+const shifted = [
+  { number: '1', name: '', dx: -20, dy: -5 },
+  { number: '2', name: '', dx: 20, dy: -5 },
+]
+
+test('一起画遇到符号变化只重读重画一次，第二次仍不一致就说明已恢复', async () => {
+  const { send, snap, read, editor } = setup()
+  await wait(0)
+  read.mockClear()
+  editor.draw.mockImplementation(async (_, plan) => {
+    throw shiftedChip(plan.parts[0])
+  })
+  send('demo')
+  await wait(0)
+  expect(read).toHaveBeenCalledTimes(2)
+  expect(editor.draw.mock.calls.map(([, p]) => p.parts[0].pins[0].y)).toEqual([535, 540])
+  expect(snap().error).toContain('暂时画不了这一步，图已恢复原样')
+  expect(snap().completed).toEqual([])
+  expect(snap().undo).toBeNull()
+  expect(editor.undo).not.toHaveBeenCalled()
+})
+
+test.each(['stop', 'pause'] as const)('自动画收到 %s 后不因布局变化而重试', async (action) => {
+  const { begin, snap, demo, read, editor, way } = setup('home')
+  const pending = Promise.withResolvers<never>()
+  editor.draw.mockReturnValueOnce(pending.promise)
+  begin('auto')
+  await wait(0)
+  demo(action)
+  pending.reject(shiftedChip(editor.draw.mock.calls[0][1].parts[0]))
+  await wait(1000)
+  expect(editor.draw).toHaveBeenCalledOnce()
+  expect(read).toHaveBeenCalledOnce()
+  expect(snap().busy).toBeUndefined()
+  expect(snap().paused).toBe(action === 'pause')
+  expect(snap().notice).toContain(action === 'pause' ? '已暂停' : '已停止')
+  expect(snap().error).toBe('')
+  expect(snap().undo).toBeNull()
+  way('auto')
+  await wait(150)
+  expect(editor.draw.mock.calls.map(([, p]) => p.parts[0].pins[0].y)).toEqual([535, 540])
+  expect(snap().completed).toHaveLength(1)
+})
+
+test('恢复不完整时即便错误携带布局，也不再读图或重新写入', async () => {
+  const { begin, snap, read, editor } = setup('home')
+  editor.draw.mockImplementationOnce(async (_, plan) => {
+    const error = shiftedChip(plan.parts[0])
+    error.message = '引脚与计划不一致，恢复不完整'
+    throw error
+  })
+  begin('auto')
+  await wait(1000)
+  expect(snap().error).toBe('引脚与计划不一致，恢复不完整')
+  expect(read).toHaveBeenCalledOnce()
+  expect(editor.draw).toHaveBeenCalledOnce()
+  expect(snap().undo).toBeNull()
+})
+
+test('自动画去耦时重试，复位直接沿用同一立创编号的电容布局，撤销只记录成功写入', async () => {
+  const { begin, editor, snap, read } = setup('home')
+  begin('auto')
+  await wait(1400)
+  editor.draw.mockRejectedValueOnce(mismatch({ C14663: shifted }))
+  await wait(100)
+  expect(snap().error).toBe('')
+  expect(snap().busy?.drawing?.goal).toBe('decoupling')
+  await wait(5000)
+  expect(snap().current?.finished, snap().error).toBe(true)
+  expect(editor.draw).toHaveBeenCalledTimes(9)
+  expect(read).toHaveBeenCalledTimes(10)
+  expect(snap().undo?.count).toBe(8)
+  const caps = editor.draw.mock.calls.flatMap(([, p]) =>
+    p.parts.filter((part) => part.lcsc === 'C14663').map((part) => [part.designator, part.pins[0].y]),
+  )
+  expect(caps).toEqual([
+    ['C1', 150],
+    ['C2', 150],
+    ['C3', 150],
+    ['C1', 145],
+    ['C2', 145],
+    ['C3', 145],
+    ['C6', 615],
+  ])
+})
+
+test('自由画重读后要换学生的线，先问再动，确认不重置重试次数', async () => {
+  const { begin, editor, snap, env, c, send, demo } = setup('home')
+  const b = sampleBoard()
+  b.remove('R1')
+  env.XINDONG_FAKE_CIRCUIT = JSON.stringify(b.raw)
+  begin('self')
+  await wait(0)
+  c.dispatch({ revision: snap().revision, action: { type: 'focus', index: 4 } })
+  editor.draw.mockImplementationOnce(async () => {
+    b.join('U1.PA5', 'D1.A')
+    env.XINDONG_FAKE_CIRCUIT = JSON.stringify(b.raw)
+    throw mismatch({ C23228: shifted })
+  })
+  send('demo')
+  await wait(0)
+  expect(editor.draw).toHaveBeenCalledOnce()
+  expect(snap().asking).toMatchObject({ kind: 'replace', wires: 1, refs: [] })
+  expect(snap().error).toBe('')
+  editor.draw.mockRejectedValueOnce(mismatch({ C23228: shifted }))
+  demo('allow')
+  await wait(0)
+  expect(editor.draw).toHaveBeenCalledTimes(2)
+  expect(editor.draw.mock.calls[1][1].removeWires).toEqual(['bridge'])
+  expect(snap().asking).toBeNull()
+  expect(snap().error).toContain('图已恢复原样')
 })
 
 const timeout = (code: string) =>

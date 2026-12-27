@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { buildCircuit, type RawCircuit } from '../../../backend/src/circuit.ts'
 import { lesson } from '../../../backend/src/lesson/content.ts'
 import { checkGoal } from '../../../backend/src/lesson/goals.ts'
-import type { Plan } from '../../../backend/src/lesson/plan.ts'
+import type { PinLayouts, Plan } from '../../../backend/src/lesson/plan.ts'
 
 export type DemoEditor<T> = {
   practice: (signal: AbortSignal) => Promise<{ projectId: string }>
@@ -28,7 +28,7 @@ export function drawingInfo(raw: RawCircuit, plan: Plan, round: number) {
     name: null,
     value: null,
     led: false,
-    pins: p.pins.map((q) => ({ ...q, id: `${p.designator}.${q.number}`, name: '' })),
+    pins: p.pins.map((q) => ({ ...q, id: `${p.designator}.${q.number}` })),
   }))
   const graph = buildCircuit({
     projectId: raw.projectId,
@@ -107,6 +107,8 @@ export async function drawRound<T>(
     if (reason.includes(drawStartTimeoutMessage)) throw Error(drawStartTimeoutMessage)
     if (/未能恢复|恢复不完整|未完全恢复|回滚失败|无法恢复/.test(reason)) throw Error(reason)
     if (/已切换|切回原理图/.test(reason)) throw Error(reason)
+    const mismatch = e as { code?: string; layouts?: PinLayouts }
+    if (mismatch?.code === 'PIN_LAYOUT' && mismatch.layouts) return { layouts: mismatch.layouts }
     if (
       ['INVALID_JSON', 'INVALID_ENVELOPE', 'PROCESS_ERROR', 'DISCONNECTED'].includes(
         (e as NodeJS.ErrnoException)?.code ?? '',

@@ -318,6 +318,18 @@ async function selectPage(pageId,wait=true) {
   await ensure(pageId,wait)
   return pageId
 }
+async function readComplete(readLists) {
+  for (let retry=0; ; retry++) {
+    const lists = await readLists()
+    // findIndex 也会检查稀疏数组的空位。漏掉图元会影响位号查重和撤销。
+    if (lists.every(list=>Array.isArray(list) && list.findIndex(item=>item==null)===-1)) return lists
+    if (retry>=10) throw Error('嘉立创还没准备好，没读全图，请再试一次')
+    await new Promise(resolve=>setTimeout(resolve,200))
+  }
+}
+function readCanvas() {
+  return readComplete(async()=>[await components.getAll(undefined,false),await wires.getAll()])
+}
 `
 
 // 同一段几何计算也用于注入嘉立创的脚本，不能引用模块作用域。
@@ -349,14 +361,15 @@ export const locate = pageControl + viewport + `
 const {primitiveIds,pageId,all} = __CLI__.args
 const active = await eda.dmt_SelectControl.getCurrentDocumentInfo()
 const page = await selectPage(pageId ?? (active?.documentType===1 ? active.uuid : undefined))
+const [pageParts,pageWires] = await readCanvas()
 if (all) {
   const coords = []
-  for (const p of await components.getAll(undefined,false)) {
+  for (const p of pageParts) {
     coords.push([p.getState_X(),p.getState_Y()])
     for (const q of await components.getAllPinsByPrimitiveId(p.getState_PrimitiveId()))
       coords.push([q.getState_X(),q.getState_Y()])
   }
-  for (const w of await wires.getAll()) {
+  for (const w of pageWires) {
     const line = w.getState_Line().flat()
     for (let i=0;i<line.length;i+=2) coords.push(line.slice(i,i+2))
   }
@@ -369,8 +382,8 @@ const points = w=>{
   const line = w.getState_Line().flat()
   return line.flatMap((x,i)=>i%2 ? [] : [x+','+line[i+1]])
 }
-const lines = new Map((await wires.getAll()).map(w=>[w.getState_PrimitiveId(),points(w)]))
-const live = new Set((await components.getAll(undefined,false)).map(p=>p.getState_PrimitiveId()))
+const lines = new Map(pageWires.map(w=>[w.getState_PrimitiveId(),points(w)]))
+const live = new Set(pageParts.map(p=>p.getState_PrimitiveId()))
 if (!primitiveIds.every(id=>live.has(id) || lines.has(id))) return {located:false,missing:true}
 await ensure(page,false)
 const selection = eda.sch_SelectControl
@@ -379,7 +392,8 @@ await selection.doSelectPrimitives(primitiveIds)
 const bounds = await eda.dmt_EditorControl.zoomToSelectedPrimitives()
 const {left,right,top,bottom} = bounds ?? {}
 await zoom([[left,top],[right,bottom]])
-const selected = (await selection.getAllSelectedPrimitives())
+const [selectionItems] = await readComplete(async()=>[await selection.getAllSelectedPrimitives()])
+const selected = selectionItems
   .filter(p=>p.getState_PrimitiveType()!=='Attribute')
   .flatMap(p=>p.getState_PrimitiveType()==='Wire' ? points(p) : p.getState_PrimitiveId())
 const wanted = primitiveIds.flatMap(id=>lines.get(id) ?? id)
@@ -388,14 +402,16 @@ return {located:!!bounds && wanted.every(x=>selected.includes(x)) && selected.ev
 `
 
 const canvas = pageControl + read + `
-async function snapshot() {
-  const parts = (await components.getAll(undefined,false)).filter(p=>p.getState_ComponentType?.()!=='sheet').map(p=>{
+async function snapshot(pageId) {
+  const [pageParts,pageWires] = await readCanvas()
+  await ensure(pageId,false)
+  const parts = pageParts.filter(p=>p.getState_ComponentType?.()!=='sheet').map(p=>{
     const device = p.getState_Device?.() ?? p.getState_Component?.()
     return {id:p.getState_PrimitiveId(),designator:p.getState_Designator(),x:p.getState_X(),y:p.getState_Y(),
       rotation:p.getState_Rotation(),mirror:p.getState_Mirror(),device:{uuid:device?.uuid,libraryUuid:device?.libraryUuid},
       value:p.getState_OtherProperty?.()?.Value ?? null}
   })
-  const lines = (await wires.getAll()).map(w=>({id:w.getState_PrimitiveId(),
+  const lines = pageWires.map(w=>({id:w.getState_PrimitiveId(),
     line:w.getState_Line().flat(),net:w.getState_Net() ?? null}))
   return {parts,lines}
 }
@@ -415,6 +431,17 @@ function changes(pageId,before,after) {
 async function remove(api,ids) {
   if (ids.length && await api.delete(ids)===false) throw Error('删除图元失败')
 }
+async function readPins(id) {
+  const [pins] = await readComplete(async()=>[await components.getAllPinsByPrimitiveId(id)])
+  return pins.map(q=>({
+    number:String(q.getState_PinNumber() ?? ''),name:q.getState_PinName?.() ?? '',
+    x:q.getState_X(),y:q.getState_Y()
+  }))
+}
+function samePins(expected,actual,byNumber=false) {
+  return expected.length===actual.length && expected.every(q=>actual.some(a=>
+    a.number===q.number && (byNumber || a.name===q.name) && a.x===q.x && a.y===q.y))
+}
 async function put(p) {
   const {uuid,libraryUuid} = p.device
   const part = await components.create({libraryUuid,uuid},p.x,p.y,'',p.rotation,p.mirror,true,true)
@@ -424,11 +451,6 @@ async function put(p) {
   if (p.value!=null && part.getState_OtherProperty?.()?.Value!==p.value) props.otherProperty = {Value:p.value}
   if (await components.modify(id,props)===false) throw Error('设置位号失败')
   return id
-}
-async function parallel(jobs) {
-  const results = await Promise.allSettled(jobs)
-  const failed = results.find(r=>r.status==='rejected')
-  if (failed) throw failed.reason
 }
 async function line(points,net) {
   const w = await wires.create(points,net ?? '')
@@ -469,18 +491,26 @@ async function restore(item,now) {
   const partIds = unchanged(added,now.parts)
   await remove(wires,wireIds)
   await remove(components,partIds)
-  await parallel(removed.map(async p=>{
+  const failures = []
+  for (const p of removed) {
     // 替换件被学生改过且还在原处，不能把旧元件压在它上面。
     if (now.parts.some(a=>!partIds.includes(a.id) && (a.designator===p.designator ||
-      kept.has(key(a.id)) && a.x===p.x && a.y===p.y))) return
-    restored.set(key(p.id),await put(p))
-  }))
+      kept.has(key(a.id)) && a.x===p.x && a.y===p.y))) continue
+    try {
+      const id = await put(p)
+      if (p.pins && !samePins(p.pins,await readPins(id))) throw Error(p.designator+' 恢复后的引脚与原图不一致')
+      restored.set(key(p.id),id)
+    } catch (error) { failures.push(error) }
+  }
   for (const w of before) {
     // 学生改过合并后的线，就不要在它上面再叠一根旧线。
     if (changed.some(x=>x.id===w.id || overlaps(x.line,w.line))) continue
-    restored.set(key(w.id),await line(w.line,w.net))
+    try {
+      restored.set(key(w.id),await line(w.line,w.net))
+    } catch (error) { failures.push(error) }
   }
-  await ensure(pageId)
+  try { await ensure(pageId) } catch (error) { failures.push(error) }
+  if (failures.length) throw failures[0]
 }
 `
 
@@ -499,32 +529,37 @@ const parts = plan.parts.map(p=>{
   return {...p,device,rotation:0,mirror:false}
 })
 await ensure(pageId)
-const before = await snapshot()
-await ensure(pageId,false)
+const before = await snapshot(pageId)
 if (parts.some(p=>before.parts.some(a=>a.designator?.toUpperCase()===p.designator.toUpperCase() &&
   !plan.removeParts.includes(a.id)))) throw Error('位号已存在，请重新检查')
 for (const id of plan.removeParts) {
   const p = before.parts.find(p=>p.id===id)
   if (!p?.device.uuid || !p.device.libraryUuid) throw Error('无法还原原元件，请检查后再试')
+  // 同一个器件重新放置时也可能换了符号，恢复时必须与原图逐脚核对。
+  p.pins = await readPins(id)
 }
+if (plan.removeParts.length) await ensure(pageId,false)
 if (plan.removeWires.some(id=>!before.lines.some(w=>w.id===id))) throw Error('导线已变，请重新检查')
 // 截止时间只管首次写入。尚未动图时直接退出，不能进入回滚。
 if (Date.now()>=startDeadline) throw Error('嘉立创反应太慢，还没开始画，图没有变')
+const layouts = {}
+const mismatch = Error('引脚坐标或脚名与计划不一致')
 try {
   await remove(wires,plan.removeWires)
   await remove(components,plan.removeParts)
-  await parallel(parts.map(async p=>{
+  // 嘉立创并发创建元件会丢图元。逐个放置、设置属性并核对引脚，再放下一颗。
+  for (const p of parts) {
     const id = await put(p)
-    const pins = await components.getAllPinsByPrimitiveId(id)
-    if (pins.length!==p.pins.length || !p.pins.every(q=>pins.some(a=>
-      String(a.getState_PinNumber())===q.number && a.getState_X()===q.x && a.getState_Y()===q.y)))
-      throw Error(p.designator+' 引脚坐标与计划不一致')
-  }))
+    const pins = await readPins(id)
+    if (!samePins(p.pins,pins,/^[RC]/.test(p.designator)))
+      layouts[p.lcsc] = pins.map(({number,name,x,y})=>({number,name,dx:x-p.x,dy:y-p.y}))
+  }
+  if (Object.keys(layouts).length) throw mismatch
   // 只新增导线时还没有写入，无需再次等待同步。
   if (plan.removeWires.length || plan.removeParts.length || parts.length) await ensure(pageId)
   for (const w of plan.wires) await line(w.points.flat(),w.net)
   await ensure(pageId)
-  const after = await snapshot()
+  const after = await snapshot(pageId)
   const undo = changes(pageId,before,after)
   if (undo.added.length!==parts.length || undo.removed.length!==plan.removeParts.length ||
       parts.some(p=>!undo.added.some(a=>a.designator===p.designator))) throw Error('元件回读不一致')
@@ -537,15 +572,18 @@ try {
 } catch (error) {
   try {
     await ensure(pageId,false)
-    const now = await snapshot()
+    const now = await snapshot(pageId)
     await restore(changes(pageId,before,now),now)
-    const back = await snapshot()
-    const states = rows=>JSON.stringify(rows.map(({id,...s})=>JSON.stringify(s)).sort())
+    const back = await snapshot(pageId)
+    // 被替换元件的引脚已在 restore 中逐一核对。
+    const states = rows=>JSON.stringify(rows.map(({id,pins,...s})=>JSON.stringify(s)).sort())
     if (states(before.parts)!==states(back.parts) || states(before.lines)!==states(back.lines))
       throw Error('画布与原图不一致')
   } catch (failure) {
     throw Error(String(error)+'；恢复不完整：'+String(failure))
   }
+  // CLI 只传递异常的文本。恢复并核对成功后，才通过返回值传出布局。
+  if (error===mismatch) return {code:'PIN_LAYOUT',layouts}
   throw error
 }
 `
@@ -555,7 +593,7 @@ const {items} = __CLI__.args
 if (items.some(item=>item.projectId!==projectId)) throw Error('工程已切换')
 for (const item of items.reverse()) {
   await selectPage(item.pageId)
-  await restore(item,await snapshot())
+  await restore(item,await snapshot(item.pageId))
 }
 return {raw:await readPages(projectId),kept:kept.size}
 `

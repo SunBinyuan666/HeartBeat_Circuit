@@ -1,7 +1,9 @@
 import { buildCircuit, type Part, type Pin, type RawCircuit } from '../circuit.ts'
 import { anode, cap, cathode, checkGoal, checks, goals, model, ohms, pinName, rail, ref, resistor, small, supply, unknownChip } from './goals.ts'
 
-export type PlanPart = {lcsc:string;designator:string;x:number;y:number;pins:{number:string;x:number;y:number}[]}
+type LayoutPin = {number:string;name:string;dx:number;dy:number}
+export type PinLayouts = Record<string,LayoutPin[]>
+export type PlanPart = {lcsc:string;designator:string;x:number;y:number;pins:Omit<Pin,'id'>[]}
 export type Plan = {pageId?:string;parts:PlanPart[];wires:{points:number[][];net:string}[];removeParts:string[];removeWires:string[]}
 type Page = RawCircuit['pages'][number]
 type Point = {x:number;y:number}
@@ -17,7 +19,7 @@ const devices = {
   J2:['C124378',900,250,'B-2100S04P-A110',null]
 } as const
 type Device = keyof typeof devices
-// 参考板旋转 0°，按脚号排列。灯的引脚比放置点低 8。
+// 旋转 0°，按默认脚号排列。C72044 新符号的 1 脚为 A、2 脚为 C，均比放置点低 5。
 const mcuPins = ('VBAT PC13-TAMPER-RTC PC14-OSC32_IN PC15-OSC32_OUT PD0-OSC_IN PD1-OSC_OUT NRST VSSA VDDA '+
   'PA0-WKUP PA1 PA2 PA3 PA4 PA5 PA6 PA7 PB0 PB1 PB2 PB10 PB11 VSS_1 VDD_1 PB12 PB13 PB14 PB15 '+
   'PA8 PA9 PA10 PA11 PA12 PA13 VSS_2 VDD_2 PA14 PA15 PB3 PB4 PB5 PB6 PB7 BOOT0 PB8 PB9 VSS_3 VDD_3').split(' ')
@@ -26,9 +28,22 @@ function offsets(key:Device):[number,number,string][] {
     case 'U1': return mcuPins.map((name,i)=>[i<24?-85:85,i<24?115-i*10:(i-24)*10-115,name])
     case 'J2': return [1,2,3,4].map(n=>[-20,25-10*n,String(n)])
     case 'SW1': return [[-20,10,'A'],[20,10,'B'],[-20,-20,'C'],[20,-20,'D']]
-    case 'D1': return [[20,-8,'C'],[-20,-8,'A']]
+    case 'D1': return [[-20,-5,'A'],[20,-5,'C']]
     default: return [[-20,0,'1'],[20,0,'2']]
   }
+}
+const pinField = (key:Device)=>/^[RC]/.test(key) ? 'number' : 'name'
+function layoutFor(key:Device,layouts:PinLayouts) {
+  const defaults = offsets(key).map(([dx,dy,name],i)=>({number:String(i+1),name,dx,dy}))
+  const actual = layouts[devices[key][0]]
+  if (actual===undefined) return defaults
+  if (!Array.isArray(actual) || actual.length!==defaults.length ||
+      !actual.every(q=>q?.number && Number.isFinite(q.dx) && Number.isFinite(q.dy)) ||
+      new Set(actual.map(q=>q.number)).size!==defaults.length) return
+  // 电阻、电容的脚名可能为空。其余符号按脚名匹配，保留库里实际的脚号。
+  const field = pinField(key)
+  const byPin = new Map(actual.map(q=>[q[field],q]))
+  if (defaults.every(q=>byPin.has(q[field]))) return defaults.map(q=>byPin.get(q[field])!)
 }
 function bounds(points:Point[]) {
   const xs = points.map(p=>p.x), ys = points.map(p=>p.y)
@@ -43,7 +58,7 @@ function vacant(page:Page,pins:Pin[],x:number,y:number) {
     ...page.parts.filter(p=>p.pins.length).map(p=>bounds(p.pins)),
     ...page.wires.map(w=>bounds(w.points.map(point))),...page.ports.map(p=>bounds([p]))
   ]
-  for (let r=0;r<=1170;r+=10) for (let dx=-r;dx<=r;dx+=10) {
+  for (let r=0;r<=1170;r+=5) for (let dx=-r;dx<=r;dx+=5) {
     for (const dy of [r-Math.abs(dx),Math.abs(dx)-r]) {
       const l=box.left+dx-25, h=box.right+dx+25, b=box.bottom+dy-25, t=box.top+dy+25
       if (l<5 || h>1165 || b<5 || t>820) continue
@@ -80,7 +95,7 @@ function lead(page:Page,p:Part,q:Pin) {
   }
 }
 
-export function planGoal(goal:typeof goals[number],raw:RawCircuit):{ok:true;plan:Plan}|{ok:false;message:string} {
+export function planGoal(goal:typeof goals[number],raw:RawCircuit,layouts:PinLayouts={}):{ok:true;plan:Plan}|{ok:false;message:string} {
   const original = buildCircuit(raw)
   const result = checkGoal(goal,original)
   const chip = checks(original).chip ?? original.parts.find(p=>/STM32/i.test(model(p)))
@@ -158,7 +173,12 @@ export function planGoal(goal:typeof goals[number],raw:RawCircuit):{ok:true;plan
       used.add(designator)
       const primitiveId = 'demo:'+designator
       let x:number=cx+slot*100, y:number=cy
-      const pins = offsets(key).map(([dx,dy,name],i)=>({number:String(i+1),name,id:primitiveId+':'+i,x:x+dx,y:y+dy}))
+      const layout = layoutFor(key,layouts)
+      if (!layout) {
+        message='器件库里的 '+designator+' 符号变了，暂时画不了这一步。'
+        return
+      }
+      const pins = layout.map(({dx,dy,name,number})=>({number,name,id:primitiveId+':'+number,x:x+dx,y:y+dy}))
       let shift
       if (old) {
         if (!page.parts.includes(old)) return
@@ -166,10 +186,11 @@ export function planGoal(goal:typeof goals[number],raw:RawCircuit):{ok:true;plan
         plan.removeParts.push(old.primitiveId)
         page.parts.splice(page.parts.indexOf(old),1)
         // 同符号替换时对准原来的引脚，保留学生的接线。
-        const first = old.pins.find(q=>q.number==='1')
+        const field = pinField(key)
+        const first = old.pins.find(q=>q[field]===pins[0]![field])
         if (first && pins.length===old.pins.length) {
           const dx=first.x-pins[0]!.x, dy=first.y-pins[0]!.y
-          if (pins.every(q=>old.pins.some(a=>a.number===q.number && a.x===q.x+dx && a.y===q.y+dy))) shift={dx,dy}
+          if (pins.every(q=>old.pins.some(a=>a[field]===q[field] && a.x===q.x+dx && a.y===q.y+dy))) shift={dx,dy}
         }
       }
       shift ??= vacant(page,pins,x,y)
@@ -180,7 +201,7 @@ export function planGoal(goal:typeof goals[number],raw:RawCircuit):{ok:true;plan
       x+=shift.dx
       y+=shift.dy
       for (const q of pins) {q.x+=shift.dx;q.y+=shift.dy}
-      plan.parts.push({lcsc,designator,x,y,pins:pins.map(({number,x,y})=>({number,x,y}))})
+      plan.parts.push({lcsc,designator,x,y,pins:pins.map(({number,name,x,y})=>({number,name,x,y}))})
       const part = {primitiveId,designator,name,value,led:key==='D1',pins}
       page.parts.push(part)
       return part
@@ -192,7 +213,13 @@ export function planGoal(goal:typeof goals[number],raw:RawCircuit):{ok:true;plan
       supply.find(n=>c.named(n)) ?? supply.find(n=>labels.some(x=>x?.toUpperCase()===n)) ?? '3V3'
     const ground = 'GND'
     const io = (name:string)=>t.io.find(q=>pinName(q)===name)!
-    const pins = (p:Part)=>p.pins.toSorted((a,b)=>Number(a.number)-Number(b.number))
+    function pins(p:Part,key?:'SW1'|'J2') {
+      if (key) {
+        const ordered = offsets(key).map(([,,name])=>p.pins.find(q=>q.name===name))
+        if (ordered.every(q=>q!==undefined)) return ordered
+      }
+      return p.pins.toSorted((a,b)=>Number(a.number)-Number(b.number))
+    }
     const local = (p:Part)=>page.parts.includes(p)
     const named = (q:Pin,n:string)=>!!c.net(q) && c.net(q)===c.named(n)
     const free = (p:Part)=>p.pins.every(q=>!c.net(q))
@@ -287,7 +314,8 @@ export function planGoal(goal:typeof goals[number],raw:RawCircuit):{ok:true;plan
         const keys = page.parts.filter(p=>/^(SW|KEY|S\d)/i.test(ref(p)) || /TS-|按键|KEY|SWITCH/i.test(model(p)))
         const key = keys.find(p=>t.touches(p,c.net(q))) ?? keys[0] ?? place('SW1')
         if (!key || ![2,4].includes(key.pins.length)) return
-        const reset=signal(q,'NRST',pins(key).find(a=>nameOf(a) && !named(a,ground)))
+        const ordered = pins(key,'SW1')
+        const reset=signal(q,'NRST',ordered.find(a=>nameOf(a) && !named(a,ground)))
         const old = caps.find(p=>p.pins.some(a=>named(a,reset))) ??
           caps.find(p=>!nameOf(q) && t.touches(p,c.net(q))) ??
           caps.find(p=>small(p) && !p.pins.every(a=>c.net(a)) && p.pins.every(a=>!c.net(a) || named(a,ground)))
@@ -295,7 +323,7 @@ export function planGoal(goal:typeof goals[number],raw:RawCircuit):{ok:true;plan
         if (!capacitor) return
         targets.set(q,reset)
         if (key.pins.length===2) pair(key,reset,ground)
-        else pins(key).forEach((a,i)=>targets.set(a,i<2?reset:ground))
+        else ordered.forEach((a,i)=>targets.set(a,i<2?reset:ground))
         pair(capacitor,reset,ground)
         break
       }
@@ -303,7 +331,7 @@ export function planGoal(goal:typeof goals[number],raw:RawCircuit):{ok:true;plan
         const a=io('PA13'), b=io('PA14')
         const jack = page.parts.find(p=>/^(J|H|P\d|CN)/i.test(ref(p)) && p.pins.length===4) ?? place('J2')
         if (!jack) return
-        const ordered = pins(jack)
+        const ordered = pins(jack,'J2')
         const data=signal(a,'SWDIO',ordered[1]), clock=signal(b,'SWCLK',ordered[2])
         targets.set(a,data)
         targets.set(b,clock)

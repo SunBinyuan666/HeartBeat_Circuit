@@ -13,7 +13,7 @@ import {
   refreshFree,
   view,
 } from '../../../backend/src/lesson/engine.ts'
-import { planGoal } from '../../../backend/src/lesson/plan.ts'
+import { type PinLayouts, planGoal } from '../../../backend/src/lesson/plan.ts'
 import { command, type Saved, saved } from '../../../backend/src/lesson/protocol.ts'
 import { type Goal, sketch } from '../../../backend/src/lesson/sketch.ts'
 import { type Cache, runRules } from '../../../backend/src/rules.ts'
@@ -45,7 +45,7 @@ type Job = {
 type Asking =
   { kind: 'write'; project: string } | { kind: 'replace'; refs: string[]; wires: number; title: string }
 type Course = Saved['state']
-type Session = { auto: boolean; before: Course }
+type Session = { auto: boolean; before: Course; retryRound?: number }
 
 export function storage(dir: string) {
   const file = join(dir, 'lesson.json')
@@ -197,6 +197,7 @@ export function controller<T extends UndoIds = Undo>(
   let paused: Session | undefined
   let question: { asking: Asking; session: Session; key?: string } | undefined
   let writable = false
+  const layouts: PinLayouts = {}
   const history: {
     session: Session
     before: Course
@@ -576,7 +577,7 @@ export function controller<T extends UndoIds = Undo>(
           if (auto) continue
           return finish()
         }
-        const result = planGoal(goal, raw)
+        const result = planGoal(goal, raw, layouts)
         if (!result.ok) throw Error(result.message)
         const { plan } = result
         const replace = replacement(
@@ -598,6 +599,17 @@ export function controller<T extends UndoIds = Undo>(
         // 断线不能撤回已发出的写入。只在原课程仍绑定原工程时接收已核对的撤销记录。
         if (owner !== data) return
         run.drawing = null
+        if (drawn.layouts) {
+          if (job !== run) return
+          Object.assign(layouts, drawn.layouts)
+          if (session.retryRound === round)
+            throw Error('器件库的引脚仍与计划不一致，暂时画不了这一步，图已恢复原样。')
+          // 确认替换和暂停后会重新进入 runDemo，重试次数跟随本次示范。
+          session.retryRound = round
+          if (run.stopping) return halt(run, session)
+          continue
+        }
+        session.retryRound = undefined
         history.push({
           before,
           session,

@@ -62,7 +62,7 @@ async function probe(path:string) {
     const fault=await adapter.draw(project.uuid,{pageId,removeParts:[],removeWires:[],
       parts:[...plans.get('mcu')!.parts,...led.parts,...r.parts],
       wires:[...led.wires,r.wires.find(w=>w.net==='PA5' && w.points[0]![0]===465)!,
-        {net:'PA5',points:[[880,600],[920,600],[920,592],[980,592]]}]})
+        {net:'PA5',points:[[880,600],[920,600],[920,595],[980,595]]}]})
     raw=fault.raw
     function expect(goal:'resistor'|'led',id:string) {
       const result=checkGoal(goal,buildCircuit(raw))
@@ -71,7 +71,7 @@ async function probe(path:string) {
     expect('resistor','bypass')
     await demo('resistor')
     const page=raw.pages.find(p=>p.id===pageId)!
-    const leads=page.wires.filter(w=>w.points.some(([x,y])=>y===592 && (x===980 || x===1020)))
+    const leads=page.wires.filter(w=>w.points.some(([x,y])=>y===595 && (x===980 || x===1020)))
     assert.equal(leads.length,2)
     raw=(await adapter.draw(project.uuid,{pageId,parts:[],removeParts:[],removeWires:leads.map(w=>w.primitiveId),
       wires:leads.map(w=>({points:w.points,net:w.net==='GND'?'LED_A':'GND'}))})).raw

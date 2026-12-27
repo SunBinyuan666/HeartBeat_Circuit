@@ -2,19 +2,31 @@ import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {EdaAdapter} from '../src/eda/adapter.ts'
 import {createCli} from '../src/eda/cli.ts'
-import type {Plan} from '../src/lesson/plan.ts'
+import {buildCircuit} from '../src/circuit.ts'
+import {checkGoal} from '../src/lesson/goals.ts'
+import {planGoal,type PinLayouts,type Plan} from '../src/lesson/plan.ts'
 
 const AsyncFunction=Object.getPrototypeOf(async()=>{}).constructor
 const device={uuid:'r',libraryUuid:'lib'}
-const resistor={lcsc:'C23228',designator:'R1',x:900,y:600,pins:[{number:'1',x:880,y:600},{number:'2',x:920,y:600}]}
+const resistor={lcsc:'C23228',designator:'R1',x:900,y:600,pins:[{number:'1',name:'1',x:880,y:600},{number:'2',name:'2',x:920,y:600}]}
 const plan:Plan={pageId:'a',parts:[resistor],removeParts:[],removeWires:[],wires:[{points:[[880,600],[860,600]],net:'PA5'}]}
 
 function canvas(fail='',now=Date.now){
   const calls:string[]=[],events:string[]=[]
+  const delays:number[]=[]
+  const wait=(resolve:()=>void,ms:number)=>{delays.push(ms);resolve()}
   const views:number[][]=[]
   let next=0,active='pcb'
   const parts=[{id:'old',designator:'R8',x:100,y:200,rotation:90,mirror:true,device,value:'4k7'}]
   const wires=[{id:'oldwire',line:[50,40,30,40],net:'GND'}]
+  let busy=false
+  const placements:string[]=[]
+  function pinsOf(p:typeof parts[number]) {
+    const led=p.designator.startsWith('D')
+    return (led?['A','C']:['1','2']).map((pinName,i)=>({
+      pinId:p.id+'.'+i,pinNumber:i+1,pinName,x:p.x+(i?20:-20),y:fail==='pin'?0:p.y-(led?5:0)
+    }))
+  }
   const state=(p:typeof parts[number])=>({
     getState_PrimitiveId:()=>p.id,getState_Designator:()=>p.designator,getState_Device:()=>p.device,
     getState_X:()=>p.x,getState_Y:()=>p.y,getState_Rotation:()=>p.rotation,getState_Mirror:()=>p.mirror,
@@ -53,7 +65,7 @@ function canvas(fail='',now=Date.now){
     lib_Device:{getByLcscIds:()=>{
       events.push('查器件')
       return [{...device,uuid:'other',otherProperty:{'Supplier Part':'C232280'}},
-        {...device,otherProperty:{'Supplier Part':'C23228'}}]
+        ...['C23228','C14663','C72044'].map(id=>({...device,otherProperty:{'Supplier Part':id}}))]
     }},
     sch_Document:{
       waitForAllDocsConsistent:()=>{events.push('同步');return {ok:true}},
@@ -67,30 +79,45 @@ function canvas(fail='',now=Date.now){
         ]:[]}
       }
     },
-    sch_SourcePrimitiveComponent:{get:({primitiveId}:{primitiveId:string})=>({ok:true,value:{
-      designator:parts.find(p=>p.id===primitiveId)!.designator,pins:[]
-    }})},
+    sch_SourcePrimitiveComponent:{get:({primitiveId}:{primitiveId:string})=>{
+      const p=parts.find(p=>p.id===primitiveId)!
+      return {ok:true,value:{designator:p.designator,pins:pinsOf(p),
+        properties:{Description:p.designator.startsWith('D')?'LED':'',Value:p.value}}}
+    }},
     sch_PrimitiveComponent:{
       getAll:()=>{events.push('读元件');return parts.map(state)},delete:remove(parts),
       create:async(d:typeof device,x:number,y:number,_unit:string,rotation:number,mirror:boolean)=>{
         assert.deepEqual(d,device)
         events.push('开始 '+x)
         if(x===500) throw Error('放置失败')
+        // 上一个元件还没改完属性就创建，即使拿到了 id 也无法从画布取回。
+        const lost=busy
+        busy=true
+        placements.push('create '+x)
         await new Promise(resolve=>setTimeout(resolve,5))
         const p={id:'p'+next++,x,y,rotation,mirror,device:d,designator:'',value:'680Ω'}
         events.push('放好 '+x)
-        parts.push(p)
+        if(!lost) parts.push(p)
         return state(p)
       },
-      modify:(id:string,props:{designator:string;otherProperty?:{Value:string}})=>{
-        const p=parts.find(p=>p.id===id)!
+      modify:async(id:string,props:{designator:string;otherProperty?:{Value:string}})=>{
+        await Promise.resolve()
+        const p=parts.find(p=>p.id===id)
+        if(!p) throw Error('丢失元件 '+id)
         p.designator=props.designator
         if(props.otherProperty) p.value=props.otherProperty.Value
+        placements.push('modify '+p.x)
+        busy=false
         return true
       },
-      getAllPinsByPrimitiveId:()=>resistor.pins.map(q=>({
-        getState_PinNumber:()=>Number(q.number),getState_X:()=>q.x,getState_Y:()=>fail==='pin'?0:q.y
-      }))
+      getAllPinsByPrimitiveId:async(id:string)=>{
+        await Promise.resolve()
+        const p=parts.find(p=>p.id===id)!
+        placements.push('pins '+p.x)
+        return pinsOf(p).map(q=>({
+          getState_PinNumber:()=>q.pinNumber,getState_PinName:()=>q.pinName,getState_X:()=>q.x,getState_Y:()=>q.y
+        }))
+      }
     },
     sch_PrimitiveWire:{
       getAll:()=>wires.map(wire),delete:remove(wires),
@@ -112,10 +139,10 @@ function canvas(fail='',now=Date.now){
     calls.push(args.at(-1)!)
     const input=JSON.parse(args[args.indexOf('--args')+1]!)
     assert.doesNotMatch(code,/getNetlist|\.save\(|Source\w+\.add\(/)
-    const value=await new AsyncFunction('eda','__CLI__','Date',code)(eda,{args:input},{now})
+    const value=await new AsyncFunction('eda','__CLI__','Date','setTimeout',code)(eda,{args:input},{now},wait)
     return {stdout:JSON.stringify({ok:true,value}),exitCode:0}
   }})
-  return {eda,views,adapter:new EdaAdapter('s',cli),parts,wires,events,calls}
+  return {eda,views,adapter:new EdaAdapter('s',cli),parts,wires,events,calls,delays,placements}
 }
 
 test('单次调用切页、匹配器件和回读，空标题栏按原理图只查一次',async()=>{
@@ -131,6 +158,62 @@ test('单次调用切页、匹配器件和回读，空标题栏按原理图只�
   await assert.rejects(adapter.draw('wrong',plan),/工程已切换/)
   await assert.rejects(adapter.undo([undo,{...undo,projectId:'wrong'}]),/工程已切换/)
   await assert.rejects(adapter.draw('u',{...plan,parts:[{...resistor,lcsc:'C23'}]}),/器件库/)
+})
+test('前两次快照分别缺元件和导线，第三次读全才开始画',async()=>{
+  const {adapter,eda,events,delays}=canvas()
+  const parts=eda.sch_PrimitiveComponent.getAll,lines=eda.sch_PrimitiveWire.getAll
+  let partReads=0,wireReads=0
+  Object.assign(eda.sch_PrimitiveComponent,{getAll:()=>++partReads===1?[undefined]:parts()})
+  Object.assign(eda.sch_PrimitiveWire,{getAll:()=>{
+    if(++wireReads<=3) assert.ok(!events.includes('开始 900'))
+    return wireReads===2?[undefined]:lines()
+  }})
+  const {undo}=await adapter.draw('u',plan)
+  assert.deepEqual(delays,[200,200])
+  assert.equal(partReads,4)
+  assert.equal(wireReads,4)
+  assert.deepEqual(undo.added.map(p=>p.designator),['R1'])
+  assert.deepEqual(undo.after.map(w=>w.net),['PA5'])
+})
+test('快照持续读不全，重读十次后报错，不删、不画也不回滚',async()=>{
+  for(const bad of [[undefined],[null],new Array(1),undefined]){
+    const {adapter,eda,events,parts,wires,delays}=canvas()
+    const original=structuredClone({parts,wires})
+    let reads=0
+    Object.assign(eda.sch_PrimitiveComponent,{getAll:()=>{reads++;return bad}})
+    await assert.rejects(adapter.draw('u',{...plan,removeParts:['old'],removeWires:['oldwire']}),
+      /嘉立创还没准备好，没读全图，请再试一次/)
+    assert.equal(reads,11)
+    assert.deepEqual(delays,Array(10).fill(200))
+    assert.deepEqual(events,['打开 a','缩放','查器件','同步'])
+    assert.deepEqual({parts,wires},original)
+  }
+})
+test('画后、回滚前后都重读不完整的快照，恢复原图并保留原始错误',async()=>{
+  const {adapter,eda,parts,wires,delays}=canvas('read')
+  const original=structuredClone({parts,wires})
+  const lines=eda.sch_PrimitiveWire.getAll
+  let reads=0
+  Object.assign(eda.sch_PrimitiveWire,{getAll:()=>++reads%2===0?undefined:lines()})
+  await assert.rejects(adapter.draw('u',plan),/读取失败$/)
+  assert.deepEqual(delays,[200,200,200])
+  assert.deepEqual({parts,wires},original)
+})
+test('定位时重读画布和选中列表，不重复选中',async()=>{
+  const {adapter,eda,delays}=canvas()
+  const parts=eda.sch_PrimitiveComponent.getAll
+  let reads=0,selections=0,checks=0
+  Object.assign(eda.sch_PrimitiveComponent,{getAll:()=>++reads===1?[undefined]:parts()})
+  Object.assign(eda.dmt_EditorControl,{zoomToSelectedPrimitives:()=>({left:90,right:110,top:210,bottom:190})})
+  Object.assign(eda.sch_SelectControl,{
+    doSelectPrimitives:()=>{selections++},
+    getAllSelectedPrimitives:()=>++checks===1?[undefined]:[
+      {getState_PrimitiveType:()=>'Component',getState_PrimitiveId:()=>'old'}
+    ]
+  })
+  assert.deepEqual(await adapter.locate(['old'],'a'),{located:true})
+  assert.deepEqual(delays,[200,200])
+  assert.equal(selections,1)
 })
 test('从脚本启动累计到快照结束，超过 60 秒不删不画，也不进入回滚',async()=>{
   let now=1_800_000_000_000
@@ -237,20 +320,109 @@ test('替换后学生又改过元件时，不把旧元件恢复到同一位置',
   assert.equal((await adapter.undo([undo])).kept,1)
   assert.deepEqual(parts.map(p=>p.value),['470Ω'])
 })
-test('创建失败等全部落定再清理，坐标、连线、回读失败同次恢复',async()=>{
-  for(const stage of ['parallel','pin','line','read','missingWire','missingPage','restore']){
+test('顺序创建中途失败，坐标、连线、回读失败同次恢复',async()=>{
+  for(const stage of ['create','pin','line','read','missingWire','missingPage','restore']){
     const {adapter,calls,events,parts,wires}=canvas(stage)
     const original=structuredClone(parts[0])
-    const batch=stage==='parallel'?[resistor,{...resistor,x:500,designator:'R2'}]:[resistor]
+    const batch=stage==='create'?[resistor,{...resistor,x:500,designator:'R2'}]:[resistor]
     await assert.rejects(adapter.draw('u',{...plan,parts:batch,removeParts:['old'],removeWires:['oldwire']}),
       stage==='restore'?/恢复不完整/:/放置失败|坐标|画线失败|读取失败|导线回读不一致|没有读到示范所在页/)
-    if(stage==='parallel') assert.ok(events.indexOf('开始 500')<events.indexOf('放好 900'))
+    if(stage==='create') assert.ok(events.indexOf('开始 500')>events.indexOf('放好 900'))
     assert.deepEqual(calls,['150000'])
     assert.deepEqual(parts,[{...original,id:parts[0]!.id}])
     if(stage!=='restore') assert.deepEqual(wires.map(w=>w.net),['GND'])
   }
 })
 
+test('假画布会丢并发元件，三颗电容逐一放置、修改、核脚，撤销时也逐一恢复',async()=>{
+  const api=canvas().eda.sch_PrimitiveComponent
+  const create=(x:number)=>api.create(device,x,100,'',0,false)
+  const [one,lost]=await Promise.all([create(100),create(200)])
+  const modifying=api.modify(one.getState_PrimitiveId(),{designator:'C1'})
+  const another=await create(300)
+  await modifying
+  for(const p of [lost,another]) await assert.rejects(api.modify(p.getState_PrimitiveId(),{designator:'C2'}),/丢失元件/)
+
+  const {adapter,placements,parts}=canvas()
+  const result=planGoal('decoupling',await adapter.readCircuit())
+  assert.ok(result.ok)
+  const {undo}=await adapter.draw('u',result.plan)
+  assert.deepEqual(undo.added.map(p=>p.designator),['C1','C2','C3'])
+  const xs=[150,250,350]
+  assert.deepEqual(placements,xs.flatMap(x=>['create '+x,'modify '+x,'pins '+x]))
+  const removed=await adapter.draw('u',{...plan,parts:[],wires:[],removeParts:undo.added.map(p=>p.id)})
+  placements.length=0
+  await adapter.undo([removed.undo])
+  assert.deepEqual(placements,xs.flatMap(x=>['create '+x,'modify '+x,'pins '+x]))
+  assert.deepEqual(parts.map(p=>p.designator),['R8','C1','C2','C3'])
+})
+test('恢复元件出错后仍尝试其余元件和所有导线，保留第一个错误，不返回布局',async()=>{
+  const {adapter,parts,wires,eda}=canvas('pin')
+  parts.unshift({...parts[0]!,id:'bad',designator:'R9',x:500})
+  wires.push({id:'another',line:[10,30,40,30],net:'3V3'})
+  const create=eda.sch_PrimitiveWire.create
+  eda.sch_PrimitiveWire.create=(line,net)=>{
+    if(net==='GND') throw Error('恢复地线失败')
+    return create(line,net)
+  }
+  await assert.rejects(adapter.draw('u',{...plan,removeParts:['bad','old'],removeWires:['oldwire','another']}),
+    {code:'PROCESS_ERROR',message:/恢复不完整：Error: 放置失败$/})
+  assert.deepEqual(parts.map(p=>[p.designator,p.value]),[['R8','4k7']])
+  assert.deepEqual(wires.map(w=>w.net),['3V3'])
+})
+test('恢复旧元件时即使属性相同，引脚变动也必须报恢复不完整',async()=>{
+  const {adapter,eda,wires}=canvas()
+  const api=eda.sch_PrimitiveComponent
+  const read=api.getAllPinsByPrimitiveId
+  api.getAllPinsByPrimitiveId=async id=>{
+    const pins=await read(id)
+    if(id==='old') pins[0]!.getState_Y=()=>195
+    return pins
+  }
+  await assert.rejects(adapter.draw('u',{...plan,parts:[{...resistor,y:605}],removeParts:['old'],removeWires:['oldwire']}),
+    {code:'PROCESS_ERROR',message:/恢复不完整：Error: R8 恢复后的引脚与原图不一致/})
+  assert.deepEqual(wires.map(w=>w.net),['GND'])
+})
+test('旧版 LED 计划遇到新符号，完整恢复后返回实际布局，重读重画后 C 接地、A 悬空',async()=>{
+  const {adapter,events}=canvas()
+  const old={C72044:[{number:'1',name:'C',dx:20,dy:-8},{number:'2',name:'A',dx:-20,dy:-8}]}
+  const raw=await adapter.readCircuit()
+  const first=planGoal('led',raw,old)
+  assert.ok(first.ok)
+  assert.deepEqual(first.plan.wires,[{net:'GND',points:[[1020,592],[1040,592]]}])
+  let layouts:PinLayouts={}
+  await assert.rejects(adapter.draw('u',first.plan),(e:Error & {code:string;layouts:PinLayouts})=>{
+    assert.equal(e.code,'PIN_LAYOUT')
+    layouts=e.layouts
+    assert.deepEqual(layouts,{C72044:[{number:'1',name:'A',dx:-20,dy:-5},{number:'2',name:'C',dx:20,dy:-5}]})
+    return true
+  })
+  assert.ok(!events.includes('画线'))
+  const restored=await adapter.readCircuit()
+  assert.deepEqual(restored,raw)
+  const retry=planGoal('led',restored,layouts)
+  assert.ok(retry.ok)
+  assert.deepEqual(retry.plan.wires,[{net:'GND',points:[[1020,595],[1040,595]]}])
+  const graph=buildCircuit((await adapter.draw('u',retry.plan)).raw)
+  assert.deepEqual(checkGoal('led',graph),{status:'pass'})
+  const pins=graph.parts.find(p=>p.designator==='D1')!.pins
+  assert.deepEqual(pins.map(q=>[q.number,q.name,graph.names(graph.net(q))]),[['1','A',[]],['2','C',['GND']]])
+})
+test('一次收齐脚名对调及坐标变化的全部器件，按立创编号返回并还原替换内容',async()=>{
+  const {adapter,parts,wires}=canvas()
+  const led={designator:'D1',lcsc:'C72044',x:1000,y:600,pins:[
+    {number:'1',name:'C',x:980,y:595},{number:'2',name:'A',x:1020,y:595}
+  ]}
+  const original=structuredClone(parts[0])
+  await assert.rejects(adapter.draw('u',{...plan,parts:[led,{...resistor,y:605}],removeParts:['old'],removeWires:['oldwire']}),{
+    code:'PIN_LAYOUT',layouts:{
+      C72044:[{number:'1',name:'A',dx:-20,dy:-5},{number:'2',name:'C',dx:20,dy:-5}],
+      C23228:[{number:'1',name:'1',dx:-20,dy:0},{number:'2',name:'2',dx:20,dy:0}]
+    }
+  })
+  assert.deepEqual(parts,[{...original,id:parts[0]!.id}])
+  assert.deepEqual(wires,[{id:wires[0]!.id,line:[50,40,30,40],net:'GND'}])
+})
 test('写入前按新引脚和线端点取景，整图包括旧图元且不选中，视野失败照常画',async()=>{
   const {adapter,views,events}=canvas()
   await adapter.draw('u',plan)

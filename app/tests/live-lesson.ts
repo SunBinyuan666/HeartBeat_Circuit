@@ -1,7 +1,7 @@
 // 真机走课：在点灯板副本上走完第一课，验证三种检查触发、连续三次、恢复进度和“检查不存盘”。
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -19,8 +19,10 @@ import { closeSession, invoke, openProject } from '../../backend/src/eda/session
 import { lesson } from '../../backend/src/lesson/content.ts'
 import { checkGoal } from '../../backend/src/lesson/goals.ts'
 import { topWindow } from '../src/main/windows.ts'
+import { removeLater, sweep } from './leftover.ts'
 
 const name = '芯动回路M0点灯板'
+await sweep()
 const data = await mkdtemp(join(tmpdir(), 'xindong-lesson-'))
 const project = join(data, 'p')
 await mkdir('.artifacts', { recursive: true })
@@ -104,25 +106,6 @@ try {
     await delay(100)
   }
   await invoke(session, openCopyPage, { pcb: false })
-  await start()
-  await page.evaluate(async () => {
-    const { settings } = await window.panel.read()
-    await window.panel.save({ ...settings, interval: '30', ai: 'off' })
-  })
-  // 「我自己画」不弹题。副本已经画好，八步应当全部打勾，PCB 页也读得到导线。
-  await page.getByText('我自己画', { exact: true }).click()
-  await click('看看方案')
-  await page.getByText('当前工程').click()
-  await click('开始画')
-  const passed = page.locator('.track .node.pass')
-  await invoke(session, openCopyPage, { pcb: true })
-  await click('帮我看看')
-  await passed.nth(7).waitFor()
-  report.PCB页能判断接线 = true
-  await invoke(session, openCopyPage, { pcb: false })
-  const fifth = lesson.rounds[4]
-  await page.getByRole('button', { name: new RegExp(`^${fifth.title}`) }).click()
-
   // R1 已经串上，补一条直连线把它绕过去。
   const a = (await wiresAt('R1', '1')).pin
   const b = (await wiresAt('R1', '2')).pin
@@ -149,7 +132,31 @@ try {
     for (const w of good) if (!left.has(w.primitiveId)) await redraw(w)
   }
   await bridge()
+
+  await start()
+  await page.evaluate(async () => {
+    const { settings } = await window.panel.read()
+    await window.panel.save({ ...settings, interval: '30', ai: 'off' })
+  })
+  // 「我自己画」不弹题。副本里只有限流电阻被绕过，其余七步应当直接打勾。
+  await page.getByText('我自己画', { exact: true }).click()
+  await click('看看方案')
+  await page.getByText('当前工程').click()
+  await click('开始画')
+  // 中途会重开面板，每次都要从当前窗口里找。
+  const passed = () => page.locator('.track .node.pass')
+  await passed().nth(6).waitFor()
+  assert.equal(await passed().count(), 7)
+  await page.getByRole('button', { name: new RegExp(`^${lesson.rounds[4].title} 有问题`) }).click()
   await page.getByRole('button', { name: `嘉立创未保存 · ${name}`, exact: true }).waitFor()
+  const focused = async () =>
+    page.evaluate(async () => (await window.panel.read()).lesson.current?.round)
+  await invoke(session, openCopyPage, { pcb: true })
+  assert.notEqual(await checked(() => click('帮我看看')), null)
+  const onPcb = await focused()
+  report.PCB页能判断接线 = onPcb?.problem === 'bypass' && !!onPcb.message?.includes('绕过了 R1')
+  assert.ok(report.PCB页能判断接线)
+  await invoke(session, openCopyPage, { pcb: false })
   const before = await hash()
   report.点帮我看看ms = await checked(() => click('帮我看看'))
   await text('绕过了 R1')
@@ -198,12 +205,12 @@ try {
   await invoke(session, openCopyPage, { pcb: false })
   await restore()
   await click('帮我看看')
-  await passed.nth(7).waitFor()
+  await passed().nth(7).waitFor()
 
   await app?.close()
   await start()
-  await click('接着画')
-  await passed.nth(7).waitFor()
+  await click('打开看看')
+  await passed().nth(7).waitFor()
   report.重开后回到原位 = true
   await shot('free')
 
@@ -259,5 +266,5 @@ try {
   await writeFile('.artifacts/live-lesson.json', JSON.stringify(report, null, 2))
   await app?.close()
   await closeSession(session, true)
-  await rm(data, { recursive: true, force: true, maxRetries: 5 }).catch(() => {})
+  await removeLater(data)
 }
