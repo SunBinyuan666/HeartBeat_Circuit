@@ -145,7 +145,7 @@ export function controller<T = Undo>(
   const enabled = () => !job && active && matches() && data && drawing(data.state)
   function material() {
     return !job && active && matches() && data
-      ? { projectId: data.projectId, state: data.state, circuit, conclusion }
+      ? { projectId: data.projectId, state: data.state, circuit, conclusion, checking }
       : null
   }
   function schedule() {

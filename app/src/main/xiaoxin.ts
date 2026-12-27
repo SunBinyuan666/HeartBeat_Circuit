@@ -1,7 +1,7 @@
 import type { createProvider, History, Vendor } from '../../../backend/src/ai/provider.ts'
 import { askXiaoxin, type Context, type Kind, testXiaoxin } from '../../../backend/src/ai/xiaoxin.ts'
 import type { Message, Settings, TestResult } from '../shared/types'
-import { context, type Material } from './context'
+import { canHint, context, type Material } from './context'
 
 type Client = ReturnType<typeof createProvider>
 
@@ -128,7 +128,8 @@ export function conversation(
       history.unshift({ said, reply: m.text })
       if (history.length === 8) break
     }
-    const input = { ...original, history }
+    // 排队或重试时，学生可能已经用完提示或切换步骤。
+    const input = { ...original, history, canHint: canHint(material()) }
     publish()
 
     // 每次只发布最新的累计文本。停止时舍弃还没显示的部分。
@@ -154,7 +155,8 @@ export function conversation(
       const result = await askAI(input, { provider: client, signal: request.signal, onReply })
       if (active !== request) return
       if (result.ok) {
-        const { reply, emotion, action } = result.value
+        const { reply, emotion } = result.value
+        const action = canHint(material()) ? result.value.action : 'none'
         Object.assign(message, { text: reply, emotion, action, status: 'done' })
       } else {
         Object.assign(message, { status: 'error', emotion: 'sad', reason: result.reason })

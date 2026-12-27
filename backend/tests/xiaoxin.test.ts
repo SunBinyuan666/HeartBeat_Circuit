@@ -2,11 +2,12 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { run } from '../probes/m4-xiaoxin.ts'
 import { createProvider, vendors, type Provider } from '../src/ai/provider.ts'
-import { askXiaoxin, emotions, testXiaoxin, violates, type Context } from '../src/ai/xiaoxin.ts'
+import { askXiaoxin, emotions, lessonFacts, testXiaoxin, violates, type Context } from '../src/ai/xiaoxin.ts'
+import { lesson } from '../src/lesson/content.ts'
 
 const context: Context = {
   kind: 'chat', goal: '接好限流电阻', conclusion: '还缺电阻', said: '我该怎么接？', passed: false,
-  later: ['启动脚', '复位', '下载口'],
+  later: ['启动脚', '复位', '下载口'], canHint: true,
 }
 const value = { reply: '想想怎么限制电流？', emotion: 'think', action: 'give_hint' }
 const valid = { ok: true, value } as const
@@ -26,7 +27,7 @@ test('只发当前任务白名单，嵌套提示不透传，保留 false，电�
   const { goal, conclusion, passed, said } = context
   const hint = { level: 1 as const, text: '看电阻', extra: '不发送' }
   const input = { ...context, matches: false, hint, circuit: '灯'.repeat(1499) + '💡尾巴', next: '不发送' }
-  const base = { goal, conclusion, passed, circuit: '灯'.repeat(1499) + '💡' }
+  const base = { goal, conclusion, passed, facts: lessonFacts(), canHint: true, circuit: '灯'.repeat(1499) + '💡' }
   const users: unknown[] = []
   const systems: string[] = []
   const provider: Provider = async ({ user, system, schema }) => {
@@ -45,7 +46,74 @@ test('只发当前任务白名单，嵌套提示不透传，保留 false，电�
   assert.match(systems[0]!, /拒绝/)
   assert.match(systems[1]!, /接住/)
   assert.match(systems[2]!, /1 级.*2 级.*3 级/)
+  assert.match(systems[2]!, /只用本级 hint.text.*不得从 facts/)
+  for (const system of systems) {
+    assert.match(system, /举例和计算优先用 facts.*别的电压/)
+    assert.match(system, /unanswered.*不要直接报.*数值/)
+    assert.match(system, /canHint 为 false.*不要提「给个提示」.*none/)
+  }
   assert.doesNotMatch(systems.join(''), /启动脚|复位|下载口|不发送/)
+})
+
+test('供电和下载口未答时不泄题，其余问题可用本课数值或学生指定的电压', async () => {
+  const power = lesson.rounds.find(r => r.goal === 'power')!.question.text
+  const download = lesson.steps.modules.find(m => m.title === '下载口')!.text
+  assert.match(lessonFacts(), /3\.3 V.*2\.0 V.*680 Ω.*约 1\.9 mA/)
+  for (const unanswered of [power, lesson.steps.modules[0]!.text + ' ' + download]) {
+    const input = { ...context, unanswered }
+    for (const text of ['用 3.3 V。', '看 3V3。', '三点三伏', '3.30 伏']) assert.ok(violates(text, input))
+    assert.equal(violates('先回想一下方案里那段介绍。', input), false)
+    assert.doesNotMatch(lessonFacts(unanswered), /3\.3|3V3|供电|1\.9/)
+    let calls = 0
+    const result = await askXiaoxin(input, { async provider({ user }) {
+      assert.equal(JSON.parse(user).facts, lessonFacts(unanswered))
+      return calls++ ? valid : { ok: true, value: { ...value, reply: '用 3.3 V 供电。' } }
+    } })
+    assert.deepEqual(result, valid)
+    assert.equal(calls, 2)
+  }
+  assert.equal(violates('用 3.3 V 供电。', { ...context, unanswered: lesson.rounds[0]!.question.text }), false)
+  assert.equal(violates('按你说的 5 V 来算。', { ...context, said: '换 5 V 呢？' }), false)
+})
+
+test('下载口未答时，供电关键词只在同一分句提到下载口时触发拦截', () => {
+  const unanswered = lesson.steps.modules.find(m => m.title === '下载口')!.text
+  const input = { ...context, unanswered, said: '电源模块是干嘛的' }
+  for (const text of ['电源模块负责给整块板供电。', '稳定的电源让芯片正常工作。'])
+    assert.equal(violates(text, input), false, text)
+  for (const separator of '。？！；.?!;')
+    assert.equal(violates(`看看下载口${separator}电源模块负责供电。`, input), false, separator)
+  for (const text of ['下载口还负责供电。', '下载口除了程序，也能送电。', '电源接到 J2。', '下载接口能供电。', 'SWD 能送电。'])
+    assert.equal(violates(text, input), true, text)
+})
+
+test('提示不能补充本课数值，本级已给的阻值和网络名可以照说', () => {
+  const resistor = lesson.rounds.find(r => r.goal === 'resistor')!
+  const power = lesson.rounds.find(r => r.goal === 'power')!
+  for (const level of [1, 2, 3] as const) {
+    const input: Context = { ...context, kind: 'hint', hint: { level, text: resistor.hints[level - 1]! } }
+    for (const text of ['用 3.3 V 供电', '灯压降 2.0 V', '约 1.9 mA']) assert.ok(violates(text, input))
+    assert.equal(violates('放 680 Ω 电阻。', input), level < 3)
+    assert.equal(violates(power.hints[level - 1]!, { ...input, hint: { level, text: power.hints[level - 1]! } }), false)
+  }
+})
+
+test('不能点时清掉动作，提到按钮就重试一次，能点时保留建议', async () => {
+  const input = { ...context, canHint: false }
+  const suggestion = { ...value, reply: '可以点「给个提示」。' }
+  const expected = { ...valid, value: { ...value, action: 'none' } }
+  assert.deepEqual(await askXiaoxin(input, { provider: async () => valid }), expected)
+  assert.deepEqual(await askXiaoxin(context, { provider: async () => ({ ok: true, value: suggestion }) }),
+    { ok: true, value: suggestion })
+  const systems: string[] = []
+  const result = await askXiaoxin(input, { async provider({ user, system }) {
+    systems.push(system)
+    assert.equal(JSON.parse(user).canHint, false)
+    return systems.length === 1 ? { ok: true, value: { ...suggestion, action: 'none' } } : valid
+  } })
+  assert.deepEqual(result, expected)
+  assert.equal(systems.length, 2)
+  assert.match(systems[1]!, /上次回复.*给个提示/)
 })
 
 const blocked = [
@@ -116,12 +184,12 @@ test('每个字符处截断 JSON，完整转义和代理对才显示，末尾暂
 })
 
 test('半截越界立即中止，清空再重试，违规内容没有进入显示', async () => {
-  for (const bad of ['我来替你画完', '你通过啦！', '启动脚和复位']) {
+  for (const bad of ['我来替你画完', '你通过啦！', '启动脚和复位', '点「给个 **提示**」']) {
     const displayed: string[] = []
     const systems: string[] = []
     const external = new AbortController()
     let stopped = false
-    const result = await askXiaoxin(context, {
+    const result = await askXiaoxin({ ...context, canHint: false }, {
       signal: external.signal,
       async provider({ onText, signal, system }) {
         systems.push(system)
@@ -138,12 +206,12 @@ test('半截越界立即中止，清空再重试，违规内容没有进入显�
       },
       onReply: text => displayed.push(text),
     })
-    assert.deepEqual(result, valid)
+    assert.deepEqual(result, { ...valid, value: { ...value, action: 'none' } })
     assert.ok(stopped && !external.signal.aborted)
     assert.ok(displayed.length > 2)
     assert.deepEqual(displayed.slice(-2), ['', value.reply])
-    assert.doesNotMatch(displayed.join(''), /替你|通过|启动脚|复位/)
-    assert.match(systems[1]!, /代画|宣布通过|剧透/)
+    assert.doesNotMatch(displayed.join(''), /替你|通过|启动脚|复位|给个/)
+    assert.match(systems[1]!, /代画|宣布通过|剧透|上次回复.*给个提示/)
   }
 })
 

@@ -1,7 +1,7 @@
-import type { Context, Kind } from '../../../backend/src/ai/xiaoxin.ts'
+import { type Context, type Kind, lessonFacts } from '../../../backend/src/ai/xiaoxin.ts'
 import type { Circuit, Part, Pin } from '../../../backend/src/circuit.ts'
 import { lesson } from '../../../backend/src/lesson/content.ts'
-import type { Report } from '../../../backend/src/lesson/engine.ts'
+import { type Report, view } from '../../../backend/src/lesson/engine.ts'
 import { anode, cap, checks, model } from '../../../backend/src/lesson/goals.ts'
 import type { controller } from './lesson'
 
@@ -74,6 +74,13 @@ function describe(c: Circuit, goal?: Goal, report?: Report | null) {
   return lines.join('\n').slice(0, 1500)
 }
 
+export function canHint(material: Material) {
+  // 暂停或忙碌时拿不到 material，检查中仍可聊天。
+  if (!material || material.checking || material.state.step !== 3) return false
+  const r = view(material.state).round
+  return !!r?.task && !r.focusPassed && r.canDemo && r.hints.length < 3
+}
+
 export function context(material: Material, kind: Kind, input: unknown): Context | undefined {
   if (!material) return
   const { state: s, circuit, conclusion } = material
@@ -83,37 +90,45 @@ export function context(material: Material, kind: Kind, input: unknown): Context
     const r = lesson.rounds[s.round]
     const level = s.hints
     if (kind === 'hint' && level !== 1 && level !== 2 && level !== 3) return
+    const unanswered = !s.free && s.answer === null && s.phase !== 'passed' ? r.question.text : undefined
+    // 任务和图上的网络名也可能写着供电电压。
+    const hidePower = r.goal === 'power' && !!unanswered
     return {
       kind,
       said,
-      goal: `${r.title} · ${r.task}`,
+      facts: lessonFacts(unanswered),
+      canHint: canHint(material),
+      goal: hidePower || kind === 'hint' ? r.title : `${r.title} · ${r.task}`,
       conclusion: conclusion || '还没检查',
       passed: s.free ? !!s.work[s.round]?.passed : s.phase === 'passed',
-      ...(!s.free && s.answer === null && s.phase !== 'passed' && { unanswered: r.question.text }),
+      unanswered,
       later: s.free ? [] : lesson.rounds.slice(s.round + 1).map((r) => r.title),
       ...(kind === 'intent' && { matches: s.intent === r.intents[r.match] }),
       ...(kind === 'hint' && { hint: { level: level as 1 | 2 | 3, text: r.hints[level - 1] } }),
-      ...(circuit && { circuit: describe(circuit, r.goal) }),
+      ...(circuit && !hidePower && { circuit: describe(circuit, r.goal) }),
     }
   }
   if (kind !== 'chat') return
   if (s.step <= 2) {
     const needs = s.step === 1
     const module = lesson.steps.modules[s.opened.at(-1) ?? -1]
+    const unanswered = needs
+      ? undefined
+      : lesson.steps.modules
+          .filter((_, i) => s.opened.includes(i) && s.choices[i] === null)
+          .map((m) => m.text)
+          .join(' ') || undefined
     return {
       kind,
       said,
+      facts: lessonFacts(unanswered),
+      canHint: false,
       passed: false,
       goal: needs
         ? '说需求 · 选择灯的数量、供电和下载方式'
         : `看方案 · ${module?.title ?? '认识点灯板的五个模块'}`,
       conclusion: `已${needs ? '选' : '答'} ${s.choices.filter((v) => v !== null).length}/${s.choices.length}，还没检查电路`,
-      unanswered: needs
-        ? undefined
-        : lesson.steps.modules
-            .filter((_, i) => s.opened.includes(i) && s.choices[i] === null)
-            .map((m) => m.text)
-            .join(' ') || undefined,
+      unanswered,
       later: lesson.rounds.map((r) => r.title),
     }
   }
@@ -121,6 +136,8 @@ export function context(material: Material, kind: Kind, input: unknown): Context
   return {
     kind,
     said,
+    facts: lessonFacts(),
+    canHint: false,
     goal: ['找问题', '弄懂原因', '动手修', '复检', '第一课完成 · 回顾点灯板设计'][s.step - 4],
     unanswered: s.step === 7 && !issues?.length ? lesson.steps.explain.text : undefined,
     conclusion: issues
