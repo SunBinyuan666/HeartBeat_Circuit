@@ -6,7 +6,7 @@
 
 ![嘉立创EDA 和右侧的芯动回路面板](docs/images/lesson.png)
 
-> 目前是 0.9.0，处于 MVP 阶段，只有第一课，只会画一块 STM32F103C8T6 点灯板。0.9.0 的三种画法都已在 Windows 11 和嘉立创EDA 专业版 4.1.140 上测试通过。还没有请零基础学员试用。
+> 目前是 0.9.1，处于 MVP 阶段，只有第一课，只会画一块 STM32F103C8T6 点灯板。0.9.0 的三种画法都已在 Windows 11 和嘉立创EDA 专业版 4.1.140 上测试通过。已在另一台电脑上走通第一课，正式的零基础试用还没做。
 
 ## 能做什么
 
@@ -32,7 +32,7 @@
 
 ## 开始使用
 
-需要 Windows、[Node.js 24](https://nodejs.org/) 或更高版本，以及[嘉立创EDA 专业版](https://pro.lceda.cn/)，并确保在终端里能运行 `lceda-pro`。
+需要 Windows、[Node.js 24](https://nodejs.org/) 或更高版本，以及[嘉立创EDA 专业版](https://pro.lceda.cn/)。面板会自动找到嘉立创的安装位置，不用配置 PATH。
 
 目前没有提供安装包下载，需要从源码运行。在 PowerShell 里依次执行：
 
@@ -57,7 +57,7 @@ npm run dev
 
 | 来源 | 需要什么 | 状态 |
 | --- | --- | --- |
-| Codex 命令行（默认） | 本机已安装并登录 Codex | 已测试，供开发试用 |
+| Codex（默认） | 本机已安装并登录 Codex 桌面版或命令行，面板会自动找到 | 已测试，供开发试用 |
 | DeepSeek | DeepSeek API 密钥 | 已用真实密钥测试 |
 | Claude | Anthropic API 密钥 | 已用真实密钥测试 |
 | 不用 AI | 无 | 使用预设讲解 |

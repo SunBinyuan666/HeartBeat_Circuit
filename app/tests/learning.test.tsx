@@ -8,7 +8,35 @@ import { controller } from '../src/main/lesson'
 import { Board } from '../src/renderer/board'
 import { Archive, Why } from '../src/renderer/learning'
 import { Lesson } from '../src/renderer/lesson'
-import type { State } from '../src/shared/types'
+import { ChatPanel } from '../src/renderer/xiaoxin'
+import type { Message, Settings, State } from '../src/shared/types'
+
+test('聊天气泡和读屏提示按当前 AI 区分未登录、未安装和密钥无效', () => {
+  const html = (ai: Settings['ai'], reason: Message['reason']) => {
+    const message: Message = {
+      id: 1,
+      kind: 'chat',
+      step: 0,
+      round: 0,
+      said: '在吗',
+      text: '',
+      status: 'error',
+      emotion: 'sad',
+      action: 'none',
+      reason,
+    }
+    return renderToStaticMarkup(
+      <ChatPanel ai={ai} messages={[message]} settings={() => {}} close={() => {}} title="点灯板" />,
+    )
+  }
+  const login = '小芯掉线了，Codex 还没登录。请打开 Codex 登录 ChatGPT 账号，再点「测试连接」'
+  expect(html('codex', 'auth').split(login)).toHaveLength(3)
+  expect(html('codex', 'not_installed')).toContain(
+    '小芯掉线了，没找到 Codex。请先安装 Codex 桌面版或命令行并登录，再点「测试连接」',
+  )
+  for (const ai of ['claude', 'deepseek'] as const)
+    expect(html(ai, 'auth')).toContain('小芯掉线了，登录或密钥无效')
+})
 
 test('学习档案按画图进度切换小芯表情，未完成和已掌握都有文字说明', () => {
   const state = initial()

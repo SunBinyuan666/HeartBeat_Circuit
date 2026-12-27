@@ -8,7 +8,7 @@ const home = {...visible, origin:'user', path:null, sessionId:'2'}
 const project = {uuid:'new', friendlyName:'板'}
 function fake(...values:unknown[]) {
   const calls:string[][] = []
-  const cli = createCli({run: async (_,args,code) => {
+  const cli = createCli({command:'fake', run: async (_,args,code) => {
     calls.push([...args,code])
     return {stdout:JSON.stringify({ok:true,value:values.shift()}),exitCode:0}
   }})

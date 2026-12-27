@@ -86,7 +86,7 @@ function editor(fail = '') {
       getState_PrimitiveId:()=>w.id,getState_Line:()=>w.line,getState_Net:()=>w.net
     }))}
   }
-  const cli = createCli({run:async (_,args,code)=>{
+  const cli = createCli({command:'fake', run:async (_,args,code)=>{
     const input = JSON.parse(args[args.indexOf('--args')+1]!)
     assert.ok(!code.includes('注入'))
     const value = await new AsyncFunction('eda','__CLI__',code)(eda,{args:input})
@@ -269,7 +269,7 @@ test('保存探针分别改动和保存当前文档，PCB 使用文档 uuid',asy
 })
 test('画图和撤销都允许命令行等待 150 秒，并透传 REQUEST_TIMEOUT',async()=>{
   const error={code:'REQUEST_TIMEOUT',message:'gave up waiting; the code may still be running in the render'}
-  const cli=createCli({run:async(_,args,code,timeout)=>{
+  const cli=createCli({command:'fake', run:async(_,args,code,timeout)=>{
     assert.equal(args[args.indexOf('--timeout')+1],'150000')
     assert.equal(timeout,155000)
     const input=JSON.parse(args[args.indexOf('--args')+1]!)

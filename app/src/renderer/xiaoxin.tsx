@@ -11,10 +11,13 @@ const moods = {
   sad: '难过',
   celebrate: '庆祝',
 }
-function reason(value: Message['reason']) {
+function reason(value: Message['reason'], ai: Settings['ai']) {
   const labels: Partial<Record<NonNullable<Message['reason']>, string>> = {
-    not_installed: '找不到 Codex 命令行',
-    auth: '登录或密钥无效',
+    not_installed: '没找到 Codex。请先安装 Codex 桌面版或命令行并登录，再点「测试连接」',
+    auth:
+      ai === 'codex'
+        ? 'Codex 还没登录。请打开 Codex 登录 ChatGPT 账号，再点「测试连接」'
+        : '登录或密钥无效',
     balance: '余额不足',
     rate_limit: '用得太快或额度用完，等一会儿再试',
     network: '网络连不上',
@@ -64,7 +67,7 @@ export function AISettings({ ai, hasKey }: { ai: Settings['ai']; hasKey: boolean
     try {
       const value = await api.testAI()
       if (id !== generation.current || !value) return
-      if (!value.ok) return setResult(reason(value.reason))
+      if (!value.ok) return setResult(reason(value.reason, ai))
       const score = `${value.passed}/${value.total}`
       setResult(
         value.passed === value.total
@@ -72,7 +75,7 @@ export function AISettings({ ai, hasKey }: { ai: Settings['ai']; hasKey: boolean
           : `连接正常，但边界测试只过了 ${score}。${value.failed.join('；')}`,
       )
     } catch {
-      if (id === generation.current) setResult(reason('api'))
+      if (id === generation.current) setResult(reason('api', ai))
     } finally {
       if (id === generation.current) setTesting(false)
     }
@@ -118,10 +121,10 @@ export function AISettings({ ai, hasKey }: { ai: Settings['ai']; hasKey: boolean
   )
 }
 
-function replyText(m: Message) {
+function replyText(m: Message, ai: Settings['ai']) {
   if (m.status === 'queued') return '等小芯说完就回答'
   if (m.status === 'thinking') return '小芯正在想…'
-  if (m.status === 'error') return `小芯掉线了，${reason(m.reason)}`
+  if (m.status === 'error') return `小芯掉线了，${reason(m.reason, ai)}`
   if (m.status === 'stopped') return `${m.text}（已停止）`
   return m.text
 }
@@ -139,10 +142,12 @@ export function Bubble({ emotion, children }: { emotion: Emotion; children: Reac
 }
 
 export function Exchange({
+  ai,
   message: m,
   settings,
   hint,
 }: {
+  ai: Settings['ai']
   message: Message
   settings: () => void
   hint?: () => void
@@ -151,7 +156,7 @@ export function Exchange({
     <div className="exchange">
       <div className="bubble student">{m.said || '给个提示'}</div>
       <Bubble emotion={m.emotion}>
-        <div>{replyText(m)}</div>
+        <div>{replyText(m, ai)}</div>
         {(m.status === 'thinking' || m.status === 'typing') && (
           <button type="button" onClick={window.panel.stop}>
             停止
@@ -180,12 +185,14 @@ export function Exchange({
 }
 
 export function ChatPanel({
+  ai,
   messages,
   settings,
   close,
   title,
   hint,
 }: {
+  ai: Settings['ai']
   messages: Message[]
   settings: () => void
   close: () => void
@@ -238,13 +245,14 @@ export function ChatPanel({
         {messages.map((m) => (
           <Exchange
             key={m.id}
+            ai={ai}
             message={m}
             settings={settings}
             hint={m === messages.at(-1) ? hint : undefined}
           />
         ))}
         <span className="sr-only" role="status" aria-atomic="true">
-          {finished && `小芯，${replyText(finished)}`}
+          {finished && `小芯，${replyText(finished, ai)}`}
         </span>
       </div>
     </section>

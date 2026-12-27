@@ -135,7 +135,7 @@ function canvas(fail='',now=Date.now){
       }
     }
   }
-  const cli=createCli({run:async(_,args,code)=>{
+  const cli=createCli({command:'fake', run:async(_,args,code)=>{
     calls.push(args.at(-1)!)
     const input=JSON.parse(args[args.indexOf('--args')+1]!)
     assert.doesNotMatch(code,/getNetlist|\.save\(|Source\w+\.add\(/)

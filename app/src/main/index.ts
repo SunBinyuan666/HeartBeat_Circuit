@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
-import { statSync } from 'node:fs'
-import { basename, isAbsolute, join } from 'node:path'
+import { once } from 'node:events'
+import { basename, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import {
   app,
@@ -16,6 +16,7 @@ import { createProvider } from '../../../backend/src/ai/provider.ts'
 import { classifyDrc, type EdaAdapter } from '../../../backend/src/eda/adapter.ts'
 import { createPractice, openPractice } from '../../../backend/src/eda/practice.ts'
 import { lesson } from '../../../backend/src/lesson/content.ts'
+import { edaLocator } from '../../../backend/src/locate.ts'
 import { demoActions, type EdaStatus, type State } from '../shared/types'
 import { monitor } from './eda-monitor'
 import { fakeAI } from './fake-ai'
@@ -31,25 +32,20 @@ const fake = !app.isPackaged && process.env.XINDONG_FAKE_EDA === '1'
 if (!app.isPackaged && process.env.XINDONG_USER_DATA)
   app.setPath('userData', process.env.XINDONG_USER_DATA)
 
-function launch() {
+async function launch() {
   if (fake) return false
-  for (const entry of (process.env.PATH ?? '').split(';')) {
-    const dir = entry.trim().replace(/^"|"$/g, '')
-    if (!isAbsolute(dir)) continue
-    const exe = join(dir, 'lceda-pro.exe')
-    try {
-      if (!statSync(exe).isFile()) continue
-      const child = spawn(exe, [], { detached: true, shell: false, stdio: 'ignore' })
-      return new Promise<boolean>((resolve) => {
-        child.once('error', () => resolve(false))
-        child.once('spawn', () => {
-          child.unref()
-          resolve(true)
-        })
-      })
-    } catch {}
+  const exe = await edaLocator.find()
+  if (!exe) return false
+  try {
+    const child = spawn(exe, [], { detached: true, shell: false, stdio: 'ignore' })
+    await once(child, 'spawn')
+    edaLocator.remember(exe)
+    child.unref()
+    return true
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') edaLocator.forget(exe)
+    return false
   }
-  return false
 }
 
 function start() {
@@ -245,7 +241,10 @@ function start() {
     if (board) {
       status(board.status())
     } else {
-      if (ticks++ % 5 === 0) target = native.topWindow(target?.id)
+      if (ticks++ % 5 === 0) {
+        target = native.topWindow(target?.id)
+        edaLocator.setWindow(target?.exe)
+      }
       void poll()
     }
     course.tick()

@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import { edaLocator } from '../locate.ts'
 
 export class EdaError extends Error {
   code: string
@@ -33,14 +34,21 @@ const runProcess: Runner = (command, args, stdin, timeoutMs) =>
     child.stdin.end(stdin, 'utf8')
   })
 
-export function createCli({ command = 'lceda-pro', run = runProcess }: { command?: string; run?: Runner } = {}) {
+export function createCli({ command, run = runProcess, locator = edaLocator }: {
+  command?: string; run?: Runner; locator?: typeof edaLocator
+} = {}) {
   return async function cli<T>(args: string[], stdin = '', timeoutMs = 30000): Promise<T> {
+    const exe = command ?? await locator.find()
+    if (!exe) throw new EdaError('CLI_NOT_FOUND', '找不到嘉立创命令行程序')
     let result
     try {
-      result = await run(command, args, stdin, timeoutMs)
+      result = await run(exe, args, stdin, timeoutMs)
     } catch (error) {
       const code = (error as NodeJS.ErrnoException)?.code
-      if (code === 'ENOENT') throw new EdaError('CLI_NOT_FOUND', '找不到嘉立创命令行程序')
+      if (code === 'ENOENT') {
+        if (command === undefined) locator.forget(exe)
+        throw new EdaError('CLI_NOT_FOUND', '找不到嘉立创命令行程序')
+      }
       if (code === 'ETIMEDOUT') throw new EdaError('TIMEOUT', '嘉立创命令超时')
       if (error instanceof EdaError) throw error
       throw new EdaError('PROCESS_ERROR', String(error))
@@ -56,6 +64,7 @@ export function createCli({ command = 'lceda-pro', run = runProcess }: { command
     }
     if (envelope?.ok !== true) throw new EdaError('INVALID_ENVELOPE', '嘉立创信封格式错误')
     if (result.exitCode !== 0) throw new EdaError('PROCESS_ERROR', '嘉立创进程异常退出')
+    if (command === undefined) locator.remember(exe)
     return envelope.value as T
   }
 }

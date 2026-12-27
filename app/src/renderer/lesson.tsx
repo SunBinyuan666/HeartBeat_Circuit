@@ -701,6 +701,7 @@ export function Lesson({
       <section className="dock" aria-label="行动区">
         {chatting ? (
           <ChatPanel
+            ai={state.settings.ai}
             messages={messages}
             settings={settings}
             close={() => setChat(false)}

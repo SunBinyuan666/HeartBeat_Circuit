@@ -1,14 +1,39 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { EventEmitter } from 'node:events'
-import { existsSync, readdirSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import test from 'node:test'
 import { z } from 'zod'
-import { codexProvider } from '../src/ai/providers/codex.ts'
+import { codexProvider, windowsCodex } from '../src/ai/providers/codex.ts'
 
 const input = { system: '你是小芯', user: '学生文字 & echo %PATH%', schema: z.strictObject({ reply: z.string() }) }
 const reply = { reply: '先看电阻！' }
 const raw = JSON.stringify(reply)
+
+test('安装后重试能启动特殊路径的 codex.cmd，exe 直接执行', { skip: process.platform !== 'win32' }, t => {
+  const dir = mkdtempSync(join(tmpdir(), '中文 & 空 格 %PATH% ^ (测试) !x! '))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const env = { ...process.env, PATH: dir, APPDATA: dir, LOCALAPPDATA: dir }
+  assert.throws(() => windowsCodex(env), { code: 'ENOENT' })
+  writeFileSync(join(dir, 'node.exe'), '')
+  writeFileSync(join(dir, 'codex.cmd'), [
+    '@echo off',
+    'if not "%1"=="app-server" exit /b 2',
+    'exit /b 42',
+  ].join('\r\n'))
+  const { file, argv, options } = windowsCodex(env)
+  const result = spawnSync(file, argv, { ...options, stdio: 'ignore', timeout: 5000 })
+  assert.ifError(result.error)
+  assert.equal(result.status, 42)
+  writeFileSync(join(dir, 'codex.exe'), '')
+  const direct = windowsCodex(env)
+  assert.equal(direct.file, join(dir, 'codex.exe'))
+  assert.equal(direct.options.shell, false)
+  assert.equal(direct.argv[0], 'app-server')
+})
 
 class Fake extends EventEmitter {
   stdin = new PassThrough()
@@ -179,6 +204,7 @@ test('启动失败、进程崩溃和协议错误只返回分类', async () => {
   for (const [reason, trigger] of [
     ['network', (f: Fake) => { f.stderr.write('network error'); f.emit('close', 1) }],
     ['auth', (f: Fake) => f.send({ id: 1, error: { message: '401 敏感内容' } })],
+    ['auth', (f: Fake) => { f.stderr.write('not logged in'); f.emit('close', 1) }],
     ['auth', (f: Fake) => { f.ready(); f.send({ id: 2, error: { message: 'not logged in' } }) }],
     ['rate_limit', (f: Fake) => { f.begin(); f.event('error', { error: { message: 'usage limit' }, willRetry: false }) }],
     ['network', (f: Fake) => { f.begin(); f.event('turn/completed', { turn: { status: 'failed', error: 'disconnect' } }) }],

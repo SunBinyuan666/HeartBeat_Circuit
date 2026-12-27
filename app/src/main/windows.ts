@@ -24,24 +24,23 @@ export const minimized = user.func('int __stdcall IsIconic(intptr_t)')
 const maximized = user.func('int __stdcall IsZoomed(intptr_t)')
 export const foreground = user.func('intptr_t __stdcall GetForegroundWindow()')
 
-function isEda(pid: number) {
+function edaPath(pid: number) {
   const handle = open(0x1000, 0, pid)
-  if (!handle) return false
+  if (!handle) return
   try {
     const path = Buffer.alloc(65536)
     const length = new Uint32Array([32768])
-    return (
-      !!query(handle, 0, path, length) &&
-      /\\lceda-pro\.exe$/i.test(path.toString('utf16le', 0, length[0] * 2))
-    )
+    if (!query(handle, 0, path, length)) return
+    const exe = path.toString('utf16le', 0, length[0] * 2)
+    if (/\\lceda-pro\.exe$/i.test(exe)) return exe
   } finally {
     close(handle)
   }
 }
-let cache = new Map<number, boolean>()
+let cache = new Map<number, string>()
 export function topWindow(current?: number) {
   const found: EdaWindow[] = []
-  const seen = new Map<number, boolean>()
+  const seen = new Map<number, string>()
   const buf = Buffer.alloc(4096)
   enumerate((id: number) => {
     if (!visible(id)) return 1
@@ -51,9 +50,11 @@ export function topWindow(current?: number) {
     if (!parseTitle(title)) return 1
     const pid = new Uint32Array(1)
     pidOf(id, pid)
-    const valid = cache.get(pid[0]) ?? isEda(pid[0])
-    seen.set(pid[0], valid)
-    if (valid) found.push({ id, title, minimized: !!minimized(id) })
+    const exe = cache.get(pid[0]) ?? edaPath(pid[0])
+    if (exe) {
+      seen.set(pid[0], exe)
+      found.push({ id, title, exe, minimized: !!minimized(id) })
+    }
     return 1
   }, 0)
   cache = seen

@@ -424,8 +424,12 @@ const flows = {
     await last.getByText('已停止').waitFor()
     await ai({ reason: 'auth' })
     await ask('还在吗？')
-    await last.getByText('小芯掉线了，登录或密钥无效').waitFor()
+    const login = 'Codex 还没登录。请打开 Codex 登录 ChatGPT 账号，再点「测试连接」'
+    await last.getByText(`小芯掉线了，${login}`).waitFor()
     await click('去设置')
+    await page.getByRole('option', { name: 'Codex', exact: true }).waitFor({ state: 'attached' })
+    await click('测试连接')
+    await page.locator('.ai-settings [role=status]').getByText(login).waitFor()
     await page.getByLabel('小芯的 AI 来源').selectOption('claude')
     const key = 'fake-m4-key-12345678'
     const field = page.getByLabel('密钥', { exact: true })

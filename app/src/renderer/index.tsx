@@ -17,7 +17,7 @@ declare global {
 const api = window.panel
 const reasons = {
   not_running: '还没找到嘉立创窗口。',
-  not_installed: '找不到嘉立创程序，请检查安装和 PATH。',
+  not_installed: '没找到嘉立创EDA。请先手动打开它，面板会自动连上。',
   version: '版本过低或命令行与客户端版本不一致。',
   error: '暂时读不到编辑器，正在重试。',
 }
@@ -96,7 +96,7 @@ const names: Record<keyof Settings, Record<string, string>> = {
   interval: { '30': '30 秒', '60': '60 秒', '120': '120 秒', save: '只在保存时' },
   depth: { beginner: '初学', advanced: '进阶，默认展开推导' },
   theme: { dark: '电路板', light: '图纸' },
-  ai: { codex: 'Codex 命令行', claude: 'Claude', deepseek: 'DeepSeek', off: '不用 AI' },
+  ai: { codex: 'Codex', claude: 'Claude', deepseek: 'DeepSeek', off: '不用 AI' },
   questions: { normal: '每一步都问', few: '只问关键几步', off: '不主动问' },
   motion: { full: '完整', light: '减少循环动画', off: '关闭' },
 }

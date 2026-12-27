@@ -169,14 +169,14 @@ test.each([
 })
 
 test('选择嘉立创窗口时优先可见的，全部最小化时不跳到别的窗口', () => {
-  const a = { id: 1, title: 'a', minimized: false }
-  const b = { id: 2, title: 'b', minimized: false }
+  const a = { id: 1, title: 'a', minimized: false, exe: 'C:\\A\\lceda-pro.exe' }
+  const b = { id: 2, title: 'b', minimized: false, exe: 'D:\\B\\lceda-pro.exe' }
   expect(pickWindow([a, b], 2)).toBe(a)
   const hidden = [
     { ...b, minimized: true },
     { ...a, minimized: true },
   ]
-  expect(pickWindow(hidden, 1)?.id).toBe(1)
+  expect(pickWindow(hidden, 1)?.exe).toBe(a.exe)
   expect(pickWindow([hidden[1], b], 1)).toBe(b)
   expect(pickWindow(hidden, 9)?.id).toBe(2)
   expect(pickWindow([])).toBeNull()

@@ -8,7 +8,7 @@ test('同名会话优先可见且有工程的窗口', async () => {
   const rows = ['后台','关闭','主页','工程','其他'].map((sessionId,i)=>({
     sessionId,title:i===4?'B':'A',headless:i===0,status:i===1?'closed':'alive'
   }))
-  const cli = createCli({run:async (_,args)=>{
+  const cli = createCli({command:'fake', run:async (_,args)=>{
     const value = args[0]==='session' ? rows : args[2]==='主页' ? null : {uuid:'a'}
     return {stdout:JSON.stringify({ok:true,value}),exitCode:0}
   }})
@@ -26,7 +26,7 @@ test('只读轮询跨分屏未保存状态，保存及关闭工程', async () =>
       {tabs:[{title:'P1'}]}, {children:[{tabs:[{title:'PCB',isUnSaved:++reads<3}]}]}
     ]})}
   }
-  const cli = createCli({run:async (_,args,code)=>{
+  const cli = createCli({command:'fake', run:async (_,args,code)=>{
     assert.doesNotMatch(code,/getNetlist/)
     const run = new Function('eda','__CLI__','return (async()=>{'+code+'})()')
     const value = await run(eda,{args:JSON.parse(args[args.indexOf('--args')+1]!)})

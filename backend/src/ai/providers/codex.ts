@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { z } from 'zod'
+import { locateCodex } from '../../locate.ts'
 import type { Provider, Reason } from '../provider.ts'
 
 const args = [
@@ -28,11 +29,23 @@ type Event = {
 }
 type Response = { thread?: { id: string }; turn?: { id: string } }
 
+export function windowsCodex(env = process.env) {
+  const exe = locateCodex({ env })
+  if (!exe) throw Object.assign(Error('找不到 Codex'), { code: 'ENOENT' })
+  const options = { shell: false, windowsHide: true }
+  if (exe.endsWith('.exe')) return { file: exe, argv: args, options }
+  // 路径只在引号内展开一次，关闭延迟展开。参数全是常量，学生输入只走 stdin。
+  return {
+    file: join(process.env.SystemRoot!, 'System32', 'cmd.exe'),
+    argv: ['/d', '/v:off', '/s', '/c', `""%XINDONG_CODEX%" ${args.join(' ')}"`],
+    options: { ...options, windowsVerbatimArguments: true, env: { ...env, XINDONG_CODEX: exe } },
+  }
+}
+
 function launch(argv: string[], cwd: string): Child {
-  // Windows 的 codex.cmd 需要 shell，命令和参数全是常量，学生输入只走 stdin。
-  return process.platform === 'win32'
-    ? spawn(['codex', ...argv].join(' '), { cwd, shell: true, windowsHide: true })
-    : spawn('codex', argv, { cwd })
+  if (process.platform !== 'win32') return spawn('codex', argv, { cwd })
+  const command = windowsCodex()
+  return spawn(command.file, command.argv, { ...command.options, cwd })
 }
 
 function kill(child: Child) {

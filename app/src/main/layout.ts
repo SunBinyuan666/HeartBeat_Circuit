@@ -5,7 +5,7 @@ export function parseTitle(title: string) {
   return match ? { project: match[1] ?? null, version: match[2] } : null
 }
 
-export type EdaWindow = { id: number; title: string; minimized: boolean }
+export type EdaWindow = { id: number; title: string; minimized: boolean; exe: string }
 // 窗口最小化后会沉到 z 序底部，全都最小化时要留在原来那个，否则会跳到别的嘉立创窗口。
 export function pickWindow(windows: EdaWindow[], current?: number): EdaWindow | null {
   return windows.find((w) => !w.minimized) ?? windows.find((w) => w.id === current) ?? windows[0] ?? null

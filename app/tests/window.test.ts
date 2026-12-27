@@ -45,8 +45,9 @@ test('主进程校验来源，移动只跟随一次，拖出暂停，腾位置�
     }),
     getBounds: () => area,
   })
+  const exe = 'G:\\立创\\lceda-pro.exe'
   const native = {
-    topWindow: () => ({ id: 1, title: 'EDA' }),
+    topWindow: () => ({ id: 1, title: 'EDA', exe }),
     minimized: vi.fn(() => false),
     bounds: () => frame,
     foreground: vi.fn(() => 1),
@@ -54,8 +55,22 @@ test('主进程校验来源，移动只跟随一次，拖出暂停，腾位置�
   }
   const display = () => ({ workArea: area })
   const identity = (_: unknown, r: unknown) => r
+  const edaLocator = {
+    setWindow: vi.fn(),
+    find: vi.fn(async () => exe),
+    remember: vi.fn(),
+    forget: vi.fn(),
+  }
+  const poll = vi.fn()
+  const spawn = vi.fn(() => {
+    const child = Object.assign(new EventEmitter(), { unref: vi.fn() })
+    queueMicrotask(() => child.emit('spawn'))
+    return child
+  })
+  vi.doMock('node:child_process', () => ({ spawn }))
+  vi.doMock('../../backend/src/locate.ts', () => ({ edaLocator }))
   vi.doMock('../src/main/windows', () => native)
-  vi.doMock('../src/main/eda-monitor', () => ({ monitor: () => vi.fn() }))
+  vi.doMock('../src/main/eda-monitor', () => ({ monitor: () => poll }))
   vi.doMock('electron', () => ({
     safeStorage: {},
     shell: { openExternal },
@@ -80,6 +95,17 @@ test('主进程校验来源，移动只跟随一次，拖出暂停，腾位置�
     await import('../src/main/index')
     const trusted = { sender: web, senderFrame: web.mainFrame }
     const other = { ...trusted, senderFrame: { ...web.mainFrame } }
+    expect(edaLocator.setWindow).toHaveBeenCalledWith(exe)
+    expect(edaLocator.setWindow).toHaveBeenCalledBefore(poll)
+    expect(await handlers.get('openEda')?.(trusted)).toBe(true)
+    expect(edaLocator.find).toHaveBeenCalledOnce()
+    expect(spawn).toHaveBeenCalledWith(exe, [], { detached: true, shell: false, stdio: 'ignore' })
+    expect(edaLocator.remember).toHaveBeenCalledWith(exe)
+    spawn.mockImplementationOnce(() => {
+      throw Object.assign(Error(), { code: 'ENOENT' })
+    })
+    expect(await handlers.get('openEda')?.(trusted)).toBe(false)
+    expect(edaLocator.forget).toHaveBeenCalledWith(exe)
     ipc.emit('openManual', other, 'datasheet', 64)
     ipc.emit('openManual', trusted, 'datasheet', 64, 'extra')
     for (const args of [
