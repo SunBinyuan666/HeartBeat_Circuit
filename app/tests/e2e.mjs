@@ -63,12 +63,62 @@ async function narrow(name, target, prefix = target ? 'm5' : 'm6') {
       [
         document.documentElement,
         ...document.querySelectorAll(
-          '.progress, .scroll, .action, article, .archive, .topic, .archive details',
+          'header, .steps, .progress, .scroll, .action, .course-tools, article, .archive, .topic, .archive details, .completion, .award',
         ),
       ].every((el) => el.scrollWidth <= el.clientWidth + 1),
     ),
   )
   await shot(name, prefix)
+}
+async function setTheme(value, back = '返回') {
+  await click('设置')
+  await page.getByLabel('主题').selectOption(value)
+  await page.locator(`main[data-theme=${value}]`).waitFor()
+  await click(back)
+}
+async function bothThemes(name, target, back) {
+  await page.locator('main[data-theme=dark]').waitFor()
+  await narrow(`${name}-dark-360`, target, 'm8')
+  await setTheme('light', back)
+  await narrow(`${name}-light-360`, target, 'm8')
+  await setTheme('dark', back)
+  assert.equal(await page.locator('.playing, .pulse').count(), 0)
+}
+async function firstBadge() {
+  const award = page.getByRole('status').filter({ hasText: '拿到徽章：给芯片供电' })
+  await award.locator('.badge.earned').waitFor()
+  await page.locator('.dots i:nth-child(3).done').waitFor()
+  await page.getByLabel('进度区').getByText('知识点 1/4').waitFor()
+  await award.locator('.playing').waitFor({ state: 'detached' })
+  const animations = await page.evaluate(() => window.celebrations)
+  for (const name of ['pad', 'signal', 'pop']) assert.ok(animations.includes(name), name)
+  await bothThemes('badge', award)
+  await click('展开')
+  await click('学习档案')
+  const topics = page.locator('.archive .topic')
+  await topics.first().locator('.badge.earned').waitFor()
+  assert.equal(await topics.locator('.badge.earned').count(), 1)
+  assert.equal(await topics.locator('.badge:not(.earned)').count(), 3)
+  assert.equal(await topics.getByText('未获得', { exact: true }).count(), 3)
+  assert.equal(await topics.first().getByText(/还差/).count(), 0)
+  await topics.nth(1).getByText('还差：放灯、限流电阻', { exact: true }).waitFor()
+  await bothThemes('archive', page.locator('.archive h2'), '学习档案')
+  await click('收起')
+  await award.waitFor()
+  assert.equal(await page.locator('.award.playing').count(), 0)
+}
+async function trackCelebrations() {
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await page.evaluate(() => {
+    window.celebrations = []
+    document.addEventListener('animationstart', ({ animationName, target }) => {
+      if (target.closest('.dots, .award, .completion')) window.celebrations.push(animationName)
+    })
+  })
+}
+async function noMotion() {
+  assert.equal(await page.evaluate(() => document.getAnimations().length), 0)
+  assert.equal(await page.locator('.playing, .pulse').count(), 0)
 }
 const sketch = () => page.locator('.lesson .sketch')
 async function visual(name) {
@@ -383,8 +433,8 @@ async function checkFree() {
 const blank = { ...fixture.raw, pages: [{ id: 'P1', parts: [], ports: [], wires: [] }] }
 async function checkArchive(auto = false) {
   await page.getByLabel('进度区').getByText('知识点 4/4').waitFor()
-  await click('展开')
-  await click('学习档案')
+  await click('看学习档案')
+  await button('收起').waitFor()
   const archive = page.locator('.archive')
   await archive.getByText('知识点 4/4').waitFor()
   await archive.locator('.face.celebrate').waitFor()
@@ -395,6 +445,8 @@ async function checkArchive(auto = false) {
     content.topics.map((t) => t.title),
   )
   assert.equal(await topics.getByText(/已掌握/).count(), 4)
+  assert.equal(await topics.locator('.badge.earned').count(), 4)
+  assert.equal(await topics.getByText(/未获得|还差/).count(), 0)
   assert.equal(await topics.locator('li').count(), 8)
   await archive.getByText('答错过的题').waitFor()
   if (auto) {
@@ -416,12 +468,7 @@ async function checkArchive(auto = false) {
   const module = content.steps.modules[1]
   const power = content.rounds[1].question
   for (const theme of ['dark', 'light']) {
-    if (theme === 'light') {
-      await click('设置')
-      await page.getByLabel('主题').selectOption(theme)
-      await page.locator('main[data-theme=light]').waitFor()
-      await click('学习档案')
-    }
+    if (theme === 'light') await setTheme(theme, '学习档案')
     await narrow(`archive-${theme}-360`, archive.locator('h2'), 'm7')
     const mistakes = archive.locator('details')
     assert.equal(await mistakes.count(), 2)
@@ -469,6 +516,8 @@ try {
     await button(label).click()
   }
   await button('设置').click()
+  await page.getByLabel('主题').waitFor()
+  assert.deepEqual(await page.getByLabel('主题').locator('option').allTextContents(), ['电路板', '简洁'])
   for (const [name, value] of Object.entries(settings)) {
     await page.getByLabel(name).selectOption(value)
     await page.waitForFunction(
@@ -580,7 +629,15 @@ try {
   await page.getByText('下次检查还有', { exact: false }).waitFor()
   assert.ok(await button('帮我看看').isEnabled())
   await picture('draw')
-  assert.ok(await button('给个提示').evaluate((el) => el.classList.contains('suggested')))
+  // 前面答题时还没有提示按钮，那时的推荐不算数。轮到画图时再推荐才高亮。
+  const suggested = () => button('给个提示').evaluate((el) => el.classList.contains('suggested'))
+  assert.equal(await suggested(), false)
+  await fakeAI({ ...answer, reply: '卡住的话，点「给个提示」吧。' })
+  await page.getByLabel('问小芯').fill('不知道从哪开始')
+  await page.getByLabel('问小芯').press('Enter')
+  await page.getByText('卡住的话，点「给个提示」吧。', { exact: true }).waitFor()
+  await click('回到课程')
+  assert.ok(await suggested())
   await fakeAI({ reason: 'network' })
   await click('给个提示')
   await page.getByText(`提示 1/3 · ${content.rounds[0].hints[0]}`).waitFor()
@@ -680,10 +737,12 @@ try {
   await start()
   await click('继续上次学习')
   await button('下一回合').waitFor()
+  assert.equal(await page.locator('.pulse, .award').count(), 0)
   await picture('resume')
   await setCircuit(fixture.raw)
   for (const r of content.rounds.slice(1)) {
     await click('下一回合')
+    await page.locator('.award').waitFor({ state: 'detached' })
     if (r.goal === 'power') {
       await page.getByLabel('我的打算').fill('先给主控供电')
       await click('说好了')
@@ -707,23 +766,34 @@ try {
     await page.getByText(r.task, { exact: true }).waitFor()
     await setCircuit(fixture.raw)
     if (r.goal === 'decoupling') {
+      await bothThemes('progress', sketch())
+      await trackCelebrations()
       const lost = structuredClone(fixture.raw)
       lost.pages[0].wires = lost.pages[0].wires.filter((w) => w.points[0][1] !== 535)
       await setCircuit(lost)
     }
+    if (r.goal === 'resistor') await page.emulateMedia({ reducedMotion: 'reduce' })
     await click('帮我看看')
     await page.getByText(r.praise, { exact: false }).waitFor()
     if (r.goal === 'decoupling') {
+      await firstBadge()
       await page.getByText(/「接电源」的连接不见了，先补回来吧/).waitFor()
       await sketch().locator('[data-link="supply"].off').waitFor()
       await visual('lost-dark-360')
       await setCircuit(fixture.raw)
+    }
+    if (r.goal === 'resistor') {
+      await page.getByText('拿到徽章：点亮一盏灯').waitFor()
+      await noMotion()
+      await page.emulateMedia({ reducedMotion: 'no-preference' })
+      assert.equal(await page.locator('.award.playing').count(), 0)
     }
     if (r.goal === 'led') await page.getByText(/「接电源」的连接不见了/).waitFor({ state: 'hidden' })
     await picture(r.id)
   }
   await click('进入找问题')
   await button('运行规则检查').waitFor()
+  assert.equal(await page.locator('.award').count(), 0)
   await click('设置')
   await source('codex')
   await click('返回')
@@ -799,29 +869,45 @@ try {
   const final = content.steps.explain
   await click(final.options[final.answer])
   await page.getByText('第一课完成 · 检查通过').waitFor()
+  const completion = page.locator('.completion')
+  await page.locator('.completion.playing .face.celebrate').waitFor()
+  assert.equal(await completion.locator('.badge.earned').count(), 4)
+  // 动画未结束就切页，回来也应当保持静态。
+  await click('设置')
+  await click('返回')
+  await completion.waitFor()
+  assert.equal(await page.locator('.completion.playing').count(), 0)
+  await bothThemes('complete', completion)
   await sketch().locator('[data-slot="D1"].lit').waitFor()
   await sketch().locator('.flow').waitFor()
   await visual('finished-dark-360')
   await page.locator('.face.celebrate').first().waitFor()
   await page.emulateMedia({ reducedMotion: 'reduce' })
+  await noMotion()
   assert.equal(
     await sketch()
       .locator('.flow')
       .evaluate((el) => getComputedStyle(el).animationName),
     'none',
   )
-  await click('设置')
-  await page.getByLabel('主题').selectOption('light')
-  await page.locator('main[data-theme=light]').waitFor()
-  await click('返回')
+  await setTheme('light')
   await visual('finished-light-360')
   await page.emulateMedia({ reducedMotion: null })
-  await click('设置')
-  await page.getByLabel('主题').selectOption('dark')
-  await page.locator('main[data-theme=dark]').waitFor()
-  await click('返回')
+  await setTheme('dark')
   await picture('finished')
   await checkArchive()
+  await app.close()
+  await start()
+  await click('继续上次学习')
+  await page.locator('.completion').waitFor()
+  assert.equal(await page.locator('.completion.playing, .award, .pulse').count(), 0)
+  await click('展开')
+  await button('收起').waitFor()
+  await click('看学习档案')
+  await page.locator('.archive').waitFor()
+  await click('原理图')
+  await page.locator('.completion').waitFor()
+  assert.equal(await page.locator('.completion.playing').count(), 0)
   await app.close()
   await writeFile(file, step4)
   await start()
@@ -829,8 +915,12 @@ try {
   await click('继续上次学习')
   await click('运行规则检查')
   await page.getByText(/整张图都检查过了/).waitFor()
+  await page.emulateMedia({ reducedMotion: 'reduce' })
   await click(final.options[0])
   await page.getByText(final.wrong).waitFor()
+  await page.locator('.completion').waitFor()
+  assert.equal(await page.locator('.completion .badge.earned').count(), 4)
+  await noMotion()
   await picture('direct')
 
   await app.close()
@@ -842,12 +932,19 @@ try {
   await start()
   await click('重新开始')
   await narrow('practice-dark-360')
+  await trackCelebrations()
   await click('新建练习工程并自动演示')
   await page.getByText('自动演示 3/8 · 去耦电容').waitFor()
   assert.equal(await page.locator('.scroll').evaluate((el) => el.scrollTop), 0)
   await shot('auto')
   await page.getByText('第一课完成 · 检查通过').waitFor({ timeout: 15000 })
   await page.getByText('图还没保存，满意就按 Ctrl+S').waitFor()
+  await page.locator('.completion.playing').waitFor()
+  assert.equal(await page.locator('.award').count(), 0)
+  await page.locator('.completion.playing').waitFor({ state: 'detached' })
+  const animations = await page.evaluate(() => window.celebrations)
+  assert.equal(animations.filter((v) => v === 'pop').length, 4)
+  assert.ok(!animations.includes('pad'))
   assert.deepEqual(await page.evaluate(async () => (await window.panel.read()).messages), [])
   await narrow('auto-done-360')
   await checkArchive(true)
@@ -855,12 +952,10 @@ try {
   await click('收起')
   await click('撤销自动画的内容')
   await button('确认选择').waitFor()
+  assert.equal(await page.locator('.award, .pulse, .completion').count(), 0)
   const drawn = () => app.evaluate(() => JSON.parse(process.env.XINDONG_FAKE_CIRCUIT).pages[0])
   assert.deepEqual(await drawn(), { id: 'P1', parts: [], ports: [], wires: [] })
-  await click('设置')
-  await page.getByLabel('主题').selectOption('light')
-  await page.locator('main[data-theme=light]').waitFor()
-  await click('返回')
+  await setTheme('light')
   await click('自动画完剩下的')
   await page.getByText('自动演示 2/8 · 接电源').waitFor()
   await click('停止')

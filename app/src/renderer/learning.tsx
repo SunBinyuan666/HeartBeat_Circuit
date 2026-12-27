@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { ledCurrent } from '../../../backend/src/lesson/calculator.ts'
 import type { Settings, State } from '../shared/types'
+import { Badge } from './badges'
 import { Bubble } from './xiaoxin'
 
 type Lesson = NonNullable<State['lesson']['current']>
@@ -36,22 +37,37 @@ export function Archive({ archive }: ArchiveProps) {
         <div className="topics">
           {topics.map((topic) => (
             <section className="topic" key={topic.id} aria-label={topic.title}>
-              <div className="row">
-                <h3>{topic.title}</h3>
-                <small data-status={topic.status}>
-                  <span aria-hidden="true">{stages[topic.status].icon}</span>{' '}
-                  {stages[topic.status].label}
-                  {topic.method && ` · ${methods[topic.method]}`}
-                </small>
+              <div className="medal">
+                <Badge topic={topic} />
+                {topic.status !== 'mastered' && <small>未获得</small>}
               </div>
-              <p>{topic.summary}</p>
-              <ul>
-                {topic.rounds.map(({ id, number, title, mode }) => (
-                  <li key={id}>
-                    {number}. {title} · {mode ? completions[mode] : '未完成'}
-                  </li>
-                ))}
-              </ul>
+              <div>
+                <div className="row">
+                  <h3>{topic.title}</h3>
+                  <small data-status={topic.status}>
+                    <span aria-hidden="true">{stages[topic.status].icon}</span>{' '}
+                    {stages[topic.status].label}
+                    {topic.method && ` · ${methods[topic.method]}`}
+                  </small>
+                </div>
+                <p>{topic.summary}</p>
+                {topic.status !== 'mastered' && (
+                  <p className="remaining">
+                    还差：
+                    {topic.rounds
+                      .filter((r) => !r.mode)
+                      .map((r) => r.title)
+                      .join('、')}
+                  </p>
+                )}
+                <ul>
+                  {topic.rounds.map(({ id, number, title, mode }) => (
+                    <li key={id}>
+                      {number}. {title} · {mode ? completions[mode] : '未完成'}
+                    </li>
+                  ))}
+                </ul>
+              </div>
             </section>
           ))}
         </div>

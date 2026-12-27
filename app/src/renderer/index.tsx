@@ -9,6 +9,7 @@ import {
   type Settings,
   type State,
 } from '../shared/types'
+import { Badge, Completion, useCelebration } from './badges'
 import { Archive, Calculator, Materials, TopicCount, Why } from './learning'
 import { Sketch } from './sketch'
 import { AISettings, Bubble, Chat, ChatPanel, Exchange } from './xiaoxin'
@@ -92,8 +93,8 @@ const names = {
   save: '只在保存时',
   beginner: '初学',
   advanced: '进阶',
-  dark: '电路板深色',
-  light: '白纸浅色',
+  dark: '电路板',
+  light: '简洁',
 }
 function Preferences({ settings, hasKey }: { settings: Settings; hasKey: boolean }) {
   const [failed, setFailed] = useState(false)
@@ -166,7 +167,6 @@ const intro = [
   '咱们把相似的问题放在一起。每组猜一题，再看看背后的道理。',
   '轮到你出手了。照着清单，回嘉立创把接线理一理吧。',
   '改好了吗？咱们再把整张图过一遍。',
-  '第一课完成！从选元件到查接线，你已经走完了点灯板的设计流程。',
 ]
 
 function Locate({ name, disabled }: { name: string; disabled?: boolean }) {
@@ -267,7 +267,17 @@ function DemoProgress({ state }: { state: State }) {
   )
 }
 
-function Lesson({ state, settings }: { state: State; settings: () => void }) {
+function Lesson({
+  state,
+  settings,
+  archive,
+  visible,
+}: {
+  state: State
+  settings: () => void
+  archive: () => void
+  visible: boolean
+}) {
   const {
     current: c,
     revision,
@@ -290,6 +300,7 @@ function Lesson({ state, settings }: { state: State; settings: () => void }) {
   const [chat, setChat] = useState(false)
   const [seen, setSeen] = useState(0)
   const chatting = chat && online && !!c && !paused && !busy
+  const { event, playing } = useCelebration(state, visible && !chatting)
   const closeChat = () => setChat(false)
   // 打算和提示的回复就在课程页，不算未读。
   const lastReply = state.messages.findLast(
@@ -358,9 +369,13 @@ function Lesson({ state, settings }: { state: State; settings: () => void }) {
       recap.current?.scrollIntoView({ block: 'nearest' })
       return
     }
+    if (event?.topics.length || c?.finished) {
+      dialog.current?.scrollIntoView({ block: 'start' })
+      return
+    }
     const target = phase === 'watch' ? watch.current : (opened.current ?? dialog.current)
     target?.scrollIntoView({ block: opened.current || phase === 'watch' ? 'nearest' : 'start' })
-  }, [scrollKey, phase, showRecap, auto])
+  }, [scrollKey, phase, showRecap, auto, event?.topics, c?.finished])
   const failed = !!error || r?.message.includes('没读到图')
   const surprised =
     r?.problem || (c?.free && r?.focusPassed && checklist.some((i) => i.status === 'problem'))
@@ -370,7 +385,9 @@ function Lesson({ state, settings }: { state: State; settings: () => void }) {
       <section aria-label="进度区">
         <div className="row">
           <strong>第 1 课 · 点灯板</strong>
-          <small>{c?.finished ? '已完成' : c ? `第 ${c.step} 步` : '入门练习'}</small>
+          <small className={c?.finished ? 'passed' : undefined}>
+            {c?.finished ? '已完成' : c ? `第 ${c.step} 步` : '入门练习'}
+          </small>
         </div>
         <div className="steps">
           {steps.map((name, i) => (
@@ -385,15 +402,14 @@ function Lesson({ state, settings }: { state: State; settings: () => void }) {
             {c?.free ? c.completed.length : (r?.number ?? state.lesson.completed.length)}/8
           </span>
           <div className="dots" aria-hidden="true">
-            {Array.from('12345678', (v, i) => (
+            {[1, 2, 3, 4, 5, 6, 7, 8].map((number) => (
               <i
-                key={v}
-                className={
-                  (c?.free ? checklist[i].status === 'pass' : i < state.lesson.completed.length)
-                    ? 'done'
-                    : ''
-                }
-              />
+                key={number}
+                className={state.lesson.completed.some((item) => item.number === number) ? 'done' : ''}
+                data-current={r?.number === number || undefined}
+              >
+                {playing && event?.rounds.includes(number) && <span className="pulse" />}
+              </i>
             ))}
           </div>
           <b>{r?.title ?? (c && c.step < 3 ? steps[c.step - 1] : '')}</b>
@@ -411,6 +427,24 @@ function Lesson({ state, settings }: { state: State; settings: () => void }) {
       )}
       <div className="scroll" hidden={chatting}>
         <section aria-label="对话区" ref={dialog}>
+          {c?.finished && (
+            <Completion
+              topics={state.lesson.archive.topics}
+              playing={playing && !!event?.finished}
+              open={archive}
+            />
+          )}
+          <div role="status" aria-atomic="true">
+            {event?.topics.map((topic) => (
+              <div key={topic.id} className={playing ? 'award playing' : 'award'}>
+                <Badge topic={topic} />
+                <div>
+                  <strong>拿到徽章：{topic.title}</strong>
+                  {topic.method === 'demo' && <small>看了示范</small>}
+                </div>
+              </div>
+            ))}
+          </div>
           <small>{online ? 'AI 回答可能有误，对错以检查为准' : '预设讲解'}</small>
           {!c ? (
             <>
@@ -447,31 +481,31 @@ function Lesson({ state, settings }: { state: State; settings: () => void }) {
             )}
             {c && !r && (
               <>
-                <Bubble
-                  emotion={
-                    failed
-                      ? 'sad'
-                      : thinking
-                        ? 'think'
-                        : c.finished
-                          ? 'celebrate'
+                {!c.finished && (
+                  <Bubble
+                    emotion={
+                      failed
+                        ? 'sad'
+                        : thinking
+                          ? 'think'
                           : (c.step === 4 && c.scanned) || (c.step === 6 && c.message)
                             ? 'surprised'
                             : c.explain || c.step === 2 || c.step === 5
                               ? 'think'
                               : 'wave'
-                  }
-                >
-                  <div role="status">
-                    {checking
-                      ? '我在核对整张图，稍等一下。'
-                      : c.explain && !c.finished
-                        ? '整张图都检查过了。能给我讲讲你的设计吗？'
-                        : c.step === 4 && c.scanned
-                          ? '我找到了几处值得留意的接线。点开一起看看吧。'
-                          : intro[c.step]}
-                  </div>
-                </Bubble>
+                    }
+                  >
+                    <div role="status">
+                      {checking
+                        ? '我在核对整张图，稍等一下。'
+                        : c.explain
+                          ? '整张图都检查过了。能给我讲讲你的设计吗？'
+                          : c.step === 4 && c.scanned
+                            ? '我找到了几处值得留意的接线。点开一起看看吧。'
+                            : intro[c.step]}
+                    </div>
+                  </Bubble>
+                )}
                 {c.report && (
                   <>
                     {c.report.warnings > 0 && <p>另有 {c.report.warnings} 条嘉立创提醒，不影响通过</p>}
@@ -781,7 +815,7 @@ function Lesson({ state, settings }: { state: State; settings: () => void }) {
                   button('复检', { type: 'review' })
                 )
               ) : (
-                <b>第一课完成 · 检查通过</b>
+                <b className="passed">第一课完成 · 检查通过</b>
               ))}
             {r && (
               <>
@@ -811,7 +845,12 @@ function Lesson({ state, settings }: { state: State; settings: () => void }) {
                               : 'think'
                     }
                   >
-                    <div role="status" className={r.quiet ? 'quiet' : ''}>
+                    <div
+                      role="status"
+                      className={
+                        r.quiet ? 'quiet' : r.phase === 'passed' || r.focusPassed ? 'passed' : ''
+                      }
+                    >
                       {r.praise && `${r.praise} `}
                       {r.quiet && '● '}
                       {checking ? '我看看图上已经有什么了…' : r.message}
@@ -877,6 +916,10 @@ function App({ state }: { state: State }) {
   function toggle() {
     setPage('原理图')
     api.toggle()
+  }
+  function openArchive() {
+    if (!expanded) api.toggle()
+    setPage('学习档案')
   }
   return (
     <main data-theme={state.settings.theme}>
@@ -955,7 +998,12 @@ function App({ state }: { state: State }) {
           </article>
         ) : null}
         <div className="lesson" hidden={page !== '原理图'}>
-          <Lesson state={state} settings={() => setPage('设置')} />
+          <Lesson
+            state={state}
+            settings={() => setPage('设置')}
+            archive={openArchive}
+            visible={page === '原理图'}
+          />
         </div>
       </div>
     </main>

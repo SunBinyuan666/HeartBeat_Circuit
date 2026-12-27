@@ -9,16 +9,18 @@ body {
     sans-serif;
 }
 main {
-  --bg: #0d1715;
-  --surface: #14221f;
-  --line: #30423c;
-  --ink: #eef6ec;
-  --muted: #a9bdb5;
-  --copper: #efac79;
-  --gold: #ffdb65;
-  --green: #7adeae;
-  --red: #ff6f6f;
-  --orange: #ffc340;
+  --bg: #0a1612;
+  --surface: #10221b;
+  --line: #2a4a3e;
+  --ink: #e8f3ee;
+  --muted: #8fb3a5;
+  --copper: #e0a15e;
+  --gold: #ffda78;
+  --green: #5be39a;
+  --red: #ff8a7a;
+  --orange: #f5b841;
+  --seam: color-mix(in srgb, var(--copper) 36%, var(--line));
+  scrollbar-color: var(--line) var(--bg);
   color-scheme: dark;
   background: var(--bg);
   color: var(--ink);
@@ -26,18 +28,28 @@ main {
   display: flex;
   flex-direction: column;
 }
+main[data-theme="dark"] {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='420' height='420' viewBox='0 0 420 420'%3E%3Cdefs%3E%3Cpattern id='dots' width='20' height='20' patternUnits='userSpaceOnUse'%3E%3Ccircle cx='10' cy='10' r='.9' fill='%235BE39A' opacity='.12'/%3E%3C/pattern%3E%3C/defs%3E%3Crect width='420' height='420' fill='url(%23dots)'/%3E%3Cg fill='none' stroke='%23E0A15E' stroke-opacity='.16'%3E%3Cpath d='M0 84h60l28 28h72l24 24v41M0 92h56l28 28h64M320 0v64l-32 32v44l-24 24h-29M330 0v68l-32 32v55M420 84h-36l-20 20v83M420 92h-32l-16 16v40M0 328h40l56-56v-53M0 338h44l60-60v-28M130 380v-51l29-29h80l24-24v-38M320 420v-46l-38-38v-38M330 420v-50l-38-38v-18M420 328h-51l-22-22v-60l-18-18h-31M420 338h-55l-26-26v-52'/%3E%3Ccircle cx='184' cy='180' r='3'/%3E%3Ccircle cx='151' cy='120' r='3'/%3E%3Ccircle cx='232' cy='164' r='3'/%3E%3Ccircle cx='298' cy='158' r='3'/%3E%3Ccircle cx='364' cy='190' r='3'/%3E%3Ccircle cx='372' cy='151' r='3'/%3E%3Ccircle cx='96' cy='216' r='3'/%3E%3Ccircle cx='104' cy='247' r='3'/%3E%3Ccircle cx='130' cy='383' r='3'/%3E%3Ccircle cx='263' cy='235' r='3'/%3E%3Ccircle cx='282' cy='295' r='3'/%3E%3Ccircle cx='292' cy='311' r='3'/%3E%3Ccircle cx='295' cy='228' r='3'/%3E%3Ccircle cx='339' cy='257' r='3'/%3E%3C/g%3E%3C/svg%3E");
+}
 main[data-theme="light"] {
-  --bg: #fafbf8;
+  --bg: white;
   --surface: white;
   --line: #cad5d0;
   --ink: #152d29;
   --muted: #51645f;
   --copper: #924214;
-  --gold: #a26b00;
+  --gold: #865500;
   --green: #086344;
   --red: #ab2523;
   --orange: #994807;
   color-scheme: light;
+}
+header,
+.connection,
+nav,
+article:where(:not(.sheet)),
+.sheet :is(h2, svg) {
+  background: var(--bg);
 }
 button,
 select {
@@ -87,7 +99,7 @@ header button,
 
 .connection {
   position: relative;
-  border-bottom: 1px solid var(--line);
+  border-bottom: 1px solid var(--seam);
   padding: 0 10px 6px;
 }
 .connection > button {
@@ -106,7 +118,8 @@ header button,
   content: "⌄";
   margin-left: 10px;
 }
-.connected {
+.connected,
+.passed {
   color: var(--green);
 }
 .dirty,
@@ -141,7 +154,7 @@ small,
   gap: 0;
 }
 nav {
-  border-right: 1px solid var(--line);
+  border-right: 1px solid var(--seam);
   padding: 16px 10px;
   width: clamp(105px, 15vw, 190px);
 }
@@ -158,13 +171,12 @@ label {
   padding: 16px 0;
   border-bottom: 1px solid var(--line);
 }
-.sheet,
-section[aria-label="动画区"] {
-  background-image: radial-gradient(var(--line) 1px, transparent 1px);
-  background-size: 16px 16px;
-}
 .sheet {
-  border-right: 1px solid var(--line);
+  border-right: 1px solid var(--seam);
+}
+.sheet :is(h2, svg) {
+  border-radius: 9px;
+  padding: 10px;
 }
 
 .lesson {
@@ -179,14 +191,12 @@ aside {
   display: flex;
   flex-direction: column;
 }
-section,
-.action {
+section {
   padding: 18px 20px;
 }
-aside > section,
-.action {
+aside > section {
   background: var(--surface);
-  border-block: 1px solid var(--line);
+  border-bottom: 1px solid var(--seam);
 }
 .row {
   justify-content: space-between;
@@ -203,7 +213,7 @@ small {
 }
 .progress {
   flex-wrap: wrap;
-  gap: 5px;
+  gap: 7px;
   font-size: 13px;
 }
 .topic-count {
@@ -214,17 +224,43 @@ small {
   white-space: nowrap;
 }
 .dots {
-  display: flex;
-  gap: 4px;
+  display: grid;
+  grid-template-columns: repeat(7, 1fr) 9px;
+  flex: 1 0 96px;
+  max-width: 144px;
+  pointer-events: none;
 }
-i {
-  border: 1px solid var(--muted);
+.dots i {
+  position: relative;
+  height: 9px;
+}
+.dots i::before {
+  content: "";
+  display: block;
+  box-sizing: border-box;
+  border: 2px solid var(--muted);
   border-radius: 50%;
   width: 9px;
   height: 9px;
 }
-i.done {
+.dots i:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  inset: 4px 0 4px 9px;
+  background: var(--line);
+}
+.dots i.done::after {
   background: var(--copper);
+}
+.dots i.done::before {
+  border-color: var(--green);
+  background: var(--bg);
+}
+.dots [data-current]::before {
+  outline: 1px solid var(--copper);
+  outline-offset: 2px;
+}
+.dots [data-current]:not(.done)::before {
   border-color: var(--copper);
 }
 .scroll {
@@ -247,11 +283,19 @@ p {
 .composer button {
   flex: none;
 }
-.scroll section + section {
-  margin: 0 18px 18px;
+.scroll > section {
+  background: var(--bg);
+  margin: 12px;
+  scroll-margin-block: 12px;
   border: 1px solid var(--line);
   border-radius: 9px;
   padding: 12px;
+}
+.card {
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface);
 }
 :where(svg:not(.face)) {
   display: block;
@@ -269,10 +313,10 @@ p {
   .flow {
     animation: flow 1s infinite linear;
   }
-}
-@keyframes flow {
-  to {
-    stroke-dashoffset: -36;
+  @keyframes flow {
+    to {
+      stroke-dashoffset: -36;
+    }
   }
 }
 .warning {
@@ -294,11 +338,6 @@ p {
 }
 .practice button {
   width: 100%;
-}
-.practice button:where(:first-child) {
-  background: var(--copper);
-  color: var(--bg);
-  font-weight: bold;
 }
 .demo-options {
   margin-top: 10px;
@@ -328,8 +367,7 @@ p {
   margin-top: 8px;
 }
 @media (max-height: 680px) {
-  section,
-  .action {
+  section {
     padding: 10px 16px;
   }
   p {
@@ -352,7 +390,10 @@ button:disabled {
   cursor: default;
 }
 :where(.course-tools) > button:enabled,
-:where(.action) fieldset > button:enabled {
+.completion button,
+:where(.action) fieldset > button:enabled,
+.practice button:first-child,
+:where(.action .options) button:last-child:enabled {
   background: var(--copper);
   color: var(--bg);
   font-weight: bold;
@@ -394,7 +435,7 @@ fieldset {
   margin: 8px 0;
 }
 .steps [aria-current] {
-  color: var(--gold);
+  color: var(--copper);
   font-weight: bold;
 }
 .card,
@@ -442,14 +483,14 @@ form,
   .bom tbody tr {
     animation: reveal 1.6s ease-out;
   }
-}
-@keyframes reveal {
-  from {
-    background: color-mix(in srgb, var(--green) 18%, transparent);
+  @keyframes reveal {
+    from {
+      background: color-mix(in srgb, var(--green) 18%, transparent);
+    }
   }
 }
 .round-more {
-  margin: 0 18px 18px;
+  margin: 12px;
 }
 .learning {
   background: var(--surface);
@@ -489,6 +530,9 @@ form,
   margin: 16px 0 24px;
 }
 .topic {
+  display: grid;
+  grid-template-columns: 48px 1fr;
+  gap: 12px;
   background: var(--surface);
   border-radius: 10px;
   border: 1px solid var(--line);
@@ -507,6 +551,158 @@ form,
 .topic p {
   color: var(--muted);
   margin: 6px 0 10px;
+}
+.topic .remaining {
+  color: var(--ink);
+}
+.medal {
+  text-align: center;
+}
+.badge {
+  width: 48px;
+  flex: none;
+  color: #879490;
+  pointer-events: none;
+}
+.badge:not(.earned) .rim {
+  stroke-dasharray: 3 4;
+}
+.badge:where(:not(.earned)) .icon {
+  opacity: 0.55;
+}
+.badge.earned {
+  color: var(--copper);
+}
+.earned .icon {
+  stroke: var(--green);
+}
+.award strong,
+.completion strong {
+  color: var(--green);
+}
+main[data-theme="dark"] .earned .icon {
+  filter: drop-shadow(0 0 2px #5be39a45);
+}
+.award,
+.completion {
+  background: var(--surface);
+  border: 1px solid var(--seam);
+  border-radius: 10px;
+  padding: 12px;
+  margin-bottom: 12px;
+}
+.award {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  pointer-events: none;
+}
+.award small {
+  display: block;
+}
+.completion {
+  text-align: center;
+}
+.completion strong {
+  display: block;
+  font-size: 18px;
+  margin-top: 6px;
+}
+.completion p {
+  margin: 4px 0;
+}
+.salute {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  place-items: center;
+  max-width: 260px;
+  margin: auto;
+  pointer-events: none;
+}
+.salute svg {
+  grid-area: 1 / 1;
+}
+.badges {
+  display: flex;
+  justify-content: center;
+  gap: 12px;
+  margin: 12px 0;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .dots i:has(.pulse)::before {
+    animation: pad 0.55s ease-out;
+  }
+  .dots i:where(:not(:last-child)) .pulse {
+    position: absolute;
+    z-index: 1;
+    top: 3px;
+    width: 6px;
+    height: 3px;
+    border-radius: 3px;
+    background: var(--green);
+    animation: signal 0.7s 0.25s ease-in-out both;
+  }
+  main[data-theme="dark"] .pulse {
+    box-shadow: 0 0 5px var(--green);
+  }
+  .award.playing,
+  .completion.playing .badge {
+    animation: pop 0.5s ease-out backwards;
+  }
+  .playing .badge:nth-child(2) {
+    animation-delay: 0.45s;
+  }
+  .playing .badge:nth-child(3) {
+    animation-delay: 0.9s;
+  }
+  .playing .badge:nth-child(4) {
+    animation-delay: 1.35s;
+  }
+  .playing .salute .face {
+    animation: hop 0.55s 1.35s ease-out 2;
+  }
+  @keyframes hop {
+    45% {
+      transform: translateY(-5px);
+    }
+  }
+  .playing .sparks {
+    animation: flash 0.8s ease-in-out 3;
+    transform-origin: center;
+  }
+  @keyframes pad {
+    45% {
+      transform: scale(1.55);
+    }
+  }
+  @keyframes signal {
+    from {
+      left: 2px;
+      opacity: 0;
+    }
+    50% {
+      opacity: 1;
+    }
+    to {
+      left: 100%;
+      opacity: 0;
+    }
+  }
+  @keyframes pop {
+    from {
+      opacity: 0.2;
+      transform: scale(0.84);
+    }
+    65% {
+      transform: scale(1.04);
+    }
+  }
+  @keyframes flash {
+    50% {
+      opacity: 0.25;
+      transform: scale(0.88);
+    }
+  }
 }
 .topic ul {
   list-style: none;
@@ -569,8 +765,9 @@ form,
 }
 .learning blockquote {
   margin: 8px 0;
-  padding-left: 10px;
-  border-left: 2px solid var(--green);
+  padding: 8px;
+  background: var(--bg);
+  border-radius: 6px;
 }
 .learning small {
   display: block;
@@ -611,7 +808,11 @@ input {
   min-width: 0;
   width: 68%;
 }
+input::placeholder {
+  color: var(--muted);
+}
 .action {
+  border-block: 1px solid var(--seam);
   display: flex;
   flex-direction: column;
   max-height: 50%;
@@ -745,11 +946,6 @@ input {
   background: var(--bg);
   border-radius: 10px 10px 2px;
 }
-.action .options button:last-child:enabled {
-  background: var(--copper);
-  color: var(--bg);
-  font-weight: bold;
-}
 .action .suggested:enabled {
   color: var(--gold);
   box-shadow: 0 0 0 1px var(--gold);
@@ -762,6 +958,9 @@ input {
   clip-path: inset(50%);
 }
 @media (max-width: 380px) {
+  section[aria-label="进度区"] {
+    padding-inline: 16px;
+  }
   .action .options button {
     padding-inline: 6px;
   }
@@ -790,7 +989,7 @@ input {
 }
 .face .pins,
 .face .spark {
-  stroke: #e1a937;
+  stroke: var(--copper);
   stroke-width: 6;
 }
 .face .shine {
@@ -808,28 +1007,20 @@ input {
   .think .eyes {
     animation: glance 2.6s ease-in-out infinite;
   }
-  .face.celebrate {
-    animation: hop 0.55s ease-out 2;
+  @keyframes blink {
+    50% {
+      opacity: 0.42;
+    }
   }
-}
-@keyframes blink {
-  50% {
-    opacity: 0.42;
-  }
-}
-@keyframes glance {
-  30%,
-  45% {
-    transform: translateX(-6px);
-  }
-  70%,
-  85% {
-    transform: translateX(2px);
-  }
-}
-@keyframes hop {
-  45% {
-    transform: translateY(-5px);
+  @keyframes glance {
+    30%,
+    45% {
+      transform: translateX(-6px);
+    }
+    70%,
+    85% {
+      transform: translateX(2px);
+    }
   }
 }
 @media (max-height: 460px) {
@@ -879,9 +1070,6 @@ input {
 .sketch .off {
   stroke-dasharray: 4 4;
 }
-.sketch .off:not(.fault) {
-  opacity: 0.75;
-}
 .sketch .on {
   color: var(--green);
 }
@@ -902,8 +1090,7 @@ input {
 .sketch .lit {
   color: var(--gold);
 }
-.sketch .lit rect,
-.branch .bulb {
+main[data-theme="dark"] :is(.sketch .lit rect, .branch .bulb) {
   filter: drop-shadow(0 0 5px currentColor);
 }
 .sketch .lit rect {
@@ -921,10 +1108,10 @@ input {
   .sketch .on {
     animation: connect 350ms ease-out;
   }
-}
-@keyframes connect {
-  from {
-    opacity: 0.3;
+  @keyframes connect {
+    from {
+      opacity: 0.3;
+    }
   }
 }
 .branch {
