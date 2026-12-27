@@ -58,7 +58,7 @@ npm run dev
 | --- | --- | --- |
 | Codex 命令行（默认） | 本机已安装并登录 Codex | 已测试，供开发试用 |
 | DeepSeek | DeepSeek API 密钥 | 已用真实密钥测试 |
-| Claude | Anthropic API 密钥 | 功能已做好，还没用真实密钥测试 |
+| Claude | Anthropic API 密钥 | 已用真实密钥测试 |
 | 不用 AI | 无 | 使用预设讲解 |
 
 密钥加密后只存在本机。使用 AI 时，你说的话、最近的对话、当前回合目标、检查结论和相关电路片段会发给所选的服务。
