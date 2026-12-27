@@ -337,6 +337,17 @@ const selection = eda.sch_SelectControl
 await selection.clearSelected?.()
 await selection.doSelectPrimitives(primitiveIds)
 const bounds = await eda.dmt_EditorControl.zoomToSelectedPrimitives()
+const {left,right,top,bottom} = bounds ?? {}
+if ([left,right,top,bottom].every(Number.isFinite)) {
+  // 退远一些，让小元件周围的电路也能看见（原理图单位）。
+  const scale = 2, minWidth = 360, minHeight = 216
+  const x = (left+right)/2, y = (top+bottom)/2
+  const halfWidth = Math.max(scale*(right-left),minWidth)/2
+  const halfHeight = Math.max(scale*(top-bottom),minHeight)/2
+  try {
+    await eda.dmt_EditorControl.zoomToRegion(x-halfWidth,x+halfWidth,y+halfHeight,y-halfHeight)
+  } catch { /* 退远失败时保留框选视野 */ }
+}
 const selected = (await selection.getAllSelectedPrimitives())
   .filter(p=>p.getState_PrimitiveType()!=='Attribute')
   .flatMap(p=>p.getState_PrimitiveType()==='Wire' ? points(p) : p.getState_PrimitiveId())

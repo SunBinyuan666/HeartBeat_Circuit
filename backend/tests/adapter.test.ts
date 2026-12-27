@@ -28,6 +28,8 @@ function editor(fail = '') {
   ]
   const wires = [{id:'w2',line:[1,2,4,2],net:'GND'},{id:'w1',line:[4,2,4,3],net:'GND'}]
   const reads:(string|undefined)[] = []
+  let selected:string[] = []
+  const regions:number[][] = []
   const eda = {
     dmt_Project:{getCurrentProjectInfo:()=>fail === 'empty' ? undefined : {uuid:'u',friendlyName:'点灯板'}},
     dmt_SelectControl:{getCurrentDocumentInfo:()=>doc},
@@ -62,8 +64,15 @@ function editor(fail = '') {
       events.push('persist')
       return fail === 'persist' && added ? missing : success({})
     }},
-    sch_SelectControl:{doSelectPrimitives:()=>true,getAllSelectedPrimitives_PrimitiveId:()=>fail==='select'?[]:['led']},
-    dmt_EditorControl:{zoomToSelectedPrimitives:()=>({left:0})},
+    sch_SelectControl:{
+      doSelectPrimitives:(ids:string[])=>{selected=ids; return true},
+      getAllSelectedPrimitives:()=>selected.map(id=>({getState_PrimitiveType:()=>'Component',getState_PrimitiveId:()=>id})),
+      getAllSelectedPrimitives_PrimitiveId:()=>fail==='select'?[]:['led']
+    },
+    dmt_EditorControl:{
+      zoomToSelectedPrimitives:():unknown=>({left:20,right:40,top:-10,bottom:-50}),
+      zoomToRegion:(...region:number[])=>{regions.push(region); return true}
+    },
     sch_PrimitiveComponent:{getAll:()=>parts.map(p=>({
       getState_ComponentType:()=>p.designator ? device.type : 'Ground',
       getState_Component:()=>p.designator ? device : undefined,
@@ -83,7 +92,7 @@ function editor(fail = '') {
     const value = await new AsyncFunction('eda','__CLI__',code)(eda,{args:input})
     return {stdout:JSON.stringify({ok:true,value}),exitCode:0}
   }})
-  return {adapter:new EdaAdapter('id',cli),events,lines,eda,parts,wires,reads,device,rows}
+  return {adapter:new EdaAdapter('id',cli),events,lines,eda,parts,wires,reads,device,rows,regions}
 }
 
 test('阻值、器件、封装和网络名改变指纹，图框和更新时间不影响指纹',async()=>{
@@ -291,6 +300,33 @@ test('从 PCB 切页，只读选中元件和导线，导线换编号、拆段后
   }
   assert.deepEqual(await adapter.locate(["注入'"]),{located:false,missing:true})
   assert.deepEqual(reads,[])
+})
+test('定位以选区中心退远，宽高各取两倍且至少 360 × 216，依次传左、右、上、下',async()=>{
+  const {adapter,eda,parts,regions}=editor()
+  const ids=[parts[0]!.id]
+  assert.deepEqual(await adapter.locate(ids),{located:true})
+  eda.dmt_EditorControl.zoomToSelectedPrimitives=()=>({left:-80,right:220,top:250,bottom:50})
+  assert.deepEqual(await adapter.locate(ids),{located:true})
+  eda.dmt_EditorControl.zoomToSelectedPrimitives=()=>({left:-80,right:220,top:160,bottom:140})
+  assert.deepEqual(await adapter.locate(ids),{located:true})
+  assert.deepEqual(regions,[[-150,210,78,-138],[-230,370,350,-50],[-230,370,258,42]])
+})
+test('视野调整失败或选区边界无效时保留框选定位结果',async()=>{
+  const {adapter,eda,parts,regions}=editor()
+  const control=eda.dmt_EditorControl
+  const ids=[parts[0]!.id]
+  control.zoomToRegion=(...region)=>{regions.push(region); return false}
+  assert.deepEqual(await adapter.locate(ids),{located:true})
+  control.zoomToRegion=(...region)=>{regions.push(region); throw Error('缩放失败')}
+  assert.deepEqual(await adapter.locate(ids),{located:true})
+  for (const top of [undefined,NaN,Infinity,'10']) {
+    const bounds={left:0,right:20,bottom:0}
+    control.zoomToSelectedPrimitives=()=>top===undefined ? bounds : {...bounds,top}
+    assert.deepEqual(await adapter.locate(ids),{located:true})
+  }
+  assert.equal(regions.length,2)
+  control.zoomToSelectedPrimitives=()=>null
+  assert.deepEqual(await adapter.locate(ids),{located:false})
 })
 test('按脚号布线且先查重',async()=>{
   const {adapter,events,lines} = editor()
