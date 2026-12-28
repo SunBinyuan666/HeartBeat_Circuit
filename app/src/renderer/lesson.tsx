@@ -273,6 +273,8 @@ export function Lesson({
     !!c?.finished &&
     (making || started === lesson.courseId || pcb.step !== 'board' || pcb.steps.some((s) => s.done))
   const onPcb = begun && (sheet === 'pcb' || making)
+  // 板子还空着时接着显示原理图，不留一块空白。
+  const bare = !pcb?.board?.parts.length && !pcb?.board?.outline
   const pcbDone = !!pcb?.steps.find((s) => s.id === pcb.step)?.done
   const pcbPlay = usePcbPlay(pcb?.step)
   const explain = onPcb && !busy && !asking && told === pcb?.step
@@ -950,7 +952,7 @@ export function Lesson({
       </section>
       <section className={barred ? 'stage barred' : 'stage'} aria-label="动画区">
         <div className={close || explain ? 'layer away' : 'layer'}>
-          {onPcb && pcb?.board && !learn ? (
+          {onPcb && pcb?.board && !bare && !learn ? (
             <PcbBoard
               board={pcb.board}
               focus={pcbFocus}
