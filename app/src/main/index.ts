@@ -191,6 +191,8 @@ function start() {
     (current) => {
       adapter = current
     },
+    course.watching,
+    course.observe,
   )
   let hidden = false,
     front = 0,
@@ -254,6 +256,8 @@ function start() {
   function tick() {
     if (board) {
       status(board.status())
+      const moved = board.pcb.moved()
+      if (moved) course.observe(moved)
     } else {
       if (ticks++ % 5 === 0) {
         target = native.topWindow(target?.id)

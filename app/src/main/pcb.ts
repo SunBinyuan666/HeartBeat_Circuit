@@ -67,6 +67,7 @@ export function pcbLesson(progress: Progress, editor: PcbEditor, projectId: stri
   }
   const history: Change[] = []
   let checked = '',
+    seen = '',
     approved = '',
     unsupported = false
   function select(step: PcbStep) {
@@ -124,6 +125,7 @@ export function pcbLesson(progress: Progress, editor: PcbEditor, projectId: stri
       )
     function review(step = state.step) {
       const result = inspect(graph, raw, step)
+      seen = key(raw)
       state.board = result.board
       state.measures = result.measures
       return result
@@ -412,10 +414,36 @@ export function pcbLesson(progress: Progress, editor: PcbEditor, projectId: stri
     }
     state.message = `检查通过。${storedTip}生产文件和下单由你决定。`
   }
+  // 用户在嘉立创里拖动元件时，面板立刻跟着变。只更新画面和进度，不查规则，免得悄悄存盘。
+  function observe(graph: Circuit, raw: RawBoard, quiet = false) {
+    if (!state.board || key(raw) === seen) return false
+    seen = key(raw)
+    const { board, measures, issues, first } = inspect(graph, raw, state.step)
+    state.board = board
+    state.measures = measures
+    if (quiet) return true
+    const late = index(state.step) >= index('check')
+    state.message = ''
+    state.failed = false
+    invalidate()
+    if (late) {
+      const step = first ?? 'check'
+      select(step)
+      done(index(step))
+      state.message = changed
+      state.issues = issues
+    } else {
+      done(index(state.step) + (issues.length ? 0 : 1))
+      // 还没点过检查时不急着挑错，已经列出来的问题随改随减。
+      if (state.issues.length) state.issues = issues
+    }
+    return true
+  }
   return {
     state,
     progress,
     perform,
+    observe,
     locate: (refs: string[]) => editor.execute(projectId, { kind: 'locate', refs }),
   }
 }

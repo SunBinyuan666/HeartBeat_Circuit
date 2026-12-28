@@ -2,6 +2,7 @@ import { constants, copyFileSync, readFileSync, renameSync, writeFileSync } from
 import { join } from 'node:path'
 import { buildCircuit, type Circuit, type RawCircuit } from '../../../backend/src/circuit.ts'
 import { drcIssues, type EdaAdapter, type Undo } from '../../../backend/src/eda/adapter.ts'
+import type { Watch } from '../../../backend/src/eda/watch.ts'
 import { lesson } from '../../../backend/src/lesson/content.ts'
 import {
   ahead,
@@ -16,6 +17,7 @@ import {
 import { type PinLayouts, planGoal } from '../../../backend/src/lesson/plan.ts'
 import { command, type Saved, saved } from '../../../backend/src/lesson/protocol.ts'
 import { type Goal, sketch } from '../../../backend/src/lesson/sketch.ts'
+import type { RawBoard } from '../../../backend/src/pcb/board.ts'
 import { pcbActions } from '../../../backend/src/pcb/types.ts'
 import { type Cache, runRules } from '../../../backend/src/rules.ts'
 import { type DemoAction, type EdaStatus, type Settings, type Way, ways } from '../shared/types'
@@ -957,6 +959,13 @@ export function controller<T extends UndoIds = Undo>(
     if (data && (data.state.step >= 6 || data.state.phase === 'passed')) preview(true)
     else trigger()
   }
+  // 小芯自己在画时不跟，画完它会自己读一遍。
+  function watching(): Watch {
+    return job ? { wait: 1500 } : { board: active && !!board?.state.board }
+  }
+  function observe(raw: RawBoard) {
+    if (!job && active && matches() && circuit && board?.observe(circuit, raw, !!question)) update()
+  }
   async function runPcb(action: Request, allow?: string) {
     if (!board || !data || !active || !matches()) return
     const target = board,
@@ -1045,6 +1054,8 @@ export function controller<T extends UndoIds = Undo>(
     setInterval,
     tick,
     save,
+    watching,
+    observe,
     pcb,
     dispose,
   }

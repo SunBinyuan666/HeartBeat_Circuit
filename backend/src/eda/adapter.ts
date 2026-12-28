@@ -7,11 +7,10 @@ import { invoke, listSessions } from './session.ts'
 import { poll, script, type Execute, type Result } from '../pcb/scripts.ts'
 import {setTimeout as delay} from 'node:timers/promises'
 import * as scripts from './scripts.ts'
+import type { RawBoard } from '../pcb/board.ts'
+import { watch, type EditorStatus, type Watch } from './watch.ts'
 
-export type EditorStatus = {
-  projectId:string|null; projectName:string|null; documentType:number|null
-  pageName:string|null; unsaved:boolean; unsavedTabs:string[]
-}
+export type { EditorStatus }
 
 type Context = {
   projectId:string; projectName:string; documentType:number|null; documentId:string|null
@@ -92,8 +91,8 @@ export class EdaAdapter {
     return this.read<Context>(scripts.context + 'return info')
   }
 
-  watchStatus(previous?:EditorStatus) {
-    return this.read<EditorStatus>(scripts.watchStatus,{previous:JSON.stringify(previous ?? null)})
+  watchStatus(previous?:EditorStatus, options?:Watch) {
+    return this.read<{state:EditorStatus;raw?:RawBoard}>(watch(previous,options))
   }
 
   async readFingerprint() {

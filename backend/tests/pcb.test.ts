@@ -10,6 +10,7 @@ import {H,W,holes,placement,placed,type RawBoard} from '../src/pcb/board.ts'
 import {inspect,drcIssues,connections} from '../src/pcb/check.ts'
 import {gerber,produce,missingNumbers,orderUrl,verifyFiles} from '../src/pcb/files.ts'
 import {poll,script,type Operation} from '../src/pcb/scripts.ts'
+import {watch,type EditorStatus} from '../src/eda/watch.ts'
 import circuit from './fixtures/pcb-circuit.json' with {type:'json'}
 import fixture from './fixtures/pcb.json' with {type:'json'}
 import layers from './fixtures/pcb-export/layers.json' with {type:'json'}
@@ -285,7 +286,7 @@ test('执行读板和摆放脚本，焊盘不算安装孔，文字回读失败�
     },delete:(ids:string[])=>{for(const id of ids) strings.splice(strings.findIndex(s=>s.PrimitiveId===id),1)}}
   }
   for(const k of ['Polyline','Line','Arc','Via','Pour','Fill','Region','Image','Dimension','Object'])
-    Object.assign(eda,{['pcb_Primitive'+k]:{getAll:()=>[]}})
+    Object.assign(eda,{['pcb_Primitive'+k]:{getAll:()=>[],getAllPrimitiveId:()=>[]}})
   const run=async(op:Operation,before?:RawBoard):Promise<RawBoard>=>{
     const result=await new AsyncFunction('eda','__CLI__',script(op,before))(eda,{args:{projectId:'p',op}})
     return JSON.parse(JSON.stringify(result.raw))
@@ -294,6 +295,29 @@ test('执行读板和摆放脚本，焊盘不算安装孔，文字回读失败�
   assert.deepEqual(events,['open','wait','activate'])
   assert.equal(raw.holes.length,1)
   assert.equal(raw.parts[0]!.pads[0]!.w,50)
+  // 跟随用户拖动：只读当前页，不切换页面，位置一变就把整块板带回来。
+  events.length=0
+  Object.assign(eda.dmt_EditorControl,{getSplitScreenTree:()=>null})
+  const look=async(previous?:EditorStatus,board=true):Promise<{state:EditorStatus;raw?:RawBoard}>=>
+    JSON.parse(JSON.stringify(await new AsyncFunction('eda',watch(previous,{wait:0,board}))(eda)))
+  const first=await look()
+  assert.deepEqual(first.raw,raw)
+  assert.equal((await look(first.state)).raw,undefined)
+  x+=100
+  const box=eda.pcb_Primitive.getPrimitivesBBox
+  Object.assign(eda.pcb_Primitive,{getPrimitivesBBox:()=>null})
+  assert.deepEqual(await look(first.state),{state:first.state},'没读全时保留旧摘要，下一轮再读')
+  eda.pcb_Primitive.getPrimitivesBBox=box
+  const dragged=await look(first.state)
+  assert.equal(dragged.raw!.parts[0]!.x,raw.parts[0]!.x+100)
+  assert.equal((await look(dragged.state)).raw,undefined)
+  x-=100
+  assert.equal((await look(dragged.state,false)).state.board,undefined)
+  const current=eda.dmt_SelectControl.getCurrentDocumentInfo
+  eda.dmt_SelectControl.getCurrentDocumentInfo=()=>({...current(),uuid:'c'})
+  assert.equal((await look()).raw,undefined,'别的电路板不跟')
+  eda.dmt_SelectControl.getCurrentDocumentInfo=current
+  assert.deepEqual(events,[])
   const op:Operation={kind:'place',moves:[m]}
   await assert.rejects(run(op,raw),/回读/)
   assert.deepEqual(await run({kind:'read'}),raw)

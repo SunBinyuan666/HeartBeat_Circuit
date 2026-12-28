@@ -372,12 +372,14 @@ test('同一窗口切换到 PCB 标签不发布断开或重连', async () => {
       version: '4.1',
       adapter: {
         watchStatus: async () => ({
-          projectId: 'a',
-          projectName: '板子',
-          pageName: title,
-          documentType: title === 'PCB1' ? 3 : 1,
-          unsaved: true,
-          unsavedTabs: ['P1'],
+          state: {
+            projectId: 'a',
+            projectName: '板子',
+            pageName: title,
+            documentType: title === 'PCB1' ? 3 : 1,
+            unsaved: true,
+            unsavedTabs: ['P1'],
+          },
         }),
       },
     }),
@@ -386,4 +388,53 @@ test('同一窗口切换到 PCB 标签不发布断开或重连', async () => {
   title = 'PCB1'
   await tick()
   expect(states).toEqual(['connecting', 'connected', 'connected'])
+})
+
+function dragging({ c, eda, env, state }: ReturnType<typeof setup>) {
+  return (move: object) => {
+    env.XINDONG_FAKE_DRAG = JSON.stringify({ ref: 'D1', ...move })
+    const raw = eda.pcb.moved()
+    if (!raw) throw Error('没有移动')
+    c.observe(raw)
+    return { raw, part: state().board?.parts.find((p) => p.ref === 'D1') }
+  }
+}
+test('用户在嘉立创里拖元件，面板跟着变，通过的检查作废，不存盘', async () => {
+  const s = setup()
+  const { c, env, state, snap, pcb } = s
+  const drag = dragging(s)
+  expect(c.watching()).toEqual({ wait: 1500 })
+  await wait()
+  expect((await pcb('export')).files).not.toBeNull()
+  expect(c.watching()).toEqual({ board: true })
+  const stored = env.XINDONG_FAKE_STORED
+  const before = state().board?.parts.find((p) => p.ref === 'D1')
+  const { raw, part } = drag({ dy: -20 })
+  expect(part?.y).toBeCloseTo((before?.y ?? 0) + 0.508, 2)
+  expect(state().step).toBe('check')
+  expect(state().steps.find((s) => s.id === 'check')?.done).toBe(false)
+  expect(state().message).toContain('请重新检查')
+  expect(state().files).toBeNull()
+  expect(env.XINDONG_FAKE_STORED).toBe(stored)
+  // 同一份内容再来一次不重复刷新，换了工程就不再跟。
+  const { revision } = snap()
+  c.observe(raw)
+  expect(snap().revision).toBe(revision)
+  c.connect({ kind: 'disconnected', reason: 'not_running' })
+  expect(c.watching()).toEqual({ board: false })
+})
+test('摆元件时拖动不急着挑错，列出的问题挪回去就消失', async () => {
+  const s = setup()
+  const { state, pcb } = s
+  const drag = dragging(s)
+  await wait()
+  for (const _ of ['pour', 'route', 'place']) await pcb('undo')
+  await pcb('run')
+  const done = () => state().steps.find((v) => v.id === 'place')?.done
+  expect([state().step, done()]).toEqual(['place', true])
+  drag({ dy: -300 })
+  expect([done(), state().issues, state().message]).toEqual([false, [], ''])
+  expect((await pcb('check')).issues.length).toBeGreaterThan(0)
+  drag({ dy: 300 })
+  expect([done(), state().issues]).toEqual([true, []])
 })

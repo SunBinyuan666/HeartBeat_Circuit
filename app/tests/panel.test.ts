@@ -95,9 +95,9 @@ test('没有窗口立即断开，重开连接，未保存变橙，切换标题�
   const states: EdaStatus[] = []
   const watchStatus = vi
     .fn()
-    .mockResolvedValueOnce(data)
-    .mockResolvedValueOnce({ ...data, unsaved: true })
-    .mockResolvedValue(data)
+    .mockResolvedValueOnce({ state: data })
+    .mockResolvedValueOnce({ state: { ...data, unsaved: true } })
+    .mockResolvedValue({ state: data })
   const open = vi.fn(async () => ({ version: '4.1', adapter: { watchStatus } }))
   const tick = monitor(
     () => (title ? { id: 1, title } : null),
@@ -110,18 +110,18 @@ test('没有窗口立即断开，重开连接，未保存变橙，切换标题�
   await tick()
   expect(states.at(-1)).toMatchObject({ kind: 'connected', unsaved: false })
   await tick()
-  expect(watchStatus).toHaveBeenLastCalledWith(data)
+  expect(watchStatus).toHaveBeenLastCalledWith(data, undefined)
   expect(states.at(-1)).toMatchObject({ unsaved: true })
   title = 'B'
   await tick()
   expect(open).toHaveBeenLastCalledWith('B')
-  expect(watchStatus).toHaveBeenLastCalledWith(undefined)
+  expect(watchStatus).toHaveBeenLastCalledWith(undefined, undefined)
 })
 test('关闭重开时旧轮询作废且绝不并发', async () => {
   let visible = true
   const states: EdaStatus[] = []
-  const old = Promise.withResolvers<EditorStatus>()
-  const watchStatus = vi.fn().mockReturnValueOnce(old.promise).mockResolvedValue(data)
+  const old = Promise.withResolvers<{ state: EditorStatus }>()
+  const watchStatus = vi.fn().mockReturnValueOnce(old.promise).mockResolvedValue({ state: data })
   const tick = monitor(
     () => (visible ? { id: 1, title: 'A' } : null),
     (s) => states.push(s),
@@ -135,7 +135,7 @@ test('关闭重开时旧轮询作废且绝不并发', async () => {
   visible = true
   await tick()
   expect(watchStatus).toHaveBeenCalledTimes(1)
-  old.resolve({ ...data, unsaved: true })
+  old.resolve({ state: { ...data, unsaved: true } })
   await pending
   expect(states.at(-1)).toEqual({ kind: 'connecting' })
   await tick()

@@ -29,14 +29,14 @@ test('只读轮询跨分屏未保存状态，保存及关闭工程', async () =>
   const cli = createCli({command:'fake', run:async (_,args,code)=>{
     assert.doesNotMatch(code,/getNetlist/)
     const run = new Function('eda','__CLI__','return (async()=>{'+code+'})()')
-    const value = await run(eda,{args:JSON.parse(args[args.indexOf('--args')+1]!)})
+    const value = await run(eda,{args:{}})
     return {stdout:JSON.stringify({ok:true,value}),exitCode:0}
   }})
   const adapter = new EdaAdapter('1',cli)
-  const first = await adapter.watchStatus()
+  const {state:first} = await adapter.watchStatus()
   assert.deepEqual(first,{projectId:'a',projectName:'灯',documentType:1,pageName:'P1',unsaved:true,unsavedTabs:['PCB']})
-  assert.deepEqual(await adapter.watchStatus(first),{...first,unsaved:false,unsavedTabs:[]})
+  assert.deepEqual((await adapter.watchStatus(first)).state,{...first,unsaved:false,unsavedTabs:[]})
   assert.equal(reads,3)
   open = false
-  assert.deepEqual(await adapter.watchStatus(),{projectId:null,projectName:null,documentType:null,pageName:null,unsaved:false,unsavedTabs:[]})
+  assert.deepEqual((await adapter.watchStatus()).state,{projectId:null,projectName:null,documentType:null,pageName:null,unsaved:false,unsavedTabs:[]})
 })

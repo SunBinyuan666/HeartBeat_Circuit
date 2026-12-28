@@ -1,5 +1,7 @@
 import { EdaAdapter, type EditorStatus } from '../../../backend/src/eda/adapter.ts'
 import { doctor, sessionForTitle } from '../../../backend/src/eda/session.ts'
+import type { Watch } from '../../../backend/src/eda/watch.ts'
+import type { RawBoard } from '../../../backend/src/pcb/board.ts'
 import type { EdaStatus } from '../shared/types'
 
 export async function connect(title: string) {
@@ -23,6 +25,8 @@ export function monitor(
   now = Date.now,
   onSave = () => {},
   onAdapter?: (adapter: Connection['adapter']) => void,
+  watching?: () => Watch,
+  onBoard?: (raw: RawBoard) => void,
 ) {
   let key: string | undefined,
     generation = 0,
@@ -50,7 +54,7 @@ export function monitor(
       const client = connection ?? (await open(win.title))
       if (current !== generation) return
       connection = client
-      const data = await client.adapter.watchStatus(previous)
+      const { state: data, raw } = await client.adapter.watchStatus(previous, watching?.())
       if (current !== generation) return
       failures = 0
       const saved =
@@ -68,6 +72,7 @@ export function monitor(
         unsaved: data.unsaved,
         version: client.version,
       })
+      if (raw) onBoard?.(raw)
       if (saved) onSave()
     } catch (error) {
       if (current !== generation) return

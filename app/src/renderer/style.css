@@ -1596,6 +1596,7 @@ main:not([data-motion="full"]) .packet:nth-of-type(3) {
   stroke-width: 1.2;
   stroke-dasharray: 4 3;
   opacity: 0.85;
+  transition: d var(--lens) var(--move);
 }
 .pcb .rat.dim {
   opacity: 0.22;

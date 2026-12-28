@@ -498,6 +498,29 @@ const flows = {
     assert.equal(spots((await t.pcb()).board), spots(start), '撤销后元件没有回到原位')
     assert.deepEqual(await t.done(), ['board'])
     assert.equal(await place(), placed)
+
+    // 在嘉立创里拖动再转一下 D1，面板上的同一个元件滑过去，飞线跟着变，挪回来又对得上。
+    const where = async () => (await page.locator('.pcb [data-ref=D1] .shell').boundingBox()).y
+    const lines = () =>
+      page.locator('.pcb .rat').evaluateAll((all) => all.map((el) => getComputedStyle(el).d).join())
+    await page.waitForTimeout(700)
+    const [home, wires] = [await where(), await lines()]
+    await t.env({ XINDONG_FAKE_DRAG: JSON.stringify({ ref: 'D1', dy: -120, turn: 90 }) })
+    await until((s) => spots(s.lesson.pcb.board) !== placed, '面板没有跟着动')
+    const path = []
+    for (let i = 0; i < 12; i++) {
+      path.push(await where())
+      await page.waitForTimeout(40)
+    }
+    await page.waitForTimeout(300)
+    const end = await where()
+    assert.ok(end > home + 10, `D1 没有往下移 ${home} ${end}`)
+    assert.ok(new Set(path.map(Math.round)).size >= 4, `D1 是跳过去的 ${path}`)
+    assert.notEqual(await lines(), wires, '飞线没有跟着变')
+    assert.equal(await page.locator('.pcb .rat.fresh').count(), 0, '飞线是重新出现的')
+    await t.both('pcb-drag')
+    await t.env({ XINDONG_FAKE_DRAG: JSON.stringify({ ref: 'D1', dy: 120, turn: -90 }) })
+    await until((s) => spots(s.lesson.pcb.board) === placed, '没有跟着挪回来')
     await click('下一步')
 
     await t.pcbLook('pcb-route')

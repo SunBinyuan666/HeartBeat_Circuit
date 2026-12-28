@@ -12,6 +12,8 @@ export type Operation =
 export type Result = {raw:RawBoard;violations?:Violation[];files?:string[];url?:string;path?:string}
 export type Execute=(projectId:string,op:Operation,before?:RawBoard,signal?:AbortSignal)=>Promise<Result>
 
+export const find=`const list=await eda.dmt_Pcb.getAllPcbsInfo()
+const pcb=list.find(p=>p.name==='PCB1') ?? (list.length===1 && list[0])`
 const open=`
 const {projectId,op}=__CLI__.args
 const E=eda.dmt_EditorControl
@@ -19,8 +21,7 @@ async function project(){
   if((await eda.dmt_Project.getCurrentProjectInfo())?.uuid!==projectId) throw Error('工程已切换')
 }
 await project()
-const list=await eda.dmt_Pcb.getAllPcbsInfo()
-const pcb=list.find(p=>p.name==='PCB1') ?? (list.length===1 && list[0])
+${find}
 if(!pcb?.uuid || pcb.parentProjectUuid && pcb.parentProjectUuid!==projectId) throw Error('没找到当前工程的 PCB1')
 const tab=await E.openDocument(pcb.uuid)
 if(!tab || !await E.waitForDocumentReady(tab)) throw Error('打开 PCB1 超时')
@@ -33,7 +34,7 @@ async function ensure(){
 }
 await ensure()
 `
-const read=`
+export const read=`
 const id=p=>p.getState_PrimitiveId(), xy=p=>({x:p.getState_X(),y:p.getState_Y()})
 const all=async key=>(await eda['pcb_Primitive'+key].getAll()).sort((a,b)=>id(a).localeCompare(id(b)))
 const item=p=>({id:id(p),locked:p.getState_PrimitiveLock?.(),net:p.getState_Net?.()||'',layer:p.getState_Layer?.()})

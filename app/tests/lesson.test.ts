@@ -361,12 +361,14 @@ test('原理图、PCB 未保存标题消失触发保存，换工程和重连不�
     projectId = 'a',
     unsavedTabs = ['图', 'PCB']
   const watchStatus = async () => ({
-    projectId,
-    projectName: title,
-    pageName: null,
-    documentType: 3,
-    unsavedTabs,
-    unsaved: !!unsavedTabs.length,
+    state: {
+      projectId,
+      projectName: title,
+      pageName: null,
+      documentType: 3,
+      unsavedTabs,
+      unsaved: !!unsavedTabs.length,
+    },
   })
   const tick = monitor(
     () => ({ id: 1, title }),

@@ -228,6 +228,24 @@ export function fakePcb(env: NodeJS.ProcessEnv, read: () => RawCircuit) {
   }
   return {
     execute,
+    // 模拟用户在嘉立创里拖动或旋转一个元件，单位和嘉立创一样是 mil。
+    moved() {
+      const { ref, dx = 0, dy = 0, turn = 0 } = JSON.parse(env.XINDONG_FAKE_DRAG || '{}')
+      env.XINDONG_FAKE_DRAG = ''
+      const part = raw.parts.find((p) => p.ref === ref)
+      if (!part) return
+      const label = part.label ?? part
+      move(part, {
+        id: part.id,
+        ref,
+        x: part.x + dx,
+        y: part.y + dy,
+        rotation: part.rot + turn,
+        label: { x: label.x + dx, y: label.y + dy },
+      })
+      if (!raw.tracks.length) rats(raw)
+      return structuredClone(raw)
+    },
     get raw() {
       return raw
     },

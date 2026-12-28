@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import content from '../../../backend/content/lesson1-pcb.json'
 import type { BoardView, PcbState, PcbStep } from '../shared/types'
 import { Icon } from './icons'
@@ -97,8 +97,18 @@ export function pinNames(board: BoardView) {
 
 const idOf = (t: { x1: number; y1: number; x2: number; y2: number; net: string; layer?: number }) =>
   [t.net, t.layer, t.x1, t.y1, t.x2, t.y2].join()
+// 飞线按网络编号，元件移动时同一根线跟着伸缩，不是消失再出现。
+export function ratsOf(board: BoardView) {
+  const count = new Map<string, number>()
+  return board.rats.map((rat) => {
+    const n = (count.get(rat.net) ?? 0) + 1
+    count.set(rat.net, n)
+    return { rat, id: `rat ${rat.net} ${n}`.replaceAll(' ', '_') }
+  })
+}
 const idsOf = (board: BoardView) => [
-  ...[...board.tracks, ...board.rats].map(idOf),
+  ...board.tracks.map(idOf),
+  ...ratsOf(board).map((r) => r.id),
   ...board.pours.map((p) => `pour${p.layer}`),
 ]
 // 一个网络一个网络地走，每段从上一段的末端接着画。
@@ -153,8 +163,11 @@ export function PcbBoard({
   }, [ids])
   const [last, setLast] = useState(board)
   const [gone, setGone] = useState<BoardView['rats']>([])
+  // 已经布过线时，改动的走线直接换上，不重播一遍布线。
+  const [routed, setRouted] = useState(board.tracks.length > 0)
   if (last !== board) {
     setLast(board)
+    setRouted(last.tracks.length > 0)
     if (board.tracks.length > last.tracks.length) {
       const now = new Set(board.rats.map(idOf))
       setGone(last.rats.filter((r) => !now.has(idOf(r))))
@@ -163,7 +176,7 @@ export function PcbBoard({
   const { x, y, scale } = frame(board, focus)
   const spots = labels(board)
   const order = inOrder(board.tracks)
-  const delay = (i: number) => (i / Math.max(1, order.length)) * drawTime
+  const delay = (i: number) => (routed ? 0 : (i / Math.max(1, order.length)) * drawTime)
   const sides = ([2, 1] as const).filter((n) => layer === 'both' || (layer === 'top') === (n === 1))
   const dim = (on: boolean) => (active.length && !on ? ' dim' : '')
   const pads = board.parts.flatMap((p) => p.pads)
@@ -264,10 +277,10 @@ export function PcbBoard({
             style={{ animationDelay: `${delay(order.findLastIndex((o) => o.track.net === r.net))}ms` }}
           />
         ))}
-        {board.rats.map((r) => (
+        {ratsOf(board).map(({ rat: r, id }) => (
           <path
-            key={idOf(r)}
-            className={`rat${known.has(idOf(r)) ? '' : ' fresh'}${dim(touches(r))}`}
+            key={id}
+            className={`rat${known.has(id) ? '' : ' fresh'}${dim(touches(r))}`}
             d={`M${r.x1} ${r.y1}L${r.x2} ${r.y2}`}
           />
         ))}
@@ -312,6 +325,18 @@ function Chip({
   dim: string
   locate?: (ref: string) => void
 }) {
+  // 元件转了方向时，从原来的角度转过去。
+  const body = useRef<SVGGElement>(null)
+  const angle = useRef(p.rot)
+  useLayoutEffect(() => {
+    const turn = ((((p.rot - angle.current + 180) % 360) + 360) % 360) - 180
+    angle.current = p.rot
+    if (!turn || body.current?.closest('[data-motion="off"]')) return
+    body.current?.animate?.([{ transform: `rotate(${turn}deg)` }, { transform: 'none' }], {
+      duration: 500,
+      easing: 'cubic-bezier(0.65, 0, 0.35, 1)',
+    })
+  }, [p.rot])
   const [x1, y1, x2, y2] = p.box
   const box = { x: x1 - p.x, y: y1 - p.y, width: x2 - x1, height: y2 - y1 }
   const at = (x: number, y: number) => ({
@@ -323,25 +348,27 @@ function Chip({
       className={`chip ${p.role}${mark ? ' fault' : ''}${dim}`}
       style={{ transform: `translate(${p.x}px, ${p.y}px)` }}
     >
-      <rect className="shell" {...box} rx="0.3" />
-      {p.pads.map((q) =>
-        q.hole ? (
-          <g key={q.number}>
-            <circle className="pad" cx={q.x - p.x} cy={q.y - p.y} r={q.w / 2} />
-            <circle className="hole" cx={q.x - p.x} cy={q.y - p.y} r={q.hole / 2} />
-          </g>
-        ) : (
-          <rect
-            key={q.number}
-            className={q.net ? 'pad flat' : 'pad flat idle'}
-            x={q.x - p.x - q.w / 2}
-            y={q.y - p.y - q.h / 2}
-            width={q.w}
-            height={q.h}
-            rx="0.08"
-          />
-        ),
-      )}
+      <g ref={body}>
+        <rect className="shell" {...box} rx="0.3" />
+        {p.pads.map((q) =>
+          q.hole ? (
+            <g key={q.number}>
+              <circle className="pad" cx={q.x - p.x} cy={q.y - p.y} r={q.w / 2} />
+              <circle className="hole" cx={q.x - p.x} cy={q.y - p.y} r={q.hole / 2} />
+            </g>
+          ) : (
+            <rect
+              key={q.number}
+              className={q.net ? 'pad flat' : 'pad flat idle'}
+              x={q.x - p.x - q.w / 2}
+              y={q.y - p.y - q.h / 2}
+              width={q.w}
+              height={q.h}
+              rx="0.08"
+            />
+          ),
+        )}
+      </g>
       <text className="label" y="0.36em" style={at(...spot)}>
         {p.ref}
       </text>
