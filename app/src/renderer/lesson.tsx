@@ -351,7 +351,11 @@ export function Lesson({
     return (
       <div className="lesson" hidden={!visible}>
         <Start state={state} cancel={lesson.confirming ? () => send({ type: 'cancel' }) : undefined} />
-        {error && <p role="alert">{error}</p>}
+        {error && (
+          <p role="alert" className="foot">
+            {error}
+          </p>
+        )}
       </div>
     )
   }

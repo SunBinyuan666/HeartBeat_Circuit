@@ -515,7 +515,11 @@ export function controller<T extends UndoIds = Undo>(
       run.target = result.projectId
       opened()
     } catch {
-      if (job === run) finish('', '没能打开练习工程，请检查文档目录权限和嘉立创连接后重试。')
+      if (job === run)
+        finish(
+          '',
+          '没能打开练习工程。嘉立创卡住时先把它关掉，再试一次。还不行就检查文档目录能不能写入。',
+        )
     }
   }
   function begin(input: unknown) {
