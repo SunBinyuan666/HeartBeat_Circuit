@@ -1,7 +1,10 @@
 import type { Reason, Vendor } from '../../../backend/src/ai/provider.ts'
 import type { Kind, Reply, testXiaoxin } from '../../../backend/src/ai/xiaoxin.ts'
 import type { Command } from '../../../backend/src/lesson/protocol.ts'
+import type { PcbAction } from '../../../backend/src/pcb/types.ts'
 import type { controller } from '../main/lesson'
+
+export * from '../../../backend/src/pcb/types.ts'
 
 export type EdaStatus =
   | { kind: 'disconnected'; reason: 'not_running' | 'not_installed' | 'version' | 'error' }
@@ -11,6 +14,7 @@ export type EdaStatus =
       projectId: string | null
       project: string | null
       page: string | null
+      documentType?: number | null
       unsaved: boolean
       version: string
     }
@@ -50,6 +54,7 @@ export type Way = (typeof ways)[number]
 export const demoActions = ['pause', 'stop', 'undoLast', 'undoAll', 'allow', 'deny'] as const
 export type DemoAction = (typeof demoActions)[number]
 export type Panel = {
+  pcb: (action: PcbAction, revision: number) => void
   begin: (way: Way, target: 'current' | 'practice', revision: number) => void
   way: (way: Way, revision: number) => void
   demo: (action: DemoAction, revision: number) => void

@@ -16,6 +16,7 @@ import {
 import { type PinLayouts, planGoal } from '../../../backend/src/lesson/plan.ts'
 import { command, type Saved, saved } from '../../../backend/src/lesson/protocol.ts'
 import { type Goal, sketch } from '../../../backend/src/lesson/sketch.ts'
+import { pcbActions } from '../../../backend/src/pcb/types.ts'
 import { type Cache, runRules } from '../../../backend/src/rules.ts'
 import { type DemoAction, type EdaStatus, type Settings, type Way, ways } from '../shared/types'
 import {
@@ -28,13 +29,15 @@ import {
   replacement,
   type UndoIds,
 } from './demo'
+import { pcbLesson, type Request } from './pcb'
 
 const demoCommand = command.pick({ revision: true })
 const saveTip = '图还没保存，满意就按 Ctrl+S'
 const stopped = `已停止自动演示。${saveTip}`
 type Job = {
-  kind: 'demo' | 'auto' | 'undo' | 'opening'
+  kind: 'demo' | 'auto' | 'undo' | 'opening' | 'pcb'
   since: number
+  at?: number
   abort: AbortController
   stopping: '' | 'pause' | 'stop'
   drawing: ReturnType<typeof drawingInfo> | null
@@ -43,7 +46,9 @@ type Job = {
   session?: Session
 }
 type Asking =
-  { kind: 'write'; project: string } | { kind: 'replace'; refs: string[]; wires: number; title: string }
+  | { kind: 'pcb'; items: string }
+  | { kind: 'write'; project: string }
+  | { kind: 'replace'; refs: string[]; wires: number; title: string }
 type Course = Saved['state']
 type Session = { auto: boolean; before: Course; retryRound?: number }
 
@@ -110,6 +115,17 @@ export function controller<T extends UndoIds = Undo>(
   let checking = false
   let cache: Cache | undefined
   let circuit: Circuit | undefined
+  let board: ReturnType<typeof pcbLesson> | undefined
+  let pcbPaused = false
+  let documentType: number | null | undefined
+  let ownWay = data?.state.free || data?.pcb?.way === 'self'
+  function initBoard() {
+    if (!editor?.pcb || data?.state.step !== 8 || !matches()) return
+    data.pcb ??= { step: 'board', way: ownWay ? 'self' : 'together' }
+    if (data.pcb.way === 'auto') data.pcb.way = 'together'
+    board = pcbLesson(data.pcb, editor.pcb, data.projectId)
+    return board
+  }
   let diagram = sketch(undefined)
   let resolved: string[] = []
   let location: { message: string; ref?: string } | undefined
@@ -150,6 +166,7 @@ export function controller<T extends UndoIds = Undo>(
     return reduce(free, { type: 'guided' })
   }
   function resumeView() {
+    if (initBoard()) return void runPcb('resume')
     if (data?.state.step === 4 && matches()) void scan()
     else preview()
   }
@@ -195,7 +212,7 @@ export function controller<T extends UndoIds = Undo>(
   let notice = ''
   let job: Job | undefined
   let paused: Session | undefined
-  let question: { asking: Asking; session: Session; key?: string } | undefined
+  let question: { asking: Asking; session: Session; key?: string; pcb?: Request } | undefined
   let writable = false
   const layouts: PinLayouts = {}
   const history: {
@@ -210,7 +227,14 @@ export function controller<T extends UndoIds = Undo>(
     !job && !question && !paused && active && matches() && data && drawing(data.state)
   function material() {
     return !job && active && matches() && data
-      ? { projectId: data.projectId, state: data.state, circuit, conclusion, checking }
+      ? {
+          projectId: data.projectId,
+          state: data.state,
+          circuit,
+          conclusion,
+          checking,
+          ...(board && { pcb: board.state }),
+        }
       : null
   }
   function schedule() {
@@ -245,6 +269,19 @@ export function controller<T extends UndoIds = Undo>(
     return serial(() => focus([], page, true)).catch(() => ({ located: false }))
   }
   async function locate(key: string) {
+    if (key.startsWith('pcb:') && board && active && matches() && !job && !checking) {
+      const target = board,
+        ref = key.slice(4)
+      if (ref !== 'all' && !target.state.board?.parts.some((p) => p.ref === ref)) return
+      try {
+        await serial(() => target.locate(ref === 'all' ? [] : [ref]))
+        if (target === board) location = undefined
+      } catch {
+        if (target === board) location = { message: `没能定位，请在 PCB 页查找 ${ref}`, ref }
+      }
+      publish()
+      return
+    }
     if (!active || !matches() || !circuit || !focus || job || checking || data?.state.phase === 'check')
       return
     if (key === 'all') {
@@ -302,6 +339,7 @@ export function controller<T extends UndoIds = Undo>(
     return {
       nextCheckAt,
       lesson: {
+        pcb: board?.state ?? null,
         revision,
         courseId,
         checklist: current.free
@@ -315,8 +353,8 @@ export function controller<T extends UndoIds = Undo>(
         confirming,
         error: [error, scanError].filter(Boolean).join(' '),
         notice,
-        way,
-        paused: !!paused,
+        way: board?.progress.way ?? way,
+        paused: !!paused || pcbPaused,
         asking: question?.asking ?? null,
         busy: job && { kind: job.kind, since: job.since, stopping: job.stopping, drawing: job.drawing },
         undo:
@@ -336,8 +374,16 @@ export function controller<T extends UndoIds = Undo>(
   }
   function connect(status: EdaStatus) {
     const id = status.kind === 'connected' ? status.projectId : null
+    const previous = documentType
+    documentType = status.kind === 'connected' ? status.documentType : null
     projectName = status.kind === 'connected' ? (status.project ?? id ?? '') : ''
-    if (id === projectId) return
+    if (id === projectId) {
+      if (previous === 1 && documentType === 3 && board && !job && !question && !pcbPaused)
+        void runPcb('resume')
+      return
+    }
+    board = undefined
+    pcbPaused = false
     show()
     checking = false
     paused = question = undefined
@@ -430,6 +476,8 @@ export function controller<T extends UndoIds = Undo>(
     update(true)
   }
   function resetCourse(id: string, mode: Way) {
+    ownWay = mode === 'self'
+    board = undefined
     courseId++
     history.length = 0
     cache = undefined
@@ -492,6 +540,14 @@ export function controller<T extends UndoIds = Undo>(
     if (run.way === 'self') void enter('free')
   }
   function stop(action: 'stop' | 'pause', mode?: Way) {
+    if (job?.kind === 'pcb') {
+      job.stopping = action
+      job.way = mode
+      job.abort.abort()
+      revision++
+      publish()
+      return
+    }
     if (job?.kind === 'opening' && action === 'stop') return finish('已停止等待嘉立创。')
     if (job?.kind !== 'auto' || !job.session) return
     job.stopping = action
@@ -510,6 +566,13 @@ export function controller<T extends UndoIds = Undo>(
     const { way, ...rest } = input
     const mode = ways.find((w) => w === way)
     if (!mode || demoCommand.safeParse(rest).data?.revision !== revision) return
+    if (board && !question) {
+      if (job) return mode !== 'auto' ? stop('stop', mode) : undefined
+      pcbPaused = false
+      board.progress.way = mode
+      if (mode === 'auto') return void runPcb('auto')
+      return finish()
+    }
     if (job?.kind === 'auto') {
       if (mode !== 'auto') stop('stop', mode)
       return
@@ -648,6 +711,8 @@ export function controller<T extends UndoIds = Undo>(
       if (raw.projectId !== data.projectId) throw Error()
       history.splice(-entries.length)
       if (job !== run) return
+      board = undefined
+      delete data.pcb
       show(buildCircuit(raw))
       const restored = { ...before, ...answerHistory(data.state) }
       data.state = align(restored)
@@ -667,6 +732,13 @@ export function controller<T extends UndoIds = Undo>(
   function demo(action: DemoAction, input: unknown) {
     if (demoCommand.safeParse(input).data?.revision !== revision) return
     if (action === 'pause' || action === 'stop') {
+      if (action === 'stop' && board && (pcbPaused || question?.pcb)) {
+        pcbPaused = false
+        question = undefined
+        board.progress.way = 'together'
+        board.state.message = stopped
+        return finish(stopped)
+      }
       if (action === 'stop' && (paused || question)) {
         leaveAuto()
         paused = question = undefined
@@ -677,8 +749,14 @@ export function controller<T extends UndoIds = Undo>(
     if (job || checking || data?.state.phase === 'check' || !active || !data || !matches()) return
     if (question) {
       if (action !== 'allow' && action !== 'deny') return
-      const { session, key } = question
+      const { session, key, pcb } = question
       question = undefined
+      if (pcb && board) {
+        if (action === 'allow') return void runPcb(pcb, key)
+        if (board.progress.way === 'auto') board.progress.way = 'together'
+        board.state.message = '已停下，没有写入电路板。'
+        return finish(board.state.message)
+      }
       if (action === 'deny') return finish('已停下，这一步没有画。')
       writable = true
       return void runDemo(session, key)
@@ -722,7 +800,18 @@ export function controller<T extends UndoIds = Undo>(
         issues: [...result.issues, ...extra.issues],
       })
       checking = false
-      if (data.state.step === 8) void zoomAll()
+      if (data.state.step === 8) {
+        const target = initBoard()
+        if (target && job?.kind === 'auto') {
+          if (job.stopping) {
+            pcbPaused = job.stopping === 'pause'
+            target.progress.way = pcbPaused ? 'auto' : (job.way ?? 'together')
+            return finish(pcbPaused ? '已暂停自动画。' : stopped)
+          }
+          return void runPcb('auto')
+        }
+        void zoomAll()
+      }
       if (job?.kind === 'auto')
         return finish(
           data.state.step === 6 ? `整图检查发现问题，自动演示已停下，请逐项查看。${saveTip}` : saveTip,
@@ -738,6 +827,16 @@ export function controller<T extends UndoIds = Undo>(
     }
   }
   function tick() {
+    if (job?.kind === 'pcb' && now() - (job.at ?? job.since) >= 150000) {
+      if (board) {
+        board.state.working = null
+        board.state.failed = true
+        board.state.message = '嘉立创操作超时，无法确认结果，请检查电路板。'
+        if (board.progress.way === 'auto') board.progress.way = 'together'
+      }
+      generation++
+      return finish('', board?.state.message)
+    }
     if (job?.kind === 'opening') return opened()
     if (checking && now() >= deadline) return fail('检查超时，请再试一次。')
     if (data?.state.phase === 'check' && now() >= deadline) complete(generation, null, false)
@@ -758,6 +857,7 @@ export function controller<T extends UndoIds = Undo>(
       if (raw.projectId !== data.projectId || now() >= deadline) throw Error()
       show(buildCircuit(raw))
       data.state = reduce(data.state, { type }, diagram.goals)
+      ownWay = data.state.free
       conclusion = data.state.message
       checking = false
       update(true)
@@ -804,6 +904,7 @@ export function controller<T extends UndoIds = Undo>(
         if (data.state.step >= 4) data.state = { ...data.state, report: null, step: 4, message: '' }
         interrupted = undefined
         data = { ...data, projectId, projectName }
+        delete data.pcb
         preview()
         update(true)
       }
@@ -836,14 +937,106 @@ export function controller<T extends UndoIds = Undo>(
     scanError = notice = ''
     location = undefined
     data.state = next
+    if (next.step === 4 && ownWay) data.pcb = { step: 'board', way: 'self' }
     update(before !== drawing(next))
     if (next.step === 4) void scan()
     if (e.type === 'hint') return e
   }
   function save() {
     if (job || question || checking) return
+    if (board && !pcbPaused && documentType !== 1) return void runPcb('resume')
     if (data && (data.state.step >= 6 || data.state.phase === 'passed')) preview(true)
     else trigger()
   }
-  return { snapshot, material, locate, dispatch, begin, way, demo, connect, setInterval, tick, save }
+  async function runPcb(action: Request, allow?: string) {
+    if (!board || !data || !active || !matches()) return
+    const target = board,
+      owner = data
+    const run = startJob('pcb')
+    if (action === 'auto') target.progress.way = 'auto'
+    // 一口气做完整块板要好几次操作，超时按每次操作单独算。
+    const notify = () => {
+      run.at = now()
+      if (job === run) update()
+    }
+    const readGraph = async () => {
+      run.abort.signal.throwIfAborted()
+      const raw = await read()
+      run.abort.signal.throwIfAborted()
+      if (job !== run || raw.projectId !== owner.projectId) throw Error('工程已切换，请检查电路板。')
+      const graph = buildCircuit(raw)
+      show(graph)
+      return graph
+    }
+    try {
+      const ask = await serial(() => target.perform(action, readGraph, notify, run.abort.signal, allow))
+      if (job !== run) return
+      if (ask && !run.stopping)
+        question = {
+          asking: { kind: 'pcb', items: ask.items },
+          session: { before: owner.state, auto: action === 'auto' },
+          pcb: action,
+          key: ask.key,
+        }
+    } catch (e) {
+      if (job !== run) return
+      target.state.failed = true
+      target.state.message = isEdaTimeout(e)
+        ? '嘉立创操作超时，未能确认结果，请检查电路板。'
+        : e instanceof Error
+          ? e.message
+          : '操作失败，请检查电路板。'
+    }
+    if (job !== run) return
+    target.state.working = null
+    if (run.stopping) {
+      target.state.failed = false
+      pcbPaused = run.stopping === 'pause'
+      target.progress.way = pcbPaused ? 'auto' : (run.way ?? 'together')
+      target.state.message = `${pcbPaused ? '已暂停。' : '已停止。'}已发出的操作可能已写入，请核对板子。${saveTip}`
+    } else if (!question && action === 'auto' && target.progress.way === 'auto')
+      target.progress.way = 'together'
+    finish(target.state.message)
+  }
+  function pcb(input: unknown) {
+    if (
+      !board ||
+      job ||
+      question ||
+      checking ||
+      !input ||
+      typeof input !== 'object' ||
+      !('action' in input)
+    )
+      return
+    const { action, ...rest } = input
+    const op = pcbActions.find((a) => a === action)
+    if (!op || demoCommand.safeParse(rest).data?.revision !== revision) return
+    if (pcbPaused) {
+      pcbPaused = false
+      board.progress.way = 'together'
+    }
+    void runPcb(op)
+  }
+  function dispose() {
+    generation++
+    job?.abort.abort()
+    job = undefined
+    active = false
+  }
+  return {
+    snapshot,
+    material,
+    locate,
+    dispatch,
+    begin,
+    way,
+    demo,
+    connect,
+    setInterval,
+    tick,
+    save,
+    pcb,
+    dispose,
+  }
 }

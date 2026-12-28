@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer as ipc } from 'electron'
 import type { Panel, State } from '../shared/types'
 
 const api: Panel = {
+  pcb: (action, revision) => ipc.send('pcb', { action, revision }),
   begin: (way, target, revision) => ipc.send('begin', { way, target, revision }),
   way: (way, revision) => ipc.send('way', { way, revision }),
   ask: (text) => ipc.send('ask', text),

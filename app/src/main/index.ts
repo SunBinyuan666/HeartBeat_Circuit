@@ -51,7 +51,9 @@ async function launch() {
 function start() {
   const file = join(app.getPath('userData'), 'settings.json')
   const vault = keys(app.getPath('userData'), safeStorage)
-  let adapter: Partial<Pick<EdaAdapter, 'readCircuit' | 'runDrc' | 'draw' | 'undo' | 'locate'>> = {}
+  let adapter: Partial<Pick<EdaAdapter, 'readCircuit' | 'runDrc' | 'draw' | 'undo' | 'locate' | 'pcb'>> =
+    {}
+  const practicePaths = new Map<string, string>()
   const board = fake ? fakeEda() : undefined
   const store = storage(app.getPath('userData'))
   const course = board
@@ -84,7 +86,19 @@ function start() {
             const path = await createPractice(parent)
             console.info(`已新建练习工程 · ${basename(path, '.eprj3')}`)
             signal.throwIfAborted()
-            return openPractice(path)
+            const opened = await openPractice(path)
+            practicePaths.set(opened.projectId, path)
+            return opened
+          },
+          pcb: {
+            async execute(id, op, before, signal) {
+              if (!adapter.pcb) throw Error('嘉立创未连接')
+              const result = await adapter.pcb(id, op, before, signal)
+              if (op.kind === 'export') result.path = practicePaths.get(id) ?? result.path
+              return result
+            },
+            open: (url) => shell.openExternal(url),
+            reveal: (path) => shell.showItemInFolder(path),
           },
           async draw(projectId, plan) {
             if (!adapter.draw) throw Error('嘉立创未连接')
@@ -297,7 +311,7 @@ function start() {
       if (trusted(event, args)) run()
     })
   }
-  for (const name of ['begin', 'way'] as const) {
+  for (const name of ['begin', 'way', 'pcb'] as const) {
     ipcMain.on(name, (e, ...args) => {
       if (trusted(e, args, 1)) course[name](args[0])
     })
@@ -373,6 +387,7 @@ function start() {
   const timer = setInterval(tick, 100)
   app.once('before-quit', talk.dispose)
   win.on('closed', () => {
+    course.dispose()
     clearInterval(timer)
     talk.dispose()
   })

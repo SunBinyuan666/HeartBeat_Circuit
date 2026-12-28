@@ -8,7 +8,7 @@ export type Plan = {pageId?:string;parts:PlanPart[];wires:{points:number[][];net
 type Page = RawCircuit['pages'][number]
 type Point = {x:number;y:number}
 
-const devices = {
+export const devices = {
   U1:['C8734',550,420,'STM32F103C8T6',null],
   C1:['C14663',150,150,'CC0603KRX7R9BB104','100nF'],
   C6:['C14663',200,620,'CC0603KRX7R9BB104','100nF'],

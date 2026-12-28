@@ -111,7 +111,15 @@ return {
 }
 `
 
-export const drc = current + `
+export const drc = `
+const original=await eda.dmt_SelectControl.getCurrentDocumentInfo()
+if(original?.documentType===3){
+  const page=(await eda.dmt_Schematic.getAllSchematicPagesInfo())[0]
+  const tab=await eda.dmt_EditorControl.openDocument(page.uuid)
+  if(!tab || !await eda.dmt_EditorControl.waitForDocumentReady(tab)) throw Error('打开原理图失败')
+  await eda.dmt_EditorControl.activateDocument(tab)
+}
+` + current + `
 const rows = await eda.sch_Drc.check(true,false,true)
 const parts = await eda.sch_PrimitiveComponent.getAll(undefined,true)
 const names = new Map(parts.map(p => [p.getState_PrimitiveId(),p.getState_Designator()]))
@@ -276,7 +284,7 @@ async function readPages(projectId) {
       else if (e.type === 'Component') {
         const c = unwrap(await eda.sch_SourcePrimitiveComponent.get({...ctx,primitiveId}))
         const p = c.properties ?? {}
-        page.parts.push({primitiveId,designator:c.designator || null,
+        page.parts.push({primitiveId,designator:c.designator || null,lcsc:p['Supplier Part'] || undefined,
           name:p['Manufacturer Part'] || c.subPartName || null, value:p.Value || null,
           // LED 的型号名里常常没有 LED 字样，元件库的发光参数更可靠。
           led:!!p['Illumination Color'] || /发光|LED/i.test([p.Description,p['LCSC Part Name']].join(' ')),
@@ -314,6 +322,7 @@ async function selectPage(pageId,wait=true) {
   if (doc?.uuid!==pageId || doc.documentType!==1) {
     const tab = await eda.dmt_EditorControl.openDocument(pageId)
     if (!tab || !(await eda.dmt_EditorControl.waitForDocumentReady(tab))) throw Error('打开原理图失败')
+    await eda.dmt_EditorControl.activateDocument?.(tab)
   }
   await ensure(pageId,wait)
   return pageId

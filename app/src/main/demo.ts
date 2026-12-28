@@ -3,8 +3,10 @@ import { buildCircuit, type RawCircuit } from '../../../backend/src/circuit.ts'
 import { lesson } from '../../../backend/src/lesson/content.ts'
 import { checkGoal } from '../../../backend/src/lesson/goals.ts'
 import type { PinLayouts, Plan } from '../../../backend/src/lesson/plan.ts'
+import type { PcbEditor } from './pcb'
 
 export type DemoEditor<T> = {
+  pcb?: PcbEditor
   practice: (signal: AbortSignal) => Promise<{ projectId: string }>
   draw: (projectId: string, plan: Plan) => Promise<{ raw: RawCircuit; undo: T }>
   undo: (items: T[]) => Promise<{ raw: RawCircuit; kept: number }>

@@ -1496,3 +1496,402 @@ main:not([data-motion="full"]) .packet:nth-of-type(3) {
     opacity: 0.55;
   }
 }
+
+/* 电路板。坐标是毫米，镜头负责放大，细线和文字按屏幕大小画 */
+.pcb {
+  --top: #ee7f6b;
+  --bottom: #74a9f7;
+  --board: color-mix(in srgb, var(--ok) 13%, var(--bg));
+  --hole: var(--bg);
+  overflow: hidden;
+  text-anchor: middle;
+  fill: none;
+  stroke: none;
+}
+[data-theme="light"] .pcb {
+  --top: #b8432f;
+  --bottom: #2f62b8;
+  --board: color-mix(in srgb, var(--ok) 10%, var(--surface));
+  --hole: var(--surface);
+}
+.pcb :is(.substrate, .shell, .hole, .rat) {
+  vector-effect: non-scaling-stroke;
+}
+.pcb .substrate {
+  fill: var(--board);
+  stroke: var(--copper);
+  stroke-width: 2;
+}
+.pcb .pour > rect {
+  fill: var(--ok);
+  opacity: 0.17;
+}
+.pcb.show-top .pour > rect {
+  fill: var(--top);
+  opacity: 0.28;
+}
+.pcb.show-bottom .pour > rect {
+  fill: var(--bottom);
+  opacity: 0.28;
+}
+.pcb mask {
+  fill: #000;
+}
+.pcb .copper {
+  stroke-linecap: round;
+}
+.pcb .copper.l1 {
+  stroke: var(--top);
+}
+.pcb .copper.l2 {
+  stroke: var(--bottom);
+}
+.pcb .chip {
+  transition:
+    transform var(--lens) var(--move),
+    opacity var(--panel) var(--enter);
+}
+.pcb :is(.label, .mark) {
+  transition: transform var(--lens) var(--move);
+}
+.pcb .chip.dim {
+  opacity: 0.38;
+}
+.pcb .shell {
+  fill: color-mix(in srgb, var(--raised) 60%, transparent);
+  stroke: var(--ink);
+  stroke-width: 1.2;
+}
+.pcb .pad {
+  fill: var(--copper);
+}
+.pcb .pad.idle {
+  opacity: 0.4;
+}
+/* 看背面时，贴在正面的元件只留个轮廓 */
+.pcb.show-bottom .shell {
+  fill: none;
+  stroke-dasharray: 3 3;
+  opacity: 0.6;
+}
+.pcb.show-bottom .pad.flat {
+  opacity: 0.12;
+}
+.pcb .fault .shell {
+  stroke: var(--warn);
+  stroke-width: 2.4;
+}
+.pcb .hole {
+  fill: var(--hole);
+  stroke: var(--ghost);
+  stroke-width: 1;
+}
+.pcb .via {
+  fill: var(--hole);
+  stroke: var(--copper);
+  stroke-width: 0.18;
+}
+.pcb .rat {
+  stroke: var(--muted);
+  stroke-width: 1.2;
+  stroke-dasharray: 4 3;
+  opacity: 0.85;
+}
+.pcb .rat.dim {
+  opacity: 0.22;
+}
+.why-board .rat {
+  stroke: var(--copper);
+  stroke-width: 1.6;
+  opacity: 1;
+}
+.pcb .rat.gone {
+  opacity: 0;
+}
+.pcb text {
+  font-size: 11px;
+  font-weight: 600;
+  fill: var(--ink);
+  pointer-events: none;
+}
+.pcb .label {
+  paint-order: stroke;
+  stroke: var(--board);
+  stroke-width: 3;
+  stroke-linejoin: round;
+}
+.pcb .label.pin {
+  font-size: 9px;
+}
+[data-expanded] .pcb :is(text, .label.pin) {
+  font-size: 8px;
+}
+[data-expanded] .pcb .mark circle {
+  r: 6px;
+}
+.pcb .mark {
+  pointer-events: none;
+}
+.pcb .mark circle {
+  fill: var(--warn);
+}
+.pcb .mark text {
+  font-weight: 700;
+  fill: var(--bg);
+}
+.pcb .slot {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  padding: 0;
+  background: transparent;
+  border-radius: 0;
+}
+.pcb .slot:is(:hover, :focus-visible) {
+  background: color-mix(in srgb, var(--copper) 26%, transparent);
+}
+.pcb .slot:focus-visible {
+  outline: 0.25px solid var(--copper);
+  outline-offset: -0.25px;
+}
+main:not([data-motion="off"]) .pcb {
+  animation: fade var(--panel) var(--enter) backwards;
+  .copper .fresh {
+    animation: grow 240ms var(--enter) backwards;
+  }
+  .pour.fresh {
+    animation: fade 700ms var(--enter) backwards;
+  }
+  .rat.fresh {
+    animation: fade var(--panel) var(--enter) 420ms backwards;
+  }
+  .rat.gone {
+    animation: leave var(--panel) var(--enter) backwards;
+  }
+}
+@keyframes fade {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes grow {
+  from {
+    transform: scale(0);
+  }
+}
+@keyframes leave {
+  from {
+    opacity: 0.85;
+  }
+}
+
+/* 电路板下面留一条，放切换按钮和当前进度 */
+.stage-bar {
+  position: absolute;
+  right: var(--s2);
+  bottom: var(--s2);
+  left: var(--s2);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+  pointer-events: none;
+}
+.stage-bar > * {
+  pointer-events: auto;
+}
+.stage-bar > button {
+  min-height: 36px;
+  font-size: 13px;
+}
+.stage.barred .layer:first-child {
+  bottom: 52px;
+}
+.stage.barred .corner {
+  display: none;
+}
+.barred .tag {
+  position: static;
+  display: flex;
+  gap: var(--s2);
+}
+.stage:not(.barred) .stage-bar:has(.tag) {
+  top: var(--s2);
+  bottom: auto;
+}
+.stage:not(.barred) .tag {
+  position: static;
+}
+
+.scene .trace {
+  stroke: color-mix(in srgb, var(--copper) 45%, var(--bg));
+}
+.scene .ring-pad {
+  fill: var(--copper);
+  stroke: none;
+}
+.scene .drill {
+  fill: var(--bg);
+  stroke: none;
+}
+.scene .plane {
+  stroke: var(--ghost);
+  stroke-dasharray: 4 5;
+}
+.scene .plane.on {
+  fill: color-mix(in srgb, var(--copper) 16%, transparent);
+  stroke: var(--copper);
+  stroke-dasharray: none;
+}
+.scene .wire.back {
+  opacity: 0.35;
+}
+[data-expanded] .layer > .scene {
+  max-width: 620px;
+  margin: auto;
+}
+
+/* 电路板的问题、检查结果和下单 */
+.actions > .wide {
+  flex: 1;
+}
+.issues,
+.passed,
+.confirm,
+.order ul {
+  display: grid;
+  list-style: none;
+}
+.issues li {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s2);
+}
+.issues li:last-child {
+  border-bottom: 0;
+}
+.issues li > div {
+  flex: 1;
+  min-width: 0;
+}
+.issues p {
+  font-size: 13px;
+  color: var(--muted);
+}
+.issues .square {
+  min-height: 36px;
+  width: 36px;
+}
+.number {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  margin-top: 1px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--bg);
+  background: var(--warn);
+  border-radius: 50%;
+}
+.aside {
+  font-size: 13px;
+  color: var(--muted);
+}
+.passed {
+  font-size: 13px;
+  line-height: 1.5;
+}
+.passed li {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+}
+.passed span {
+  flex: 1;
+  color: var(--muted);
+}
+.passed .icon {
+  color: var(--ok);
+}
+.order {
+  display: grid;
+  gap: var(--s2);
+}
+.order li {
+  display: grid;
+  grid-template-columns: 76px 1fr;
+  gap: var(--s2);
+  align-items: baseline;
+}
+.order .ready {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px var(--s3);
+}
+.order .ready li {
+  display: flex;
+  gap: var(--s1);
+  align-items: center;
+}
+.ready .icon {
+  color: var(--ok);
+}
+.fill {
+  padding: var(--s2) var(--s3);
+  background: var(--raised);
+  border-radius: var(--r2);
+}
+.fill h2 {
+  font-size: 13px;
+}
+.fill dl {
+  grid-template-columns: auto 1fr auto auto;
+}
+.order ol {
+  padding-left: 1.4em;
+}
+.order ol li {
+  display: list-item;
+}
+.order summary {
+  min-height: 32px;
+  line-height: 32px;
+  color: var(--copper);
+  cursor: pointer;
+}
+.actions > .route {
+  display: grid;
+  flex: 1 1 0;
+  gap: 0;
+  min-width: 0;
+  padding: 6px var(--s2);
+  background: color-mix(in srgb, var(--copper) 20%, var(--surface));
+  border: 1px solid var(--copper);
+}
+.actions > .route:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--copper) 32%, var(--surface));
+}
+.confirm {
+  gap: var(--s2);
+  counter-reset: step;
+}
+.confirm li {
+  display: flex;
+  gap: var(--s2);
+  counter-increment: step;
+}
+.confirm li::before {
+  content: counter(step);
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin-top: 1px;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 20px;
+  text-align: center;
+  background: var(--raised);
+  border-radius: 50%;
+}

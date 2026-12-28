@@ -14,7 +14,7 @@ export async function connect(title: string) {
 type Connection = {
   version: string
   adapter: Pick<EdaAdapter, 'watchStatus'> &
-    Partial<Pick<EdaAdapter, 'readCircuit' | 'runDrc' | 'draw' | 'undo' | 'locate'>>
+    Partial<Pick<EdaAdapter, 'readCircuit' | 'runDrc' | 'draw' | 'undo' | 'locate' | 'pcb'>>
 }
 export function monitor(
   getWindow: () => { id: number; title: string } | null,
@@ -34,11 +34,13 @@ export function monitor(
     const win = getWindow()
     const next = win ? `${win.id} ${win.title}` : ''
     if (next !== key) {
+      const sameWindow = win && key?.startsWith(`${win.id} `) && previous?.projectId
       key = next
       generation++
       failures = retryAt = 0
       previous = connection = undefined
-      publish(win ? { kind: 'connecting' } : { kind: 'disconnected', reason: 'not_running' })
+      if (!sameWindow)
+        publish(win ? { kind: 'connecting' } : { kind: 'disconnected', reason: 'not_running' })
     }
     if (!win || busy || now() < retryAt) return
     // 旧请求退出后才能开始下一次轮询，期间仍响应窗口关闭。
@@ -62,6 +64,7 @@ export function monitor(
         projectId: data.projectId,
         project: data.projectName,
         page: data.pageName,
+        documentType: data.documentType,
         unsaved: data.unsaved,
         version: client.version,
       })

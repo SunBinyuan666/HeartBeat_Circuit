@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import electron from 'electron'
 import { _electron } from 'playwright-core'
 import content from '../../backend/content/lesson1.json' with { type: 'json' }
+import pcbContent from '../../backend/content/lesson1-pcb.json' with { type: 'json' }
 import fixture from '../../backend/tests/fixtures/blink-circuit.json' with { type: 'json' }
 
 // 全程使用模拟的嘉立创和模拟的 AI，不碰真实工程。几条流程各开一个程序，同时跑。
@@ -19,6 +20,9 @@ const only = (...refs) => {
   p.wires = p.wires.filter((w) => w.points.some((q) => pins.has(q.join(','))))
   return raw
 }
+
+// 参考板比第一课多 C4、C5，这里只留课程的 10 个元件。
+const lamp = only('U1', 'C1', 'C2', 'C3', 'C6', 'R1', 'R2', 'D1', 'SW1', 'J2')
 
 async function open(data, extra = {}) {
   const app = await _electron.launch({
@@ -36,6 +40,14 @@ async function open(data, extra = {}) {
       XINDONG_FAKE_LOCATE_ERROR: '',
       XINDONG_FAKE_MANUAL: '',
       XINDONG_FAKE_VIEW: '',
+      XINDONG_FAKE_PCB_NONEMPTY: '',
+      XINDONG_FAKE_PCB_ROUTE_FAIL: '',
+      XINDONG_FAKE_PCB_DRC: '',
+      XINDONG_FAKE_ORDER_UNDEFINED: '',
+      XINDONG_FAKE_EXPORT: '',
+      XINDONG_FAKE_ORDER_CN: '',
+      XINDONG_FAKE_EXTERNAL: '',
+      XINDONG_FAKE_FOLDER: '',
       XINDONG_SLOW_READ: '0',
       XINDONG_USER_DATA: data,
       XINDONG_FAKE_STATUS: 'green',
@@ -62,10 +74,10 @@ async function open(data, extra = {}) {
       JSON.parse((await t.get('XINDONG_FAKE_CIRCUIT')) || '{"pages":[{"parts":[]}]}').pages[0],
     circuit: (raw, drc = []) =>
       t.env({ XINDONG_FAKE_CIRCUIT: JSON.stringify(raw), XINDONG_FAKE_DRC: JSON.stringify(drc) }),
-    async until(check, message) {
+    async until(check, message, limit = 15000) {
       const at = Date.now()
       while (!(await check(await t.read()))) {
-        assert.ok(Date.now() - at < 15000, `${message} ${JSON.stringify((await t.read()).lesson.error)}`)
+        assert.ok(Date.now() - at < limit, `${message} ${JSON.stringify((await t.read()).lesson.error)}`)
         await page.waitForTimeout(40)
       }
     },
@@ -106,6 +118,41 @@ async function open(data, extra = {}) {
         await t.look(`${name}-${theme}`)
       }
     },
+    // 电路板的每个画面都要看得见主按钮。寄到哪里是并列的两个选择，没有主次。
+    async pcbLook(name) {
+      await t.both(name)
+      const main = page.locator('.foot').locator('button.primary, button.route')
+      assert.ok(await main.first().isVisible(), `${name} 没有主按钮`)
+    },
+    pcb: async () => (await t.read()).lesson.pcb,
+    issue: async () =>
+      page
+        .locator('.dock')
+        .getByText((await t.pcb()).issues[0].title)
+        .first()
+        .waitFor(),
+    // 没做成的时候小芯不能笑。
+    sad: () => page.locator('.dock .face.sad').waitFor(),
+    done: async () => (await t.pcb()).steps.filter((s) => s.done).map((s) => s.id),
+    // 导出、上传资料、打开网页、打开文件夹，没点过就都是空的。
+    calls: () =>
+      Promise.all(['EXPORT', 'ORDER_CN', 'EXTERNAL', 'FOLDER'].map((n) => t.get(`XINDONG_FAKE_${n}`))),
+    // 图已经画好，走到整图检查通过。
+    async drawnBoard() {
+      await t.save({ ai: 'off' })
+      await page.getByText('我自己画', { exact: true }).click()
+      await t.click('看看方案')
+      await page.getByText('当前工程').click()
+      await t.click('开始画')
+      await t.click('检查整张图')
+      await t.text('点灯板画完了，检查通过')
+    },
+    async made(step) {
+      await t.until(
+        (s) => !s.lesson.busy && s.lesson.pcb.steps.find((v) => v.id === step).done,
+        `${step} 没有做完`,
+      )
+    },
     async close() {
       assert.deepEqual(errors, [])
       await app.close()
@@ -114,11 +161,12 @@ async function open(data, extra = {}) {
   return t
 }
 
+const none = ['', '', '', '']
 const flows = {
-  // 核心回归：AI 帮我画，一题不答也能画完并通过检查，嘉立创的视野跟着走。
+  // 核心回归：AI 帮我画，一题不答也能从白纸做到能下单的电路板，嘉立创的视野跟着走。
   async auto(data) {
     const t = await open(data, { XINDONG_FAKE_DRAW_MS: '350' })
-    const { page, click, text, until } = t
+    const { page, button, click, text, until } = t
     await t.save({ ai: 'off' })
     await t.both('start')
     await page.getByLabel('想做什么板').fill('ESP32 点灯')
@@ -141,24 +189,53 @@ const flows = {
 
     await click('开始画')
     const views = new Set()
+    const groups = new Map()
     let paused = false
-    await until(async (s) => {
-      const { busy, current } = s.lesson
-      assert.equal(await page.locator('.part-card').count(), 0, '自动画图时不弹题')
-      if (busy?.drawing) views.add(await t.get('XINDONG_FAKE_VIEW'))
-      if (!paused && current?.round?.goal === 'led' && busy?.drawing) {
-        paused = true
-        await page.locator('.tag').waitFor()
-        await t.look('drawing-dark')
-        await click('暂停')
-        await until((v) => v.lesson.paused, '没有暂停')
-        await t.both('paused')
-        await click('继续画')
-      }
-      return current?.finished
-    }, '没有画完')
+    let halted = false
+    await until(
+      async (s) => {
+        const { busy, current } = s.lesson
+        assert.equal(await page.locator('.part-card').count(), 0, '自动画图时不弹题')
+        if (busy?.drawing) views.add(await t.get('XINDONG_FAKE_VIEW'))
+        if (!paused && current?.round?.goal === 'led' && busy?.drawing) {
+          paused = true
+          await page.locator('.tag').waitFor()
+          await t.look('drawing-dark')
+          await click('暂停')
+          await until((v) => v.lesson.paused, '没有暂停')
+          await t.both('paused')
+          await click('继续画')
+        }
+        const { pcb } = s.lesson
+        if (pcb?.working?.group) groups.set(pcb.working.group, await t.get('XINDONG_FAKE_VIEW'))
+        if (!halted && pcb?.working?.group === 'reset') {
+          halted = true
+          await click('暂停')
+          await until((v) => v.lesson.paused && !v.lesson.busy, '做电路板时没有暂停')
+          await t.pcbLook('pcb-paused')
+          await button('撤销「摆元件」').waitFor()
+          assert.equal(await page.getByRole('button', { name: /^撤销/ }).count(), 1, '暂停时能撤原理图')
+          await click('继续画')
+        }
+        return current?.finished && pcb?.step === 'order' && !busy
+      },
+      '没有做完',
+      40000,
+    )
     assert.ok(paused && views.size >= 6, `嘉立创视野只变了 ${views.size} 次`)
+    assert.ok(halted && groups.size === 6, `只摆了 ${[...groups.keys()]}`)
+    assert.ok(new Set(groups.values()).size >= 5, '摆元件时视野没有跟着走')
     const done = await t.read()
+    assert.deepEqual(await t.done(), ['board', 'place', 'route', 'pour', 'check'])
+    assert.equal(done.lesson.pcb.files, null)
+    assert.equal(done.lesson.pcb.ordered, null)
+    assert.deepEqual(await t.calls(), none, '没点就导出或下单了')
+    await button('生成生产文件').waitFor()
+    await t.pcbLook('pcb-auto')
+    await button('撤销「铺铜」').waitFor()
+    assert.equal(await page.getByRole('button', { name: /^撤销/ }).count(), 1, '下单页能撤原理图')
+    assert.deepEqual(await t.calls(), none, '停着的时候导出或下单了')
+    await click('看原理图')
     assert.equal(done.lesson.report.issues.length, 0)
     assert.ok(done.lesson.current.quizzes.every((q) => !q.answered))
     assert.equal((await t.drawn()).parts.length, 10)
@@ -181,12 +258,27 @@ const flows = {
       await click(i === total - 1 ? '学完了' : '下一题')
     }
     assert.ok((await t.read()).lesson.archive.mistakes.length > 0)
-    await click('看学习档案')
+    await page
+      .locator('.dock')
+      .getByRole('button', { name: /学习档案$/ })
+      .click()
     await text('答错过的题')
     await t.both('archive')
     await page.getByRole('tab', { name: '检查报告' }).click()
     await text('0 处问题')
     await click('返回')
+    // 板子上有东西时只能撤电路板，撤空了才轮到原理图。
+    const all = page.getByRole('button', { name: /^撤销刚才自动画的全部/ })
+    assert.equal(await all.count(), 0, '板子还在就能撤原理图')
+    for (let last = await t.pcb(); last.undo; last = await t.pcb()) {
+      const { step } = last.undo
+      await click(`撤销「${pcbContent.steps[step].title}」`)
+      await until((s) => !s.lesson.busy && s.lesson.pcb.undo?.step !== step, `${step} 没有撤销`)
+      assert.ok((await t.read()).lesson.current.finished, '撤电路板时动了原理图')
+    }
+    assert.equal((await t.pcb()).board.parts.length, 0, '电路板没有撤空')
+    assert.equal(await all.count(), 0, '电路板页上出现了撤原理图')
+    await click('看原理图')
     await click(`撤销刚才自动画的全部 ${(await t.read()).lesson.undo.count} 步`)
     await until((s) => s.lesson.current && !s.lesson.current.finished && !s.lesson.busy, '没有撤销')
     await t.close()
@@ -348,6 +440,311 @@ const flows = {
     await t.close()
   },
 
+  // 一起做电路板：六步逐个做，能撤销重做，下单前要再确认。
+  async board(data) {
+    const t = await open(data, {
+      XINDONG_FAKE_CIRCUIT: JSON.stringify(lamp),
+      XINDONG_FAKE_PCB_MS: '300',
+    })
+    const { page, button, click, text, until } = t
+    await t.drawnBoard()
+    await click('接着做成电路板')
+    await click('一起画')
+    await until((s) => s.lesson.way === 'together' && !s.lesson.busy, '没有切到一起画')
+    await t.pcbLook('pcb-board')
+    assert.equal((await t.pcb()).board?.parts.length ?? 0, 0, '没点就开始写了')
+    await click('帮我做这步')
+    await t.made('board')
+    const start = (await t.pcb()).board
+    assert.equal(start.parts.length, 10)
+    assert.equal(start.holes.length, 4)
+    assert.ok(start.outline && start.rats.length > 0)
+    await click('下一步')
+
+    await button('帮我做这步').waitFor()
+    await t.pcbLook('pcb-place')
+    await click('为什么这样做')
+    await page.getByLabel('拖动电容的距离').fill('12')
+    await page.locator('.stage .signal.bad').waitFor()
+    await t.pcbLook('pcb-why')
+    await click('明白了')
+    // 逐组摆放：每组报出位号，面板上的元件和嘉立创的视野一起动。
+    const spots = (b) => JSON.stringify(b.parts.map((p) => [p.ref, p.x, p.y, p.rot]))
+    async function place() {
+      const seen = new Map()
+      const moved = new Set()
+      await click('帮我做这步')
+      await until(async (s) => {
+        const { busy, pcb } = s.lesson
+        if (pcb.working?.group) {
+          seen.set(pcb.working.group, pcb.working.refs)
+          moved.add(spots(pcb.board))
+        }
+        return !busy && pcb.steps[1].done
+      }, '没有摆完')
+      assert.deepEqual([...seen.keys()], ['mcu', 'decoupling', 'swd', 'reset', 'led', 'boot0'])
+      assert.equal([...seen.values()].flat().length, 10)
+      assert.ok(moved.size >= 5, `摆放过程只看到 ${moved.size} 个画面`)
+      return spots((await t.pcb()).board)
+    }
+    const placed = await place()
+    await click('撤销「摆元件」')
+    await until((s) => !s.lesson.busy && !s.lesson.pcb.steps[1].done, '没有撤销')
+    assert.equal(spots((await t.pcb()).board), spots(start), '撤销后元件没有回到原位')
+    assert.deepEqual(await t.done(), ['board'])
+    assert.equal(await place(), placed)
+    await click('下一步')
+
+    await t.pcbLook('pcb-route')
+    await click('帮我做这步')
+    await t.made('route')
+    const { board } = await t.pcb()
+    assert.ok(board.tracks.length > 0 && board.rats.length === 0)
+    await page.getByRole('button', { name: '背面', exact: true }).click()
+    await page.locator('.pcb .copper.l1:not(.off)').waitFor({ state: 'detached' })
+    await page.getByRole('button', { name: '两面', exact: true }).click()
+    await click('下一步')
+    await t.pcbLook('pcb-pour')
+    await click('帮我做这步')
+    await t.made('pour')
+    assert.deepEqual((await t.pcb()).board.pours.map((p) => `${p.net}${p.layer}`).sort(), [
+      'GND1',
+      'GND2',
+    ])
+    await click('下一步')
+    await button('开始检查').waitFor()
+    await t.pcbLook('pcb-check')
+    await click('开始检查')
+    await t.made('check')
+    const { measures } = await t.pcb()
+    assert.equal(measures.decoupling.length, 3)
+    assert.ok(measures.decoupling.every((d) => d.mm <= 3) && measures.power >= 0.5)
+    await text('去耦电容离电源脚')
+    await t.pcbLook('pcb-passed')
+    await click('去下单')
+
+    assert.deepEqual(await t.calls(), none)
+    await click('生成生产文件')
+    await button('寄到国内').waitFor()
+    const files = await page.locator('.order > ul li').allInnerTexts()
+    assert.deepEqual(
+      files.map((v) => v.trim()),
+      ['Gerber.zip', 'BOM.csv', '坐标.csv'],
+    )
+    assert.deepEqual((await t.calls()).slice(1), none.slice(1), '导出时就下单了')
+    await t.pcbLook('pcb-order')
+    for (const [where, says] of [
+      ['寄到国内', '传到嘉立创'],
+      ['寄到海外', 'JLCPCB'],
+    ]) {
+      await click(where)
+      await text(says)
+      await t.pcbLook(where === '寄到国内' ? 'pcb-cn' : 'pcb-global')
+      assert.deepEqual((await t.calls()).slice(1), none.slice(1), `${where}没确认就触发了`)
+      await click('再想想')
+      await button(where).waitFor()
+      assert.deepEqual((await t.calls()).slice(1), none.slice(1), `${where}取消后仍触发了`)
+    }
+    await click('寄到海外')
+    await click('打开下单网页')
+    await until((s) => s.lesson.pcb.ordered === 'global' && !s.lesson.busy, '没有打开海外下单')
+    const [, uploaded, url, folder] = await t.calls()
+    assert.equal(uploaded, '', '寄到海外不该上传资料')
+    assert.equal(url, 'https://cart.jlcpcb.com/quote')
+    assert.match(folder, /Gerber\.zip$/)
+    await t.pcbLook('pcb-ordered')
+    await click('寄到国内')
+    await click('打开下单网页')
+    await until((s) => s.lesson.pcb.ordered === 'cn' && !s.lesson.busy, '没有打开国内下单')
+    assert.equal(new URL(await t.get('XINDONG_FAKE_EXTERNAL')).hostname, 'www.jlc.com')
+    await t.pcbLook('pcb-ordered-cn')
+    await t.close()
+  },
+
+  // 自己做电路板：只检查不代做，点了「帮我做这步」才动手。
+  async mine(data) {
+    const t = await open(data, { XINDONG_FAKE_CIRCUIT: JSON.stringify(lamp) })
+    const { page, button, click, until } = t
+    await t.drawnBoard()
+    await click('接着做成电路板')
+    const check = async () => {
+      await click('帮我看看')
+      await until((s) => !s.lesson.busy && s.lesson.pcb.issues.length > 0, '没有指出问题')
+      await t.issue()
+    }
+    const help = async (step) => {
+      await click('帮我做这步')
+      await t.made(step)
+      assert.equal((await t.read()).lesson.way, 'self', '画法被换掉了')
+      await click('下一步')
+    }
+    // 空板只说一句，不把十个元件挨个数落一遍。
+    await click('帮我看看')
+    await until((s) => !s.lesson.busy && s.lesson.pcb.issues.length > 0, '没有指出问题')
+    await t.text('电路板还是空的，先把元件放过来')
+    assert.equal(await page.locator('.fix').count(), 0, '空板列出了一串问题')
+    assert.equal((await t.pcb()).board.parts.length, 0, '检查时动了板子')
+    await t.pcbLook('pcb-self-board')
+    await help('board')
+
+    // 刚导入时元件散在板框外，要指出来，还能在嘉立创里定位。
+    await check()
+    assert.deepEqual(await t.done(), ['board'])
+    const { issues } = await t.pcb()
+    assert.ok(issues.some((i) => i.id.startsWith('outside')))
+    await page.locator('.pcb .chip.fault').first().waitFor()
+    await t.pcbLook('pcb-self-place')
+    await page
+      .locator('.dock')
+      .getByRole('button', { name: /在嘉立创里看/ })
+      .first()
+      .click()
+    const wanted = issues.find((i) => i.refs.length).refs[0]
+    await until(
+      async () => JSON.parse(await t.get('XINDONG_FAKE_LOCATE')).refs?.[0] === wanted,
+      '没有定位到电路板上的元件',
+    )
+    await help('place')
+    await check()
+    assert.ok((await t.pcb()).issues.some((i) => i.id.startsWith('rats')))
+    await help('route')
+    await check()
+    assert.deepEqual((await t.pcb()).issues.map((i) => i.id).sort(), ['pour1', 'pour2'])
+    await help('pour')
+    await click('开始检查')
+    await t.made('check')
+    await click('去下单')
+    await button('生成生产文件').waitFor()
+    assert.deepEqual(await t.calls(), none)
+    await t.close()
+
+    // 多放了元件就不自动摆，说明白，自己摆完照样能检查。
+    const extra = await open(join(data, 'extra'), { XINDONG_FAKE_CIRCUIT: JSON.stringify(fixture.raw) })
+    await extra.drawnBoard()
+    await extra.click('接着做成电路板')
+    await extra.click('一起画')
+    await extra.click('帮我做这步')
+    await extra.made('board')
+    await extra.click('下一步')
+    await extra.click('帮我做这步')
+    await extra.text('暂不支持自动摆放')
+    await extra.until((s) => !s.lesson.busy, '没有停下')
+    assert.ok(await extra.button('帮我做这步').isDisabled())
+    await extra.both('pcb-unsupported')
+    await extra.click('我做好了')
+    await extra.until((s) => !s.lesson.busy && s.lesson.pcb.issues.length > 0, '没有指出问题')
+    await extra.issue()
+    await extra.close()
+  },
+
+  // 做电路板时的意外：板上已有内容、布线失败、违规、断线、下单没拿到网址，以及重开和旧存档。
+  async trouble(data) {
+    const t = await open(data, {
+      XINDONG_FAKE_CIRCUIT: JSON.stringify(lamp),
+      XINDONG_FAKE_PCB_NONEMPTY: '1',
+      XINDONG_FAKE_PCB_MS: '300',
+    })
+    const { button, click, text, until } = t
+    await t.drawnBoard()
+    await click('接着做成电路板')
+    await click('一起画')
+    await click('帮我做这步')
+    await text('这张 PCB 里已经有')
+    await t.pcbLook('pcb-ask')
+    await click('先不做')
+    await until((s) => !s.lesson.asking && !s.lesson.busy, '没有停下')
+    const kept = (await t.pcb()).board
+    assert.equal(kept.parts.length + kept.holes.length, 0, '选了先不做还是写了')
+    await click('帮我做这步')
+    await click('可以，做吧')
+    await t.made('board')
+    await click('下一步')
+
+    // 摆到一半断线，连上后重新核对，接着摆。
+    await click('帮我做这步')
+    await until((s) => s.lesson.pcb?.working?.group === 'swd', '没有摆到下载口')
+    await t.env({ XINDONG_FAKE_STATUS: 'red' })
+    await text('我看不到嘉立创了')
+    await t.pcbLook('pcb-offline')
+    await t.env({ XINDONG_FAKE_STATUS: 'green' })
+    await until((s) => s.lesson.pcb && !s.lesson.busy, '没有重新连上')
+    assert.deepEqual(await t.done(), ['board'])
+    assert.equal((await t.pcb()).step, 'place')
+    // 上次有没有写完说不准，板上多了没核对过的内容，可以再问一次。
+    async function help(step) {
+      await click('帮我做这步')
+      await until(
+        (s) =>
+          s.lesson.asking || (!s.lesson.busy && s.lesson.pcb.steps.some((v) => v.id === step && v.done)),
+        `${step} 没有做完`,
+      )
+      if ((await t.read()).lesson.asking) await click('可以，做吧')
+      await t.made(step)
+    }
+    await help('place')
+    await click('下一步')
+
+    await t.env({ XINDONG_FAKE_PCB_ROUTE_FAIL: '1' })
+    await click('帮我做这步')
+    await text('自动布线未完成')
+    await until((s) => !s.lesson.busy, '布线失败后没有停下')
+    assert.deepEqual(await t.done(), ['board', 'place'])
+    assert.equal((await t.pcb()).board.tracks.length, 0)
+    await t.sad()
+    await t.pcbLook('pcb-route-failed')
+    await t.env({ XINDONG_FAKE_PCB_ROUTE_FAIL: '' })
+    await help('route')
+    await click('下一步')
+    await help('pour')
+    await click('下一步')
+
+    await t.env({ XINDONG_FAKE_PCB_DRC: '1' })
+    await click('开始检查')
+    await until((s) => !s.lesson.busy && s.lesson.pcb.issues.length > 0, '违规没有列出来')
+    await t.issue()
+    await text('靠得太近')
+    assert.ok(!(await t.done()).includes('check'))
+    await t.pcbLook('pcb-drc')
+    await t.env({ XINDONG_FAKE_PCB_DRC: '' })
+    await click('改好了，再查一次')
+    await t.made('check')
+    await click('去下单')
+    await click('生成生产文件')
+    await t.env({ XINDONG_FAKE_ORDER_UNDEFINED: '1' })
+    await click('寄到国内')
+    await click('打开下单网页')
+    await text('手工上传 Gerber.zip')
+    assert.equal((await t.pcb()).ordered, null)
+    assert.equal(await t.get('XINDONG_FAKE_EXTERNAL'), '')
+    await button('寄到海外').waitFor()
+    await t.sad()
+    await t.pcbLook('pcb-no-url')
+    await t.close()
+
+    // 模拟的板子只在内存里，重开后是空的。存档写着到了下单，也要按板子的实际情况退回去接着做。
+    const again = await open(data, { XINDONG_FAKE_CIRCUIT: JSON.stringify(lamp) })
+    await again.click('打开看看')
+    await again.until((s) => s.lesson.pcb && !s.lesson.busy, '重开后没有接上')
+    assert.equal((await again.pcb()).step, 'board')
+    assert.deepEqual(await again.done(), [], '没有板子也算完成')
+    await again.click('接着做成电路板')
+    await again.click('帮我做这步')
+    await again.made('board')
+    await again.close()
+
+    // 0.9.1 的存档没有 pcb 字段，画完的直接接着做。
+    const file = join(data, 'lesson.json')
+    const { pcb, ...old } = JSON.parse(await readFile(file, 'utf8'))
+    assert.ok(pcb && old.version === 3)
+    await writeFile(file, JSON.stringify(old))
+    const legacy = await open(data, { XINDONG_FAKE_CIRCUIT: JSON.stringify(lamp) })
+    await legacy.click('打开看看')
+    await legacy.click('接着做成电路板')
+    await legacy.button('帮我做这步').click()
+    await legacy.made('board')
+    await legacy.close()
+  },
+
   // 设置、聊天和密钥。
   async settings(data) {
     let t = await open(data)
@@ -412,7 +809,7 @@ const flows = {
     await last.getByText('阻值越大，灯越暗。').waitFor()
     assert.equal(JSON.parse(await t.get('XINDONG_LAST_ASK')).history.length, 1)
     await t.both('chat')
-    await ai({ ...reply, reply: '先看芯片上的字母，再核对每一位数字，慢慢来不着急。', delay: 60 })
+    await ai({ ...reply, reply: '先看芯片上的字母，再核对每一位数字，慢慢来不着急。', delay: 200 })
     await chat.fill('在哪里找型号？')
     await chat.dispatchEvent('compositionstart')
     await chat.press('Enter')

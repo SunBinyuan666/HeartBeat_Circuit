@@ -4,6 +4,7 @@ import type { Plan } from '../../../backend/src/lesson/plan.ts'
 import fixture from '../../../backend/tests/fixtures/blink-circuit.json'
 import type { EdaStatus } from '../shared/types'
 import type { UndoIds } from './demo'
+import { fakePcb } from './fake-pcb'
 
 type Page = RawCircuit['pages'][number]
 type Changes = Pick<Page, 'parts' | 'wires'>
@@ -42,6 +43,7 @@ export function fakeEda(env = process.env) {
         }
   }
   async function practice() {
+    pcb.reset()
     projectId = id()
     env.XINDONG_FAKE_CIRCUIT = JSON.stringify(blank())
     env.XINDONG_FAKE_STATUS = 'green'
@@ -153,5 +155,6 @@ export function fakeEda(env = process.env) {
     const missing = !primitiveIds.every((id) => live?.some((p) => p.primitiveId === id))
     return { located: !missing && !env.XINDONG_FAKE_LOCATE_ERROR, missing }
   }
-  return { status, practice, readCircuit, draw, undo, locate }
+  const pcb = fakePcb(env, read)
+  return { status, practice, readCircuit, draw, undo, locate, pcb }
 }

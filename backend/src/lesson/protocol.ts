@@ -1,8 +1,10 @@
 import { z } from 'zod'
 import { action, fields, progress, type State } from './engine.ts'
+import { pcbSteps } from '../pcb/types.ts'
 
 const project = {projectId:z.string().min(1),projectName:z.string()}
-const current = z.strictObject({version:z.literal(3),...project,state:progress})
+const pcb = z.strictObject({step:z.enum(pcbSteps),way:z.enum(['auto','self','together']),hashes:z.array(z.string()).optional()})
+const current = z.strictObject({version:z.literal(3),...project,state:progress,pcb:pcb.optional()})
 const index = z.int().nonnegative()
 const legacy = z.strictObject({
   ...fields,step:index.min(1).max(8),phase:z.enum(['intent','ask','watch','draw','check','help','passed']),

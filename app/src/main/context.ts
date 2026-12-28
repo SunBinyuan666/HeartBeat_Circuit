@@ -109,6 +109,37 @@ export function context(material: Material, kind: Kind, input: unknown): Context
     }
   }
   if (kind !== 'chat') return
+  const pcb = material.pcb
+  if (pcb && s.step === 8) {
+    const title = {
+      board: '转成电路板',
+      place: '摆元件',
+      route: '布线',
+      pour: '铺铜',
+      check: '检查',
+      order: '生产文件和下单',
+    }
+    const m = pcb.measures
+    const done = !!pcb.steps.find((step) => step.id === pcb.step)?.done
+    return {
+      kind,
+      said,
+      facts: lessonFacts(),
+      canHint: false,
+      goal: `PCB · ${title[pcb.step]}`,
+      passed: done,
+      later: [],
+      conclusion: pcb.issues.map((i) => i.message).join('\n') || (done ? '本步已通过' : '本步还未通过'),
+      circuit: m
+        ? [
+            `去耦距离 ${m.decoupling.map((d) => `${d.ref} ${d.mm} mm`).join('、')}`,
+            `电源主干 ${m.power === null ? '未测得' : `${m.power} mm`}`,
+            `信号线 ${m.signal === null ? '未测得' : `${m.signal} mm`}`,
+            `${m.tracks} 段走线，${m.vias} 个过孔，${m.rats} 条飞线`,
+          ].join('，')
+        : undefined,
+    }
+  }
   const issues = s.report?.issues
   return {
     kind,

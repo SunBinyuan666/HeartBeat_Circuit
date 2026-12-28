@@ -1,5 +1,6 @@
 export type Pin = {id:string; number:string; name:string; x:number; y:number}
 export type Part = {
+  lcsc?:string
   primitiveId:string; designator:string|null; name:string|null; value:string|null; led:boolean; pins:Pin[]
 }
 type Wire = {primitiveId:string; net:string|null; points:number[][]}

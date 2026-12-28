@@ -42,7 +42,8 @@
     "live:lesson": "node tests/live-lesson.ts",
     "live:ai": "node tests/live-ai.ts",
     "live:demo": "node tests/live-demo.ts",
-    "live:zero": "node tests/live-zero.ts"
+    "live:zero": "node tests/live-zero.ts",
+    "live:pcb": "node tests/live-pcb.ts"
   },
   "build": {
     "electronDist": "node_modules/electron/dist",

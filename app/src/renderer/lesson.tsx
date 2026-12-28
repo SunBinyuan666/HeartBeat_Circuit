@@ -3,13 +3,33 @@ import { type ReactNode, useEffect, useRef, useState } from 'react'
 import content from '../../../backend/content/lesson1.json'
 import type { Command } from '../../../backend/src/lesson/protocol.ts'
 import type { Goal } from '../../../backend/src/lesson/sketch.ts'
-import type { DemoAction, State } from '../shared/types'
+import type { DemoAction, PcbAction, State } from '../shared/types'
 import { Badge, Completion, useCelebration } from './badges'
 import { Board, findMarks } from './board'
 import type { Emotion } from './face'
 import { Icon, type IconName } from './icons'
 import { Why } from './learning'
 import { enter, type Level } from './motion'
+import {
+  type Buy,
+  Confirm,
+  groupText,
+  Issues,
+  type Layer,
+  Layers,
+  Measures,
+  markIssues,
+  Order,
+  orderTexts,
+  PcbBoard,
+  PcbTrack,
+  pcbEmpty,
+  pcbTexts,
+  Routes,
+  usePcbFocus,
+  usePcbPlay,
+  usePcbPulse,
+} from './pcb'
 import { Options, type Quiz, useQuiz } from './quiz'
 import { usePlay, visual } from './scenes'
 import { Start } from './start'
@@ -240,6 +260,30 @@ export function Lesson({
     if (follow && ready) window.panel.locate(`goal:${follow}`)
   }, [follow, ready])
 
+  // 原理图画完后接着做电路板。两张图可以来回看。
+  const pcb = lesson.pcb
+  const [started, setStarted] = useState<number>()
+  const [sheet, setSheet] = useState<'sch' | 'pcb'>('pcb')
+  const [layer, setLayer] = useState<Layer>('both')
+  const [told, setTold] = useState<string>()
+  const [buy, setBuy] = useState<Buy>()
+  const making = busy?.kind === 'pcb' || asking?.kind === 'pcb'
+  const begun =
+    !!pcb &&
+    !!c?.finished &&
+    (making || started === lesson.courseId || pcb.step !== 'board' || pcb.steps.some((s) => s.done))
+  const onPcb = begun && (sheet === 'pcb' || making)
+  const pcbDone = !!pcb?.steps.find((s) => s.id === pcb.step)?.done
+  const pcbPlay = usePcbPlay(pcb?.step)
+  const explain = onPcb && !busy && !asking && told === pcb?.step
+  const pcbFocus = usePcbFocus(pcb, level !== 'off')
+  const pulse = usePcbPulse(pcb, visible && level !== 'off')
+  const pcbDo = (action: PcbAction) => window.panel.pcb(action, revision)
+  const pcbStep = pcb?.step
+  useEffect(() => {
+    if (pcbStep !== 'order') setBuy(undefined)
+  }, [pcbStep])
+
   const [nudge, setNudge] = useState<{ id: string; show: boolean }>()
   const stuck = r?.drawing && !locked && !learn ? `${r.id}-${r.hints.length}-${r.message}` : undefined
   const round = r?.id
@@ -257,7 +301,15 @@ export function Lesson({
     ? 'chat'
     : learn
       ? `learn-${learn.id ?? learn.goal}`
-      : [c?.step, r?.number, r?.phase === 'passed', busy?.kind, asking?.kind, lesson.paused].join('-')
+      : [
+          c?.step,
+          r?.number,
+          r?.phase === 'passed',
+          busy?.kind,
+          asking?.kind,
+          lesson.paused,
+          onPcb && [pcb?.step, pcbDone, pcb?.working?.group, explain, buy, !!pcb?.files, pcb?.ordered],
+        ].join('-')
   useEffect(() => {
     if (scene) feed.current?.scrollTo(0, 0)
   }, [scene])
@@ -326,8 +378,24 @@ export function Lesson({
       <Icon name={icon} />
     </button>
   )
-  const undoButton =
-    undo && !busy && square(`撤销「${undo.title}」`, 'undo', () => demo('undoLast'), locked)
+  // 撤原理图会清掉电路板的进度，板子上有东西时只给撤电路板。
+  const keepSch = !!pcb && (onPcb || lesson.paused || !!pcb.board?.parts.length)
+  const pcbUndo =
+    pcb?.undo &&
+    !busy &&
+    square(
+      `撤销「${pcbTexts[pcb.undo.step].title}」`,
+      'undo',
+      () => {
+        setStarted(lesson.courseId)
+        setSheet('pcb')
+        pcbDo('undo')
+      },
+      locked,
+    )
+  const undoButton = keepSch
+    ? pcbUndo
+    : undo && !busy && square(`撤销「${undo.title}」`, 'undo', () => demo('undoLast'), locked)
   const why = (goal?: Goal) => goal && quiet('为什么这样接', () => open({ goal }), 'why')
 
   let emotion: Emotion = 'wave'
@@ -416,6 +484,31 @@ export function Lesson({
         {quiz && done && learn.goal && quiet('亲手试试', () => open({ goal: learn.goal }), 'self')}
       </>
     )
+  } else if (explain && pcb) {
+    speech = pcbTexts[pcb.step].why
+    body = pcbPlay?.control
+    actions = primary('明白了', () => setTold(undefined))
+  } else if (busy?.kind === 'pcb') {
+    const step = pcb?.working?.step ?? pcb?.step ?? 'board'
+    emotion = 'think'
+    speech = groupText(pcb?.working?.group)?.speech ?? pcbTexts[step].speech
+    body = busy.stopping ? (
+      <p role="status">
+        做完这一{pcb?.working?.group ? '组' : '步'}就{busy.stopping === 'pause' ? '暂停' : '停下'}。
+      </p>
+    ) : null
+    actions =
+      way === 'auto' ? (
+        <>
+          {primary('暂停', () => demo('pause'), 'pause', !!busy.stopping)}
+          {square('停止', 'stop', () => demo('stop'), !!busy.stopping)}
+        </>
+      ) : (
+        <button type="button" className="wide" disabled={!!busy.stopping} onClick={() => demo('stop')}>
+          <Icon name="stop" />
+          停止
+        </button>
+      )
   } else if (busy) {
     emotion = 'think'
     const text = rounds.find((item) => item.goal === (drawing?.goal ?? r?.goal))
@@ -450,6 +543,16 @@ export function Lesson({
     actions = !connected
       ? primary('打开嘉立创', () => void window.panel.openEda())
       : available && primary('改用这个工程', () => send({ type: 'bind' }))
+  } else if (asking?.kind === 'pcb') {
+    emotion = 'think'
+    speech = `这张 PCB 里已经有${/^\d/.test(asking.items) ? ' ' : ''}${asking.items}。我不会删掉它们，会接着往里画，可以吗？`
+    body = <small>不会自动保存，做完也能撤销。</small>
+    actions = (
+      <>
+        {quiet('先不做', () => demo('deny'))}
+        {primary('可以，做吧', () => demo('allow'))}
+      </>
+    )
   } else if (asking) {
     emotion = 'think'
     speech =
@@ -477,7 +580,10 @@ export function Lesson({
     emotion = 'think'
     speech = c?.step === 4 ? '我在核对整张图，稍等一下。' : '我看看你画的图。'
   } else if (lesson.paused) {
-    speech = `先停在这里，已经画好 ${lesson.completed.length} 步。`
+    speech = onPcb
+      ? '先停在这里，做好的都还在。'
+      : `先停在这里，已经画好 ${lesson.completed.length} 步。`
+    body = onPcb && pcb?.message && <p className="aside">{pcb.message}</p>
     actions = (
       <>
         {primary('继续画', () => window.panel.way('auto', revision), 'play')}
@@ -491,20 +597,153 @@ export function Lesson({
         {quiet('换我来画', () => window.panel.way('self', revision), 'self')}
       </>
     )
+  } else if (onPcb && pcb) {
+    const { step, issues, files, ordered } = pcb
+    const text = pcbTexts[step]
+    const mine = way === 'self'
+    const failed = pcb.failed
+    if (step === 'order' && buy) {
+      emotion = 'think'
+      speech = orderTexts.buy[buy].ask
+      body = <Confirm to={buy} />
+      actions = (
+        <>
+          {quiet('再想想', () => setBuy(undefined))}
+          {primary(
+            '打开下单网页',
+            () => {
+              pcbDo(buy === 'cn' ? 'orderCn' : 'orderGlobal')
+              setBuy(undefined)
+            },
+            undefined,
+            locked,
+          )}
+        </>
+      )
+    } else if (step === 'order') {
+      emotion = ordered ? 'celebrate' : failed ? 'sad' : 'happy'
+      speech = ordered
+        ? orderTexts.buy[ordered].opened
+        : pcb.message || (files ? orderTexts.ready : text.speech)
+      body = <Order pcb={pcb} />
+      actions = (
+        <>
+          {pcbUndo}
+          {ordered ? (
+            primary('看学习档案', archive, 'book')
+          ) : files ? (
+            <Routes choose={setBuy} disabled={locked} />
+          ) : (
+            primary('生成生产文件', () => pcbDo('export'), undefined, locked)
+          )}
+        </>
+      )
+      links = files && (
+        <>
+          {quiet('打开文件夹', () => pcbDo('folder'), 'look')}
+          {ordered ? (
+            <>
+              {quiet(orderTexts.buy.cn.title, () => setBuy('cn'), undefined, locked)}
+              {quiet(orderTexts.buy.global.title, () => setBuy('global'), undefined, locked)}
+            </>
+          ) : (
+            quiet('重新生成', () => pcbDo('export'), 'retry', locked)
+          )}
+        </>
+      )
+    } else {
+      const passed = step === 'check' && pcbDone
+      const empty = !pcb.board?.parts.length
+      const marked = issues.some((issue) => issue.refs.length)
+      emotion = passed
+        ? 'celebrate'
+        : pcbDone
+          ? 'happy'
+          : failed
+            ? 'sad'
+            : issues.length
+              ? 'surprised'
+              : 'wave'
+      speech = pcbDone
+        ? text.done
+        : pcb.message ||
+          (issues.length && empty
+            ? pcbEmpty
+            : issues.length
+              ? `有 ${issues.length} 处要改${marked ? '，图上标了号' : ''}。`
+              : mine && step !== 'check'
+                ? text.self
+                : text.speech)
+      body = (
+        <>
+          {passed && <Measures pcb={pcb} />}
+          {!pcbDone && issues.length > 0 && empty && mine && <p className="aside">{text.self}</p>}
+          {!pcbDone && issues.length > 0 && !empty && <Issues issues={issues} disabled={locked} />}
+          {pcbDone && pcb.message && <p className="aside">{pcb.message}</p>}
+        </>
+      )
+      const help = () => pcbDo('run')
+      actions = pcbDone ? (
+        <>
+          {pcbUndo}
+          {primary(step === 'check' ? '去下单' : '下一步', () => pcbDo('next'), undefined, locked)}
+        </>
+      ) : step === 'check' ? (
+        <>
+          {pcbUndo}
+          {primary(
+            issues.length ? '改好了，再查一次' : '开始检查',
+            () => pcbDo('check'),
+            'look',
+            locked,
+          )}
+        </>
+      ) : mine ? (
+        <>
+          {pcbUndo}
+          {primary('帮我看看', () => pcbDo('check'), 'look', locked)}
+        </>
+      ) : (
+        <>
+          {pcbUndo}
+          {quiet('我做好了', () => pcbDo('check'), undefined, locked)}
+          {primary('帮我做这步', help, 'auto', locked || !pcb.canRun)}
+        </>
+      )
+      links = (
+        <>
+          {quiet('为什么这样做', () => setTold(step), 'why')}
+          {mine &&
+            !pcbDone &&
+            step !== 'check' &&
+            pcb.canRun &&
+            quiet('帮我做这步', help, 'auto', locked)}
+        </>
+      )
+    }
   } else if (c?.finished) {
     emotion = 'celebrate'
     body = <Completion lesson={lesson} playing={playing && !!event?.finished} later={later.length} />
     actions = (
       <>
         {undoButton}
-        {later.length
-          ? primary(`回顾 ${later.length} 道题`, () =>
-              open({ goal: goalOf(later[0].id), id: later[0].id, review: true }),
-            )
+        {pcb
+          ? primary(begun ? '回到电路板' : '接着做成电路板', () => {
+              setStarted(lesson.courseId)
+              setSheet('pcb')
+            })
           : primary('看学习档案', archive)}
       </>
     )
-    links = later.length > 0 && quiet('学习档案', archive, 'book')
+    links = (
+      <>
+        {later.length > 0 &&
+          quiet(`回顾 ${later.length} 道题`, () =>
+            open({ goal: goalOf(later[0].id), id: later[0].id, review: true }),
+          )}
+        {pcb && quiet('看学习档案', archive, 'book')}
+      </>
+    )
   } else if (c?.step === 6) {
     emotion = 'surprised'
     speech = c.message || `整张图里有 ${c.report?.issues.length} 处要改，图上标了号。`
@@ -623,18 +862,36 @@ export function Lesson({
       : `正在接「${drawing.title}」`,
     detail: drawing.nets.length ? `接到 ${drawing.nets.join('、')}` : '放到图纸上，再写好位号',
   }
-  const title = learn
-    ? (rounds.find((item) => item.goal === learn.goal)?.title ?? '讲解')
-    : c?.finished
-      ? '点灯板'
-      : c?.step === 6
-        ? '修改问题'
-        : c?.step === 4 || (busy && checking)
-          ? '整图检查'
-          : (r?.title ?? '点灯板')
-  const count = c?.finished
-    ? '已完成'
-    : `${r?.number && !c?.free ? r.number : lesson.completed.length}/8`
+  const working = onPcb && busy?.kind === 'pcb' ? pcb?.working : undefined
+  const pcbTag = onPcb &&
+    busy?.kind === 'pcb' && {
+      title: groupText(working?.group)?.title ?? pcbTexts[working?.step ?? pcb?.step ?? 'board'].title,
+      detail:
+        working && working.total > 1 ? `第 ${working.index}/${working.total} 组` : '正在做，稍等一下',
+    }
+  const label = tag || pcbTag
+  // 原理图的完成页上已经有「回到电路板」，不再重复放一个。
+  const home = c?.finished && !onPcb && !lesson.paused && !offline
+  const flips = begun && !!pcb?.board && !busy && !asking && !home && !(onPcb && buy)
+  const barred = onPcb && !learn
+  const title =
+    onPcb && pcb && !learn
+      ? pcbTexts[pcb.step].title
+      : learn
+        ? (rounds.find((item) => item.goal === learn.goal)?.title ?? '讲解')
+        : c?.finished
+          ? '点灯板'
+          : c?.step === 6
+            ? '修改问题'
+            : c?.step === 4 || (busy && checking)
+              ? '整图检查'
+              : (r?.title ?? '点灯板')
+  const count =
+    onPcb && pcb && !learn
+      ? `${pcb.steps.findIndex((s) => s.id === pcb.step) + 1}/6`
+      : c?.finished
+        ? '已完成'
+        : `${r?.number && !c?.free ? r.number : lesson.completed.length}/8`
   const focus =
     c?.free && !locked && r?.phase !== 'check'
       ? (index: number) => send({ type: 'focus', index })
@@ -644,7 +901,11 @@ export function Lesson({
   return (
     <div className={`lesson${learn ? ' learning-now' : ''}`} hidden={!visible}>
       <section className="top" aria-label="进度区">
-        <Track lesson={lesson} pulse={playing ? (event?.rounds ?? []) : []} focus={focus} />
+        {onPcb && pcb && !learn ? (
+          <PcbTrack pcb={pcb} pulse={pulse} />
+        ) : (
+          <Track lesson={lesson} pulse={playing ? (event?.rounds ?? []) : []} focus={focus} />
+        )}
         <div className="between">
           <span className="now">
             <strong>{title}</strong> <small>{count}</small>
@@ -654,7 +915,7 @@ export function Lesson({
           ) : (
             state.nextCheckAt !== null && r?.drawing && !learn && <Countdown at={state.nextCheckAt} />
           )}
-          {c && c.step === 3 && (
+          {c && (c.step === 3 || (onPcb && pcb?.step !== 'order')) && (
             <Ways
               way={way}
               disabled={
@@ -662,6 +923,7 @@ export function Lesson({
                 !!asking ||
                 busy?.kind === 'undo' ||
                 busy?.kind === 'opening' ||
+                (busy?.kind === 'pcb' && way !== 'auto') ||
                 !!busy?.stopping
               }
               choose={(next) => window.panel.way(next, revision)}
@@ -669,10 +931,27 @@ export function Lesson({
           )}
         </div>
       </section>
-      <section className="stage" aria-label="动画区">
-        <div className={close ? 'layer away' : 'layer'}>
-          <Board lesson={lesson} focus={camera} drawing={drawing?.goal} />
+      <section className={barred ? 'stage barred' : 'stage'} aria-label="动画区">
+        <div className={close || explain ? 'layer away' : 'layer'}>
+          {onPcb && pcb?.board && !learn ? (
+            <PcbBoard
+              board={pcb.board}
+              focus={pcbFocus}
+              active={working?.refs}
+              marks={markIssues(pcb.issues)}
+              layer={layer}
+              locate={locked ? undefined : (ref) => window.panel.locate(`pcb:${ref}`)}
+            />
+          ) : (
+            <Board lesson={lesson} focus={camera} drawing={drawing?.goal} />
+          )}
         </div>
+        {explain && !learn && (
+          <div className={`layer why-${pcb?.step}`}>
+            {pcbPlay?.stage ?? (pcb?.board && <PcbBoard board={pcb.board} />)}
+            {pcbPlay && <small className="sketchy">示意</small>}
+          </div>
+        )}
         <AnimatePresence>
           {close && learn && (
             <motion.div
@@ -688,10 +967,20 @@ export function Lesson({
             </motion.div>
           )}
         </AnimatePresence>
-        {tag && !learn && (
-          <div className="tag" role="status">
-            <strong>{tag.title}</strong>
-            <span>{tag.detail}</span>
+        {!learn && !explain && (label || flips) && (
+          <div className="stage-bar">
+            {label && (
+              <div className="tag" role="status">
+                <strong>{label.title}</strong>
+                <span>{label.detail}</span>
+              </div>
+            )}
+            {flips && (
+              <button type="button" onClick={() => setSheet(onPcb ? 'sch' : 'pcb')}>
+                {onPcb ? '看原理图' : '看电路板'}
+              </button>
+            )}
+            {flips && onPcb && !!pcb?.board?.tracks.length && <Layers layer={layer} set={setLayer} />}
           </div>
         )}
         <div className="corner" aria-hidden="true">
@@ -705,7 +994,7 @@ export function Lesson({
             messages={messages}
             settings={settings}
             close={() => setChat(false)}
-            title={r?.title ?? '点灯板'}
+            title={onPcb && pcb ? pcbTexts[pcb.step].title : (r?.title ?? '点灯板')}
             hint={r?.canDemo && r.hints.length < 3 && !locked ? () => send({ type: 'hint' }) : undefined}
           />
         ) : (
@@ -745,7 +1034,7 @@ export function Lesson({
               </div>
             ))}
             <motion.div
-              className="turn"
+              className={pulse === 'check' ? 'turn playing' : 'turn'}
               key={motionKey}
               initial={{ opacity: 0, y: 8 }}
               animate={{ opacity: 1, y: 0 }}
@@ -766,6 +1055,7 @@ export function Lesson({
           {!chatting && actions && <div className="actions">{actions}</div>}
           {undo &&
             undo.count > 1 &&
+            !keepSch &&
             !locked &&
             !learn &&
             !chatting &&

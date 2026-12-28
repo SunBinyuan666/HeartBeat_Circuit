@@ -3,7 +3,9 @@ import type { PinLayouts, Plan, PlanPart } from '../lesson/plan.ts'
 import type { Issue } from '../rules.ts'
 import { createHash } from 'node:crypto'
 import { EdaError, type Cli } from './cli.ts'
-import { invoke } from './session.ts'
+import { invoke, listSessions } from './session.ts'
+import { poll, script, type Execute, type Result } from '../pcb/scripts.ts'
+import {setTimeout as delay} from 'node:timers/promises'
 import * as scripts from './scripts.ts'
 
 export type EditorStatus = {
@@ -50,6 +52,28 @@ export class EdaAdapter {
 
   readCircuit() {
     return this.read<RawCircuit>(scripts.readCircuit,{},15000)
+  }
+
+  pcb:Execute=async(projectId,op,before,signal)=>{
+    const deadline=Date.now()+editTimeoutMs
+    const timeout=()=>Math.max(1,deadline-Date.now())
+    // 参数走命令行，放不下整块板的快照，快照只写在脚本里。
+    const args={projectId,op:op.kind==='undo'?{kind:op.kind}:op}
+    signal?.throwIfAborted()
+    if(op.kind!=='route'){
+      const result=await this.read<Result>(script(op,before),args,timeout())
+      if(op.kind==='export') result.path=(await listSessions(this.cli)).find(s=>s.sessionId===this.id)?.path ?? undefined
+      return result
+    }
+    if(!before) throw Error('布线前没有核对电路板')
+    const handle=await this.read<{jobId:string;groupId:string}>(script(op,before),args,timeout())
+    for(;;){
+      await delay(350)
+      // 布线通常只要一两秒，用户点停止也等它布完，免得留下半截走线。
+      const cancel=timeout()<20000
+      const result=await this.read<{pending:boolean}>(poll(before),{...args,...handle,cancel},timeout())
+      if(!result.pending) return this.read<Result>(script({kind:'read'}),args,timeout())
+    }
   }
 
   async draw(projectId:string,plan:Plan) {

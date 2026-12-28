@@ -1,0 +1,336 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {mkdtempSync,readFileSync,readdirSync,rmSync,writeFileSync} from 'node:fs'
+import {join} from 'node:path'
+import {tmpdir} from 'node:os'
+import {crc32,deflateRawSync} from 'node:zlib'
+import {EdaAdapter} from '../src/eda/adapter.ts'
+import {buildCircuit} from '../src/circuit.ts'
+import {H,W,holes,placement,placed,type RawBoard} from '../src/pcb/board.ts'
+import {inspect,drcIssues,connections} from '../src/pcb/check.ts'
+import {gerber,produce,missingNumbers,orderUrl,verifyFiles} from '../src/pcb/files.ts'
+import {poll,script,type Operation} from '../src/pcb/scripts.ts'
+import circuit from './fixtures/pcb-circuit.json' with {type:'json'}
+import fixture from './fixtures/pcb.json' with {type:'json'}
+import layers from './fixtures/pcb-export/layers.json' with {type:'json'}
+
+// dump-final.json 中的绝对坐标、位号、独立文字和实际走线。板框和安装孔按同次导出的 GKO / NPTH 补齐。
+function sample(){
+  const c=buildCircuit(structuredClone(circuit.raw))
+  const data=structuredClone(fixture)
+  const raw:RawBoard={uuid:'b',parts:data.parts.map(p=>({...p,box:p.box as [number,number,number,number]})),
+    strings:data.strings,tracks:data.tracks.map(t=>({...t,layer:t.layer as 1|2})),vias:data.vias,
+    outlines:[{id:'o',points:[{x:0,y:0},{x:W,y:0},{x:W,y:-H},{x:0,y:-H},{x:0,y:0}]}],
+    pours:[{id:'1',net:'GND',layer:1},{id:'2',net:'GND',layer:2}],holes:holes.map((h,i)=>({...h,id:String(i)})),rats:[],extra:[]}
+  const part=(ref:string)=>raw.parts.find(p=>p.ref===ref)!
+  return {c,raw,part,report:()=>inspect(c,raw)}
+}
+
+test('引脚网络与实测焊盘相符，位号随电路角色变化，转向后仍能验封装',()=>{
+  const {c,raw,part,report}=sample()
+  assert.deepEqual(connections(c,raw),[])
+  c.parts.find(p=>p.designator==='R1')!.designator=part('R1').ref='R38'
+  assert.equal(placement(c,raw)[4]!.moves[1]!.ref,'R38')
+  for(const {moves} of placement(c,raw)) for(const m of moves) assert.ok(placed(raw,m),m.ref)
+  assert.deepEqual(report().issues,[])
+  const {board,measures}=report()
+  assert.equal(board.width,31.496)
+  assert.equal(board.height,24.892)
+  assert.equal(board.parts.find(p=>p.ref==='U1')?.y,11.684)
+  assert.equal(measures.power,0.508)
+  assert.equal(measures.decoupling.length,3)
+  assert.equal(measures.tracks,132)
+  assert.equal(measures.vias,7)
+  assert.equal(placement(c,raw).length,6)
+  part('J2').pads[0]!.x+=25
+  assert.throws(()=>placement(c,raw),/焊盘/)
+  part('J2').pads[0]!.x-=25
+  c.parts[0]!.name='other'
+  assert.throws(()=>placement(c,raw),/自己摆/)
+  c.parts.push(c.parts[0]!)
+  assert.throws(()=>placement(c,raw),/自己摆/)
+})
+test('J2 按目标角度的物理顺序读网络，位号和小字均核对位置、方向和字形参数',()=>{
+  const {c,raw,part}=sample(),port=part('J2')
+  const plan=()=>placement(c,raw).find(g=>g.group==='swd')!.moves[0]!
+  const m=plan()
+  assert.deepEqual(m.strings?.map(s=>[s.text,s.x,s.y]),[
+    ['GND',438,-75],['CLK',643,-161],['DIO',777,-161],['3V3',979,-75]])
+  for (const field of ['size','width','align','layer','x','y','rot'] as const) {
+    for (const obj of [port.label!,raw.strings[1]!]) {
+      obj[field]++
+      assert.equal(placed(raw,m),false,field)
+      obj[field]--
+    }
+  }
+  raw.strings.pop()
+  assert.equal(placed(raw,m),false)
+  port.rot=0
+  for(const q of port.pads) q.x=2*port.x-q.x
+  port.pads.reverse()
+  const [a,b,d,e]=port.pads
+  ;[a!.net,b!.net,d!.net,e!.net]=[e!.net,d!.net,b!.net,a!.net]
+  assert.deepEqual(plan().strings?.map(s=>s.text),['3V3','DIO','CLK','GND'])
+  for(const p of [port,part('U1')]) p.pads.find(q=>q.net==='SWDIO')!.net='$N123'
+  assert.equal(plan().strings?.[1]?.text,'DIO')
+  a!.net=null
+  assert.throws(plan,/引脚网络/)
+})
+test('允许手工调整，发现重叠、距离、断线、主干变细和铺铜缺失',()=>{
+  const {raw,part,report}=sample()
+  const led=part('D1')
+  led.x+=5;led.box[0]+=5;led.box[2]+=5
+  for(const q of led.pads)q.x+=5
+  assert.deepEqual(report().issues,[])
+  led.box=[100,-350,200,-270]
+  part('SW1').box=[570,-510,670,-410]
+  part('J2').box=[500,-510,680,-430]
+  part('C2').pads.find(p=>p.net==='3V3')!.x+=300
+  raw.tracks.sort((a,b)=>Math.abs(b.x1-b.x2)-Math.abs(a.x1-a.x2))
+  raw.tracks.find(t=>t.net==='3V3')!.width=12
+  raw.rats.push({net:'PA5',x1:0,y1:0,x2:1,y2:1})
+  raw.pours=[]
+  const ids=report().issues.map(i=>i.id.split(':')[0])
+  for(const prefix of ['led','edge','overlap','decouple','power','rats','pour1','pour2']) assert.ok(ids.includes(prefix),prefix)
+})
+test('单独检查电源扇出和信号线，0.245 mm 通过，5 mil 报最近位号，铺铜不计',()=>{
+  const {c,raw,report}=sample()
+  const fan={id:'fan',net:'GND',layer:1 as const,x1:543.2265,y1:-239.53,x2:547.1635,y2:-239.53,width:5}
+  const signal={id:'sig',net:'PA5',layer:2 as const,x1:895,y1:-529,x2:902,y2:-529,width:0.24499/0.0254}
+  raw.tracks.push(fan,signal)
+  Object.assign(raw.pours[0]!,{width:8})
+  assert.equal(report().first,'route')
+  assert.deepEqual(inspect(c,raw,'place').issues,[])
+  const issues=inspect(c,raw,'route').issues
+  assert.deepEqual(issues.map(i=>i.refs),[['C2'],['R1']])
+  assert.match(issues[0]!.message,/C2.*GND.*0\.127.*0\.25/)
+  fan.width=signal.width=0.245/0.0254
+  assert.deepEqual(report().issues,[])
+})
+test('空焊盘、网络不一致和 DRC 原规则名',()=>{
+  const {c,raw,part}=sample()
+  part('U1').pads=[]
+  part('R1').pads[0]!.net='GND'
+  assert.deepEqual(connections(c,raw).map(i=>i.refs[0]).sort(),['R1','U1'])
+  const result=drcIssues(raw,[{ruleName:'UNTRANSLATED',obj1:'D1'},{ruleName:'clearance',obj1:'C1'}])
+  assert.equal(result[0]?.title,'UNTRANSLATED')
+  assert.match(result[1]!.message,/C1.*太近/)
+})
+
+const AsyncFunction=Object.getPrototypeOf(async()=>{}).constructor
+test('脚本逐个可编译，订单调用隔离、无保存和清板，必须开页、等就绪、激活',async()=>{
+  const ops:Operation[]=[{kind:'board',importParts:true,frame:true,holes,keep:[]},{kind:'read'},{kind:'route'},
+    {kind:'place',moves:[]},{kind:'pour'},{kind:'locate',refs:[]},{kind:'undo',target:sample().raw},{kind:'export'},{kind:'drc'},{kind:'orderCn'}]
+  for(const op of ops){
+    const code=script(op,sample().raw)
+    new AsyncFunction('eda','__CLI__',code)
+    assert.doesNotMatch(code,/\.save\(|clearRouting|undoLast|rollback/)
+    assert.equal(/\.delete\(/.test(code),['board','route','place','pour','undo'].includes(op.kind))
+    assert.match(code,/openDocument[^]*waitForDocumentReady[^]*activateDocument/)
+    assert.equal(code.includes('getPcbOrderUrl'),op.kind==='orderCn')
+  }
+  const events:string[]=[]
+  const eda={dmt_Project:{getCurrentProjectInfo:()=>({uuid:'p'})},dmt_Pcb:{getAllPcbsInfo:()=>[{uuid:'b',name:'PCB1'}]},
+    dmt_EditorControl:{openDocument:()=>1,waitForDocumentReady:()=>true,activateDocument:()=>true},
+    dmt_SelectControl:{getCurrentDocumentInfo:()=>({uuid:'b',documentType:3,parentProjectUuid:'p'})},
+    pcb_Document:{getAutoJobStatus:()=>({state:'completed',partial:true}),cancelAutoJob:async()=>events.push('cancel'),
+      commitCommandGroup:async()=>events.push('commit'),
+      getCalculatingRatlineStatus:()=>'inactive',startCalculatingRatline:()=>events.push('ratline'),
+      getRatlines:()=>({items:[]})}}
+  const lines:object[]=[]
+  for(const k of ['Component','Attribute','Pad','String','Polyline','Line','Arc','Via','Pour','Fill','Region','Image','Dimension','Object'])
+    Object.assign(eda,{['pcb_Primitive'+k]:{getAll:()=>k==='Line'?[...lines]:[],delete:(ids:string[])=>{
+      events.push('delete '+k+ids)
+      lines.length=0
+    }}})
+  const before={uuid:'b',parts:[],strings:[],outlines:[],holes:[],tracks:[],vias:[],pours:[],extra:[],rats:[]}
+  const run=new AsyncFunction('eda','__CLI__',poll(before))
+  const args={projectId:'p',jobId:'j',groupId:'g'}
+  await assert.rejects(run(eda,{args}),/布线未完成/)
+  eda.pcb_Document.getAutoJobStatus=()=>({state:'completed',partial:false})
+  await run(eda,{args})
+  assert.deepEqual(events.filter(e=>e!=='ratline'),['commit','commit'])
+  await assert.rejects(run(eda,{args:{...args,projectId:'other'}}),/工程已切换/)
+  // 真机上取消后状态先变 canceled，走线还在写：要等数量稳定，再把晚到的走线删干净。
+  events.length=0
+  let n=0
+  eda.pcb_Document.getAutoJobStatus=()=>{
+    if(++n===4) lines.push(Object.fromEntries(Object.entries({PrimitiveId:'late',Net:'3V3',Layer:1,StartX:0,StartY:0,
+      EndX:9,EndY:0,LineWidth:10}).map(([k,v])=>['getState_'+k,()=>v])))
+    return {state:n===1?'running':n<4?'canceled':'completed',partial:false}
+  }
+  await assert.rejects(run(eda,{args:{...args,cancel:true}}),/布线未完成/)
+  assert.deepEqual(events,['cancel','commit','ratline','delete Linelate','ratline'])
+})
+
+// 钻孔和板框保留原文，其余图层保留真实文件名及格式头。
+function zip(input:Record<string,string>=layers){
+  const ext=Object.entries(input)
+  const files:Buffer[]=[],directory:Buffer[]=[]
+  let offset=0
+  for(const [file,text] of ext){
+    const name=Buffer.from(file),body=Buffer.from(text),data=deflateRawSync(body)
+    const header=Buffer.alloc(30),entry=Buffer.alloc(46)
+    header.writeUInt32LE(0x04034b50);header.writeUInt16LE(8,8);header.writeUInt32LE(crc32(body),14)
+    header.writeUInt32LE(data.length,18);header.writeUInt32LE(body.length,22);header.writeUInt16LE(name.length,26)
+    entry.writeUInt32LE(0x02014b50);header.copy(entry,6,4);entry.writeUInt32LE(offset,42)
+    files.push(header,name,data);directory.push(entry,name)
+    offset+=header.length+name.length+data.length
+  }
+  const end=Buffer.alloc(22),central=Buffer.concat(directory)
+  end.writeUInt32LE(0x06054b50);end.writeUInt16LE(ext.length,8);end.writeUInt16LE(ext.length,10)
+  end.writeUInt32LE(central.length,12);end.writeUInt32LE(offset,16)
+  return Buffer.concat([...files,central,end])
+}
+
+const exported=(name:string)=>readFileSync(new URL('./fixtures/pcb-export/'+name,import.meta.url))
+test('实测 Gerber 分开核对两类钻孔，过孔不重复统计，顶层锡膏必需，板框比对读板尺寸',()=>{
+  const {board}=sample().report()
+  const verify=(files:Record<string,string>)=>gerber(zip(files),board)
+  assert.deepEqual(verify(layers),{pth:11,npth:4})
+  const without=(name:keyof typeof layers)=>verify({...layers,[name]:''})
+  assert.deepEqual(without('Drill_PTH_Through_Via.DRL'),{pth:11,npth:4})
+  assert.throws(()=>without('Drill_PTH_Through.DRL'),/Drill_PTH_Through/)
+  assert.throws(()=>without('Drill_NPTH_Through.DRL'),/Drill_NPTH_Through/)
+  assert.throws(()=>without('Gerber_BottomLayer.GBL'),/底层铜/)
+  assert.throws(()=>verify({...layers,'Gerber_TopPasteMaskLayer.GTP':'','bottom.GBP':'G04*'}),/锡膏/)
+  assert.throws(()=>gerber(zip(),{...board,width:32}),/板框尺寸/)
+  assert.throws(()=>gerber(zip(),{...board,height:25}),/板框尺寸/)
+  const key='Drill_NPTH_Through.DRL',data=layers[key]
+  const npth=(s:string)=>verify({...layers,[key]:s})
+  assert.throws(()=>npth('M48\n'+data),/NON_PLATED/)
+  assert.throws(()=>npth(data.replace('X2.54Y-2.54','')),/4 个/)
+  assert.throws(()=>npth(data.replace('M30','X1Y2\nM30')),/4 个/)
+  for (const d of ['2.20','2.22']) npth(data.replace('T01C2.20980','T01C'+d))
+  assert.throws(()=>npth(data.replace('T01C2.20980','T01C2.199')),/直径/)
+  assert.throws(()=>npth(data.replace('T01C2.20980','T01C2.221')),/直径/)
+  assert.throws(()=>npth(data.replace('T01C','T02C1.1\nT01C').replace('X28.956Y-2.54','T02\nX28.956Y-2.54')),/直径/)
+  const bad=zip()
+  bad[60]=bad[60]!^255
+  assert.throws(()=>gerber(bad,board),/损坏/)
+})
+test('实测 UTF-16LE 制表符文件，Supplier Part 缺失时保留整组位号，坐标逐件核对数量和角度',()=>{
+  const path=mkdtempSync(join(tmpdir(),'pcb-test-'))
+  try{
+    const {board}=sample().report()
+    const bom=exported('bom.csv'),pnp=exported('pnp.csv')
+    for (const bytes of [bom,pnp]) {
+      assert.equal(bytes.readUInt16LE(0),0xfeff)
+      assert.ok(bytes.toString('utf16le').includes('\t'))
+    }
+    assert.deepEqual(missingNumbers(bom),[])
+    const replace=(b:Buffer,from:string|RegExp,to:string)=>Buffer.from(b.toString('utf16le').replace(from,to),'utf16le')
+    assert.deepEqual(missingNumbers(replace(bom,'C14663','')),['C1,C2,C3,C6'])
+    assert.deepEqual(missingNumbers(Buffer.from('Designator,Supplier Part,Value\r\n"R1,R2",C123,"1,000"\r\nC3,,C100\n')),['C3'])
+    const input=[zip(),bom,pnp].map(b=>b.toString('base64'))
+    const file=join(path,'板子','板子.eprj3')
+    const change=(from:string|RegExp,to:string)=>produce(file,[input[0]!,input[1]!,replace(pnp,from,to).toString('base64')],board)
+    assert.throws(()=>change(/"C1".*\r?\n/,''),/元件数/)
+    assert.throws(()=>change('"C2"','"C1"'),/位号/)
+    assert.throws(()=>change('"270"','"90"'),/C1 角度/)
+    assert.throws(()=>change('"0"','""'),/角度/)
+    assert.deepEqual(readdirSync(path),[])
+    const {files,hashes}=produce(file,input,board)
+    assert.equal(files.dir,join(path,'板子_生产文件'))
+    assert.deepEqual(readdirSync(files.dir).sort(),files.names.toSorted())
+    assert.throws(()=>produce(file,input,board),/保留/)
+    produce(file,input,board,hashes)
+    assert.ok(verifyFiles(files.dir,hashes))
+    writeFileSync(join(files.dir,'BOM.csv'),'改过')
+    assert.throws(()=>produce(file,input,board,hashes),/保留/)
+    assert.equal(verifyFiles(files.dir,hashes),false)
+  }finally{rmSync(path,{recursive:true,force:true})}
+})
+test('下单只放行指定 HTTPS 主机',()=>{
+  for(const host of ['jlc.com','order.jlcpcb.com','a.b.szlcsc.com'])assert.ok(orderUrl('https://'+host))
+  for(const url of [undefined,'http://jlc.com','https://jlc.com.example.org','https://notjlc.com',
+    'https://jlc.com@evil.org','file:///jlc.com','javascript:alert(1)']) assert.throws(()=>orderUrl(url))
+})
+
+test('执行读板和摆放脚本，焊盘不算安装孔，文字回读失败回滚，用户改过不撤销',async()=>{
+  const events:string[]=[]
+  function object(data:Record<string,unknown>){
+    return Object.fromEntries(Object.entries(data).map(([k,v])=>['getState_'+k,()=>v]))
+  }
+  const {c,raw:board,part}=sample()
+  const m=placement(c,board).find(g=>g.group==='swd')!.moves[0]!
+  const pads=part('J2').pads.map(q=>object({PrimitiveId:'pin'+q.number,X:q.x,Y:q.y,Pad:['RECT',30,50],
+    Rotation:90,PadNumber:q.number,Net:q.net,Hole:['ROUND',43.308]}))
+  const loose=object({PrimitiveId:'h',X:10,Y:10,Pad:['ELLIPSE',87,87],Hole:['ROUND',87],Metallization:false})
+  let x=10,fail=true
+  const component=()=>({...object({PrimitiveId:m.id,X:x,Y:m.y,Rotation:180,Layer:1,Designator:'J2',SupplierId:'C1',
+    ManufacturerId:'port',OtherProperty:{},Footprint:{uuid:'f'},AddIntoBom:true}),getAllPins:()=>pads})
+  const attr={PrimitiveId:'a',ParentPrimitiveId:m.id,X:8,Y:-30,Key:'Designator',Value:'J2',Layer:3,
+    Rotation:90,ValueVisible:false,FontSize:32,LineWidth:5,AlignMode:1,Mirror:false}
+  const strings:Record<string,unknown>[]=[]
+  const eda={
+    dmt_Project:{getCurrentProjectInfo:()=>({uuid:'p'})},dmt_Pcb:{getAllPcbsInfo:()=>[{uuid:'b',name:'PCB1'}]},
+    dmt_EditorControl:{openDocument:()=>events.push('open'),waitForDocumentReady:()=>events.push('wait'),
+      activateDocument:()=>events.push('activate'),zoomToRegion:()=>true},
+    dmt_SelectControl:{getCurrentDocumentInfo:()=>({uuid:'b',documentType:3,parentProjectUuid:'p'})},
+    pcb_SelectControl:{clearSelected:()=>true,doSelectPrimitives:()=>true,getAllSelectedPrimitives_PrimitiveId:()=>[m.id]},
+    pcb_Document:{getRatlines:()=>({items:[]}),beginCommandGroup:()=>({groupId:'g'}),
+      commitCommandGroup:async()=>events.push('commit')},
+    pcb_Primitive:{getPrimitivesBBox:()=>({minX:1,minY:-40,maxX:20,maxY:-20})},
+    pcb_PrimitivePad:{getAll:()=>[...pads,loose]},
+    pcb_PrimitiveComponent:{getAll:()=>[component()],modify:(_:string,m:{x:number})=>{x=m.x}},
+    pcb_PrimitiveAttribute:{getAll:()=>[object(attr)],modify:(_:string,data:Record<string,unknown>)=>{
+      for(const [key,v] of Object.entries(data)) Object.assign(attr,{[key[0]!.toUpperCase()+key.slice(1)]:v})
+    }},
+    pcb_PrimitiveString:{getAll:()=>strings.map(object),create:(...args:unknown[])=>{
+      const [Layer,X,Y,Text,FontFamily,FontSize,LineWidth,AlignMode,Rotation]=args
+      assert.deepEqual(args,[3,X,Y,Text,'default',60,6,5,0,false,0,false,false])
+      if(!fail) strings.push({PrimitiveId:'s'+Text,Layer,X,Y,Text,FontFamily,FontSize,LineWidth,AlignMode,Rotation})
+    },delete:(ids:string[])=>{for(const id of ids) strings.splice(strings.findIndex(s=>s.PrimitiveId===id),1)}}
+  }
+  for(const k of ['Polyline','Line','Arc','Via','Pour','Fill','Region','Image','Dimension','Object'])
+    Object.assign(eda,{['pcb_Primitive'+k]:{getAll:()=>[]}})
+  const run=async(op:Operation,before?:RawBoard):Promise<RawBoard>=>{
+    const result=await new AsyncFunction('eda','__CLI__',script(op,before))(eda,{args:{projectId:'p',op}})
+    return JSON.parse(JSON.stringify(result.raw))
+  }
+  const raw=await run({kind:'read'})
+  assert.deepEqual(events,['open','wait','activate'])
+  assert.equal(raw.holes.length,1)
+  assert.equal(raw.parts[0]!.pads[0]!.w,50)
+  const op:Operation={kind:'place',moves:[m]}
+  await assert.rejects(run(op,raw),/回读/)
+  assert.deepEqual(await run({kind:'read'}),raw)
+  fail=false
+  const after=await run(op)
+  assert.ok(placed(after,m))
+  assert.equal(events.at(-1),'commit')
+  assert.equal((await run(op,after)).strings.length,4)
+  attr.X++
+  await assert.rejects(run({kind:'undo',target:raw},after),/板子已变化/)
+  attr.X--
+  strings[0]!.Text='改过'
+  await assert.rejects(run({kind:'undo',target:raw},after),/板子已变化/)
+  assert.equal(strings.length,4)
+  strings[0]!.Text=after.strings.find(q=>q.id===strings[0]!.PrimitiveId)!.text
+  // 命令组撤销在真机上会漏掉走线，还原必须只删自己加的，再把位置放回去。
+  assert.deepEqual(await run({kind:'undo',target:raw},after),raw)
+  assert.equal(strings.length,0)
+  await assert.rejects(run({kind:'undo',target:after},raw),/按 Ctrl\+Z/)
+  // 真机上偶尔第一次没还原到位，要重读后再补一次。
+  const again=await run(op,raw)
+  const modify=eda.pcb_PrimitiveComponent.modify
+  let skip=1
+  eda.pcb_PrimitiveComponent.modify=(id,m)=>{if(skip) skip--;else modify(id,m)}
+  assert.deepEqual(await run({kind:'undo',target:raw},again),raw)
+  const third=await run(op,raw)
+  eda.pcb_PrimitiveComponent.modify=()=>{}
+  await assert.rejects(run({kind:'undo',target:raw},third),/没能完全还原（元件）/)
+})
+
+test('撤销整块板时，命令行参数里不带快照，免得超过 Windows 的长度上限',async()=>{
+  let args:string[]=[],input=''
+  const cli=async(a:string[],stdin='')=>{
+    args=a;input=stdin
+    throw Error('停在这里')
+  }
+  const raw=sample().raw
+  await assert.rejects(new EdaAdapter('s',cli).pcb('p',{kind:'undo',target:raw},raw))
+  assert.ok(args.length && args.join(' ').length<2000,String(args.join(' ').length))
+  assert.ok(input.includes(raw.parts[0]!.id))
+})
