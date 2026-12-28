@@ -15,7 +15,11 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers())
 const wait = (ms = 20000) => vi.advanceTimersByTimeAsync(ms)
 
-function setup(env: NodeJS.ProcessEnv = {}, mode: Way = 'auto') {
+function setup(
+  env: NodeJS.ProcessEnv = {},
+  mode: Way = 'auto',
+  { agree = true, target = 'current' }: { agree?: boolean; target?: 'current' | 'practice' } = {},
+) {
   const eda = fakeEda(env)
   let data: Saved | null = null
   const groups = new Set<string>()
@@ -31,6 +35,7 @@ function setup(env: NodeJS.ProcessEnv = {}, mode: Way = 'auto') {
       () => {
         const work = c.snapshot().lesson.pcb?.working
         if (work?.group) groups.add(work.group)
+        if (agree && c.snapshot().lesson.asking?.kind === 'store') queueMicrotask(() => demo('allow'))
       },
       Date.now,
       async () => classifyDrc([]),
@@ -60,8 +65,8 @@ function setup(env: NodeJS.ProcessEnv = {}, mode: Way = 'auto') {
     await wait()
   }
   c.connect(eda.status())
-  c.begin({ way: mode, target: 'current', ...rev() })
-  return { c, eda, env, groups, state, pcb, rev, snap, demo, way, reopen }
+  c.begin({ way: mode, target, ...rev() })
+  return { c, eda, env, groups, state, pcb, rev, snap, demo, way, reopen, data: () => data }
 }
 test('自动画到检查，分六组发布，明确点击才导出、下单', async () => {
   const { c, eda, env, groups, state, pcb, rev } = setup()
@@ -220,6 +225,50 @@ test('布线失败和 DRC 违规阻止下一步', async () => {
   expect(state().step).toBe('check')
   expect(state().issues[0].refs).toContain('U1')
   expect(env.XINDONG_FAKE_EXPORT).toBeUndefined()
+})
+test('嘉立创会存盘的步骤先问，拒绝不存，同意一次后重开也不再问', async () => {
+  const { eda, env, snap, demo, way, state, pcb, reopen } = setup({}, 'auto', { agree: false })
+  await wait()
+  expect(snap().asking).toEqual({ kind: 'store' })
+  demo('deny')
+  await wait()
+  expect(state().message).toContain('没有存盘')
+  expect(eda.pcb.raw.parts).toHaveLength(0)
+  expect(env.XINDONG_FAKE_STORED).toBeUndefined()
+  way('auto')
+  await wait()
+  demo('allow')
+  await wait()
+  expect(state().step).toBe('order')
+  expect(state().message).toContain('已经存过盘')
+  expect(env.XINDONG_FAKE_STORED).toBe('sch pcb ')
+  await reopen()
+  expect(snap().asking).toBeNull()
+  expect(state().step).toBe('order')
+  expect((await pcb('export')).files).not.toBeNull()
+})
+test('没同意过存盘，切回电路板不会自动检查', async () => {
+  const { env, snap, state, pcb, reopen, data } = setup()
+  await wait()
+  const progress = data()?.pcb
+  if (!progress) throw Error()
+  delete progress.stores
+  env.XINDONG_FAKE_STORED = ''
+  await reopen()
+  expect(env.XINDONG_FAKE_STORED).toBe('')
+  expect(state().step).toBe('check')
+  expect(state().steps.map((s) => s.done)).toEqual([true, true, true, true, false, false])
+  expect((await pcb('check')).message).toContain('已经存过盘')
+  expect(env.XINDONG_FAKE_STORED).toBe('pcb ')
+  expect(snap().asking).toBeNull()
+})
+test('面板新建的练习工程不再问存盘', async () => {
+  const { c, eda, snap, state } = setup({}, 'auto', { agree: false, target: 'practice' })
+  await wait(0)
+  c.connect(eda.status())
+  await wait()
+  expect(snap().asking).toBeNull()
+  expect(state().step).toBe('order')
 })
 test('暂停继续、停止、断线和切工程均不继续写', async () => {
   const { c, eda, snap, demo, way } = setup({ XINDONG_FAKE_PCB_MS: '800' })

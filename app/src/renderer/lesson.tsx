@@ -267,7 +267,7 @@ export function Lesson({
   const [layer, setLayer] = useState<Layer>('both')
   const [told, setTold] = useState<string>()
   const [buy, setBuy] = useState<Buy>()
-  const making = busy?.kind === 'pcb' || asking?.kind === 'pcb'
+  const making = busy?.kind === 'pcb' || asking?.kind === 'pcb' || asking?.kind === 'store'
   const begun =
     !!pcb &&
     !!c?.finished &&
@@ -546,11 +546,21 @@ export function Lesson({
   } else if (asking?.kind === 'pcb') {
     emotion = 'think'
     speech = `这张 PCB 里已经有${/^\d/.test(asking.items) ? ' ' : ''}${asking.items}。我不会删掉它们，会接着往里画，可以吗？`
-    body = <small>不会自动保存，做完也能撤销。</small>
+    body = <small>做完也能撤销。</small>
     actions = (
       <>
         {quiet('先不做', () => demo('deny'))}
         {primary('可以，做吧', () => demo('allow'))}
+      </>
+    )
+  } else if (asking?.kind === 'store') {
+    emotion = 'think'
+    speech = '导入和检查电路板时，嘉立创会自己把工程存盘，我拦不住。继续吗？'
+    body = <small>想留着现在的文件，可以先复制一份工程文件夹。其他步骤都不存盘。</small>
+    actions = (
+      <>
+        {quiet('先不做', () => demo('deny'))}
+        {primary('可以存盘', () => demo('allow'))}
       </>
     )
   } else if (asking) {
@@ -569,7 +579,7 @@ export function Lesson({
           。可以吗？
         </>
       )
-    body = <small>不会自动保存，画完也能撤销。</small>
+    body = <small>画原理图不会自动保存，画完也能撤销。</small>
     actions = (
       <>
         {quiet('先不画', () => demo('deny'))}
@@ -723,7 +733,14 @@ export function Lesson({
     }
   } else if (c?.finished) {
     emotion = 'celebrate'
-    body = <Completion lesson={lesson} playing={playing && !!event?.finished} later={later.length} />
+    body = (
+      <Completion
+        lesson={lesson}
+        stored={!!pcb?.board?.parts.length}
+        playing={playing && !!event?.finished}
+        later={later.length}
+      />
+    )
     actions = (
       <>
         {undoButton}

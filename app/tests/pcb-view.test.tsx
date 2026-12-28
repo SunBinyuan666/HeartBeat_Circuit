@@ -237,6 +237,8 @@ test('每一步最多一个主按钮，自己画时只检查，断线、暂停�
   lesson.busy = null as never
   lesson.asking = { kind: 'pcb', items: '3 个元件' }
   expect(html()).toMatch(/已经有 3 个元件.*不会删掉.*可以，做吧/)
+  lesson.asking = { kind: 'store' }
+  expect(html()).toMatch(/会自己把工程存盘.*先不做.*可以存盘/)
   lesson.asking = null
   lesson.paused = true
   expect(html()).toContain('继续画')

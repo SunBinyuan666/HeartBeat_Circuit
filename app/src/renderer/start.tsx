@@ -179,7 +179,7 @@ export function Start({ state, cancel }: { state: State; cancel?: () => void }) 
               </fieldset>
             </div>
             <div className="foot">
-              <small>不会自动保存，满意了再按 Ctrl+S。</small>
+              <small>画原理图不会自动保存。做电路板时，嘉立创在导入和检查时会自己存盘。</small>
               <div className="actions">
                 <button type="button" className="quiet" onClick={() => setPlan(false)}>
                   返回

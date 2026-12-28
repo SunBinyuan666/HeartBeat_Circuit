@@ -130,6 +130,10 @@ export function fakePcb(env: NodeJS.ProcessEnv, read: () => RawCircuit) {
     if (id !== input.projectId || env.XINDONG_FAKE_STATUS === 'red') throw Error('工程已切换或断开。')
     if (before && JSON.stringify(before) !== JSON.stringify(raw)) throw Error('板子已变化，请重新检查。')
     const result = () => ({ raw: structuredClone(raw) })
+    // 嘉立创在导入和 DRC 时会自己存盘。
+    const stored = (what: string) => {
+      env.XINDONG_FAKE_STORED = `${env.XINDONG_FAKE_STORED ?? ''}${what} `
+    }
     function focus(refs: string[]) {
       const parts = raw.parts.filter((p) => refs.includes(p.ref))
       const points = parts.flatMap(({ box: [l, b, r, t] }) => [
@@ -163,7 +167,10 @@ export function fakePcb(env: NodeJS.ProcessEnv, read: () => RawCircuit) {
         return result()
       }
       case 'board':
-        if (op.importParts) imported(input, raw)
+        if (op.importParts) {
+          imported(input, raw)
+          stored('sch')
+        }
         if (op.frame) raw.outlines.push(structuredClone(outline))
         raw.holes.push(...op.holes.map((h) => ({ ...h, id: `hole-${h.x}-${h.y}` })))
         if (!raw.tracks.length) rats(raw)
@@ -197,6 +204,7 @@ export function fakePcb(env: NodeJS.ProcessEnv, read: () => RawCircuit) {
         break
       case 'drc': {
         const drc = env.XINDONG_FAKE_PCB_DRC
+        stored('pcb')
         return {
           ...result(),
           violations:

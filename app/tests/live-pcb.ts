@@ -168,6 +168,7 @@ try {
   let before: Awaited<ReturnType<typeof hashes>> | undefined
   const groups = new Map<string, string[]>()
   let done = ''
+  let drawn: typeof before
   for (;;) {
     const { lesson, status } = await read()
     if (lesson.error) throw Error(lesson.error)
@@ -184,6 +185,7 @@ try {
       await invoke(session, watchViews)
       stop = await record(app, name, resolve('.artifacts/l1-live-pcb.mp4'))
     }
+    if (lesson.busy?.kind === 'auto' && before) drawn = await hashes()
     const steps = lesson.pcb?.steps.filter((s) => s.done).map((s) => s.id) ?? []
     if (steps.join() !== done) {
       done = steps.join()
@@ -287,7 +289,9 @@ try {
   )
   report.DRC通过 = drc === true
   assert.equal(drc, true)
-  assert.deepEqual(await hashes(), before, '做板时工程文件被存盘')
+  // 导入时嘉立创会存原理图，DRC 时会存 PCB。方案页写明了，其他步骤都不该存。
+  assert.deepEqual(drawn, before, '画原理图时工程文件被存盘')
+  const stored = await hashes()
 
   await button('生成生产文件').click()
   const { pcb: exported, error } = await idle()
@@ -315,7 +319,7 @@ try {
   for (const part of ['C8734', 'C14663', 'C72044', 'C23228', 'C25804', 'C318884', 'C124378'])
     assert.match(bom, new RegExp(`\\b${part}\\b`), `BOM 缺少 ${part}`)
   for (const { ref } of board.parts) assert.match(spots, new RegExp(`\\b${ref}\\b`), `坐标缺少 ${ref}`)
-  assert.deepEqual(await hashes(), before, '导出时工程文件被存盘')
+  assert.deepEqual(await hashes(), stored, '导出时工程文件被存盘')
   await shot('files')
 
   // 下单页没有撤销按钮，这里直接走接口，和按钮发的是同一条命令。
@@ -340,7 +344,7 @@ try {
   })
   await shot('undo')
   assert.equal(buildCircuit(await new EdaAdapter(id).readCircuit()).parts.length, 10, '原理图被动过')
-  assert.deepEqual(await hashes(), before, '撤销时工程文件被存盘')
+  assert.deepEqual(await hashes(), stored, '撤销时工程文件被存盘')
   const opened = await app.evaluate(() => (globalThis as unknown as { opened: string[] }).opened)
   assert.deepEqual(opened, [], '打开过网页或文件夹')
   assert.equal((await read()).lesson.pcb?.ordered, null)

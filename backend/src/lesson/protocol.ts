@@ -3,7 +3,7 @@ import { action, fields, progress, type State } from './engine.ts'
 import { pcbSteps } from '../pcb/types.ts'
 
 const project = {projectId:z.string().min(1),projectName:z.string()}
-const pcb = z.strictObject({step:z.enum(pcbSteps),way:z.enum(['auto','self','together']),hashes:z.array(z.string()).optional()})
+const pcb = z.strictObject({step:z.enum(pcbSteps),way:z.enum(['auto','self','together']),hashes:z.array(z.string()).optional(),stores:z.boolean().optional()})
 const current = z.strictObject({version:z.literal(3),...project,state:progress,pcb:pcb.optional()})
 const index = z.int().nonnegative()
 const legacy = z.strictObject({

@@ -101,10 +101,12 @@ export function Completion({
   lesson,
   playing,
   later,
+  stored,
 }: {
   lesson: State['lesson']
   playing: boolean
   later: number
+  stored: boolean
 }) {
   const count = Object.values(lesson.sketch.parts).filter((p) => p.present).length
   const byDemo = lesson.completed.filter((r) => r.mode === 'demo').length
@@ -128,7 +130,7 @@ export function Completion({
         <dt>可以回顾</dt>
         <dd>{later ? `还有 ${later} 道题没做，随时能回来看。` : '题目都做过了。'}</dd>
       </dl>
-      <small>图还没保存，满意就在嘉立创里按 Ctrl+S。</small>
+      {!stored && <small>图还没保存，满意就在嘉立创里按 Ctrl+S。</small>}
     </div>
   )
 }

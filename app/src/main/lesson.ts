@@ -47,6 +47,7 @@ type Job = {
 }
 type Asking =
   | { kind: 'pcb'; items: string }
+  | { kind: 'store' }
   | { kind: 'write'; project: string }
   | { kind: 'replace'; refs: string[]; wires: number; title: string }
 type Course = Saved['state']
@@ -123,6 +124,7 @@ export function controller<T extends UndoIds = Undo>(
     if (!editor?.pcb || data?.state.step !== 8 || !matches()) return
     data.pcb ??= { step: 'board', way: ownWay ? 'self' : 'together' }
     if (data.pcb.way === 'auto') data.pcb.way = 'together'
+    if (practiced) data.pcb.stores = true
     board = pcbLesson(data.pcb, editor.pcb, data.projectId)
     return board
   }
@@ -214,6 +216,8 @@ export function controller<T extends UndoIds = Undo>(
   let paused: Session | undefined
   let question: { asking: Asking; session: Session; key?: string; pcb?: Request } | undefined
   let writable = false
+  // 练习工程是面板自己建的，方案页写明了会存盘，不用再问。
+  let practiced = false
   const layouts: PinLayouts = {}
   const history: {
     session: Session
@@ -475,7 +479,8 @@ export function controller<T extends UndoIds = Undo>(
     scanError = failure
     update(true)
   }
-  function resetCourse(id: string, mode: Way) {
+  function resetCourse(id: string, mode: Way, made = false) {
+    practiced = made
     ownWay = mode === 'self'
     board = undefined
     courseId++
@@ -497,7 +502,7 @@ export function controller<T extends UndoIds = Undo>(
     if (job?.kind !== 'opening') return
     if (now() - job.since >= 75000) return finish('', '打开嘉立创超时，请切到练习工程窗口或重新尝试。')
     if (!projectId || job.target !== projectId || !job.way) return
-    resetCourse(projectId, job.way)
+    resetCourse(projectId, job.way, true)
   }
   async function practice(mode: Way) {
     if (!editor) return
@@ -749,12 +754,12 @@ export function controller<T extends UndoIds = Undo>(
     if (job || checking || data?.state.phase === 'check' || !active || !data || !matches()) return
     if (question) {
       if (action !== 'allow' && action !== 'deny') return
-      const { session, key, pcb } = question
+      const { asking, session, key, pcb } = question
       question = undefined
       if (pcb && board) {
         if (action === 'allow') return void runPcb(pcb, key)
         if (board.progress.way === 'auto') board.progress.way = 'together'
-        board.state.message = '已停下，没有写入电路板。'
+        board.state.message = `已停下，没有${asking.kind === 'store' ? '存盘' : '写入电路板'}。`
         return finish(board.state.message)
       }
       if (action === 'deny') return finish('已停下，这一步没有画。')
@@ -973,7 +978,7 @@ export function controller<T extends UndoIds = Undo>(
       if (job !== run) return
       if (ask && !run.stopping)
         question = {
-          asking: { kind: 'pcb', items: ask.items },
+          asking: ask.items ? { kind: 'pcb', items: ask.items } : { kind: 'store' },
           session: { before: owner.state, auto: action === 'auto' },
           pcb: action,
           key: ask.key,

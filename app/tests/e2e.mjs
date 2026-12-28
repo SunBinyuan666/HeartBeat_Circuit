@@ -40,6 +40,7 @@ async function open(data, extra = {}) {
       XINDONG_FAKE_LOCATE_ERROR: '',
       XINDONG_FAKE_MANUAL: '',
       XINDONG_FAKE_VIEW: '',
+      XINDONG_FAKE_STORED: '',
       XINDONG_FAKE_PCB_NONEMPTY: '',
       XINDONG_FAKE_PCB_ROUTE_FAIL: '',
       XINDONG_FAKE_PCB_DRC: '',
@@ -454,6 +455,10 @@ const flows = {
     await t.pcbLook('pcb-board')
     assert.equal((await t.pcb()).board?.parts.length ?? 0, 0, '没点就开始写了')
     await click('帮我做这步')
+    await text('嘉立创会自己把工程存盘')
+    await t.pcbLook('pcb-store')
+    assert.equal(await t.get('XINDONG_FAKE_STORED'), '', '没同意就存盘了')
+    await click('可以存盘')
     await t.made('board')
     const start = (await t.pcb()).board
     assert.equal(start.parts.length, 10)
@@ -574,6 +579,7 @@ const flows = {
     }
     const help = async (step) => {
       await click('帮我做这步')
+      if (step === 'board') await click('可以存盘')
       await t.made(step)
       assert.equal((await t.read()).lesson.way, 'self', '画法被换掉了')
       await click('下一步')
@@ -624,6 +630,7 @@ const flows = {
     await extra.click('接着做成电路板')
     await extra.click('一起画')
     await extra.click('帮我做这步')
+    await extra.click('可以存盘')
     await extra.made('board')
     await extra.click('下一步')
     await extra.click('帮我做这步')
@@ -649,6 +656,7 @@ const flows = {
     await click('接着做成电路板')
     await click('一起画')
     await click('帮我做这步')
+    await click('可以存盘')
     await text('这张 PCB 里已经有')
     await t.pcbLook('pcb-ask')
     await click('先不做')
@@ -741,6 +749,7 @@ const flows = {
     await legacy.click('打开看看')
     await legacy.click('接着做成电路板')
     await legacy.button('帮我做这步').click()
+    await legacy.click('可以存盘')
     await legacy.made('board')
     await legacy.close()
   },

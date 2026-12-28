@@ -30,6 +30,9 @@ type Change = { step: PcbStep; before: RawBoard; after: RawBoard }
 const key = same
 const index = (s: PcbStep) => pcbSteps.indexOf(s)
 const saveTip = '还没保存，满意就按 Ctrl+S。'
+// 4.1.140 的导入变更会存原理图，DRC 会存 PCB，没有不存盘的接口，所以要先征得同意。
+const store = 'store'
+const storedTip = '检查时嘉立创已经存过盘。'
 const changed = '板子或原理图有变化，请重新检查。'
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -95,6 +98,7 @@ export function pcbLesson(progress: Progress, editor: PcbEditor, projectId: stri
     allow?: string,
   ) {
     const auto = action === 'auto'
+    if (allow === store) progress.stores = true
     const call = async (op: Operation, before?: RawBoard) => {
       signal.throwIfAborted()
       const result = await editor.execute(projectId, op, before, signal)
@@ -228,6 +232,12 @@ export function pcbLesson(progress: Progress, editor: PcbEditor, projectId: stri
         state.issues = []
         return
       }
+      // 用户没点过同意，切回来时只看不查，免得悄悄存盘。
+      if (!progress.stores && index(state.step) >= index('check')) {
+        const report = review()
+        failAt(report.first ?? 'check', report.issues)
+        return
+      }
       await validate()
       return
     }
@@ -278,7 +288,9 @@ export function pcbLesson(progress: Progress, editor: PcbEditor, projectId: stri
         requireCheck()
         return
       }
-      if (await validate()) state.message = `这一步检查通过。${saveTip}`
+      const checking = state.step === 'check'
+      if (checking && !progress.stores) return { items: '', key: store }
+      if (await validate()) state.message = `这一步检查通过。${checking ? storedTip : saveTip}`
       return
     }
     if (state.step === 'order') return
@@ -296,6 +308,11 @@ export function pcbLesson(progress: Progress, editor: PcbEditor, projectId: stri
             : '前面的步骤有变化，请先检查。'
         return
       }
+      if (
+        !progress.stores &&
+        (step === 'check' || (step === 'board' && connections(graph, raw).length > 0))
+      )
+        return { items: '', key: store }
       if (step !== 'check' && report.issues.length) {
         const ask = safeToWrite()
         if (ask) return ask
@@ -385,7 +402,7 @@ export function pcbLesson(progress: Progress, editor: PcbEditor, projectId: stri
       signal.throwIfAborted()
       if (!(await validate())) return
       if (!auto) {
-        state.message = `这一步已核对。${saveTip}`
+        state.message = `这一步已核对。${step === 'check' ? storedTip : saveTip}`
         return
       }
       select(pcbSteps[index(step) + 1])
@@ -393,7 +410,7 @@ export function pcbLesson(progress: Progress, editor: PcbEditor, projectId: stri
       if (step === 'check') break
       await delay(350)
     }
-    state.message = `检查通过。${saveTip} 生产文件和下单由你决定。`
+    state.message = `检查通过。${storedTip}生产文件和下单由你决定。`
   }
   return {
     state,
