@@ -181,3 +181,30 @@ test('选择嘉立创窗口时优先可见的，全部最小化时不跳到别�
   expect(pickWindow(hidden, 9)?.id).toBe(2)
   expect(pickWindow([])).toBeNull()
 })
+test('轮询带上跟随要求，读回的电路板交给课程，旧窗口的不要', async () => {
+  let title = 'A'
+  const raw = { uuid: 'b' }
+  const watchStatus = vi.fn().mockResolvedValue({ state: { ...data, board: '1' }, raw })
+  const onBoard = vi.fn()
+  const tick = monitor(
+    () => ({ id: 1, title }),
+    vi.fn(),
+    async () => ({ version: '4.1', adapter: { watchStatus } }),
+    Date.now,
+    undefined,
+    undefined,
+    () => ({ board: true }),
+    onBoard,
+  )
+  await tick()
+  expect(watchStatus).toHaveBeenLastCalledWith(undefined, { board: true })
+  expect(onBoard).toHaveBeenCalledExactlyOnceWith(raw)
+  const late = Promise.withResolvers<object>()
+  watchStatus.mockReturnValueOnce(late.promise)
+  const pending = tick()
+  title = 'B'
+  await tick()
+  late.resolve({ state: data, raw })
+  await pending
+  expect(onBoard).toHaveBeenCalledTimes(1)
+})
