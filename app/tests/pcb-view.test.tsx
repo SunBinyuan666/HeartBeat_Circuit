@@ -297,9 +297,7 @@ test('没做成时小芯不笑，撤销和停下不算没做成', () => {
     face(at('route', false, { failed: true, message: '已有走线，已保留。请继续手工布线后检查。' })),
   ).toBe('sad')
   expect(face(at('route', false, { message: '已撤销这一步。' }))).toBe('wave')
-  expect(face(at('route', false, { message: '已停止。已发出的操作可能已写入，请核对板子。' }))).toBe(
-    'wave',
-  )
+  expect(face(at('route', false, { message: '已停止。图还没保存，满意就按 Ctrl+S' }))).toBe('wave')
   const files = ready.files
   expect(
     face(

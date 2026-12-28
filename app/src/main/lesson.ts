@@ -993,7 +993,7 @@ export function controller<T extends UndoIds = Undo>(
       target.state.failed = false
       pcbPaused = run.stopping === 'pause'
       target.progress.way = pcbPaused ? 'auto' : (run.way ?? 'together')
-      target.state.message = `${pcbPaused ? '已暂停。' : '已停止。'}已发出的操作可能已写入，请核对板子。${saveTip}`
+      target.state.message = `${pcbPaused ? '已暂停。' : '已停止。'}${saveTip}`
     } else if (!question && action === 'auto' && target.progress.way === 'auto')
       target.progress.way = 'together'
     finish(target.state.message)

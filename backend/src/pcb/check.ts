@@ -19,7 +19,7 @@ export function drcIssues(raw:RawBoard,rows:Violation[]):PcbIssue[] {
       p.pads.some(q=>'id' in q && id===q.id) || id.startsWith(p.ref+'.'))) ||
       position && position.x>=p.box[0] && position.x<=p.box[2] && position.y>=p.box[1] && position.y<=p.box[3]).map(p=>p.ref)
     const title=translations.find(([test])=>test.test(name))?.[1] ?? name
-    return {id:'drc:'+i,title,refs,message:(refs.join('、')||'电路板')+'：'+title+(title===name?'':'（'+name+'）')}
+    return {id:'drc:'+i,title,refs,message:(refs.join('、')||'电路板')+'：'+(title===name?'':'嘉立创规则 ')+name}
   })
 }
 

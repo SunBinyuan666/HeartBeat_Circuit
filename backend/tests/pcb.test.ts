@@ -114,7 +114,8 @@ test('空焊盘、网络不一致和 DRC 原规则名',()=>{
   assert.deepEqual(connections(c,raw).map(i=>i.refs[0]).sort(),['R1','U1'])
   const result=drcIssues(raw,[{ruleName:'UNTRANSLATED',obj1:'D1'},{ruleName:'clearance',obj1:'C1'}])
   assert.equal(result[0]?.title,'UNTRANSLATED')
-  assert.match(result[1]!.message,/C1.*太近/)
+  assert.match(result[1]!.title,/太近/)
+  assert.equal(result[1]!.message,'C1：嘉立创规则 clearance')
 })
 
 const AsyncFunction=Object.getPrototypeOf(async()=>{}).constructor

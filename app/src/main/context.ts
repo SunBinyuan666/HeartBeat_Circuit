@@ -129,7 +129,9 @@ export function context(material: Material, kind: Kind, input: unknown): Context
       goal: `PCB · ${title[pcb.step]}`,
       passed: done,
       later: [],
-      conclusion: pcb.issues.map((i) => i.message).join('\n') || (done ? '本步已通过' : '本步还未通过'),
+      conclusion:
+        pcb.issues.map((i) => `${i.title}。${i.message}`).join('\n') ||
+        (done ? '本步已通过' : '本步还未通过'),
       circuit: m
         ? [
             `去耦距离 ${m.decoupling.map((d) => `${d.ref} ${d.mm} mm`).join('、')}`,
