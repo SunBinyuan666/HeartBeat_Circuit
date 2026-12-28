@@ -29,7 +29,7 @@ type Board = {
   pours: string[]
   rats: number
 }
-type View = { left: number; right: number; top: number; bottom: number }
+type View = { kind: string; box: number[]; ok: boolean }
 
 // 自己读一遍板子，不用面板的读板代码，两边对得上才可信。单位 mil。
 const readBoard = `
@@ -50,10 +50,20 @@ return {type:3, parts, loose:pads.filter(p => !own.has(p.getState_PrimitiveId())
   vias:(await eda.pcb_PrimitiveVia.getAll()).length,
   pours:(await eda.pcb_PrimitivePour.getAll()).map(p => p.getState_Net() + p.getState_Layer()).sort(),
   rats:(await eda.pcb_Document.getRatlines()).items.length}`
-// 三个参数都不传就不移动画面，只取回当前看到的范围。
-const readView = `
-const doc = await eda.dmt_SelectControl.getCurrentDocumentInfo()
-return doc?.documentType === 3 ? await eda.dmt_EditorControl.zoomTo() : null`
+// 4.1.140 在 PCB 页调用 zoomTo() 必定报错，读不到当前视野。
+// 改为在测试窗口里记下每次缩放请求的范围和返回值，画面有没有跟上再看录屏。
+const watchViews = `
+if (globalThis.__xdViews) return true
+const log = globalThis.__xdViews = []
+for (const [owner, kind] of [[eda.dmt_EditorControl,'zoomToRegion'],[eda.pcb_Document,'zoomToBoardOutline']]) {
+  const origin = owner[kind]
+  owner[kind] = async function (...args) {
+    const ok = await origin.apply(this, args)
+    log.push({kind, box:args.slice(0,4), ok})
+    return ok
+  }
+}
+return true`
 
 const run = promisify(execFile)
 await sweep()
@@ -147,12 +157,8 @@ async function pcb(action: 'export' | 'undo') {
   return lesson.pcb
 }
 const mm = (a: Pad, b: Pad) => Math.hypot(a.x - b.x, a.y - b.y) * 0.0254
-const size = (v: View) => Math.abs((v.right - v.left) * (v.top - v.bottom))
-const holds = (v: View, [x1, y1, x2, y2]: Box) =>
-  Math.min(v.left, v.right) <= x1 &&
-  Math.max(v.left, v.right) >= x2 &&
-  Math.min(v.top, v.bottom) <= y1 &&
-  Math.max(v.top, v.bottom) >= y2
+const holds = ({ box: [left, right, top, bottom] }: View, [x1, y1, x2, y2]: Box) =>
+  left <= x1 && right >= x2 && Math.min(top, bottom) <= y1 && Math.max(top, bottom) >= y2
 
 try {
   await button('看看方案').click()
@@ -161,7 +167,6 @@ try {
   await button('开始画').click()
   let before: Awaited<ReturnType<typeof hashes>> | undefined
   const groups = new Map<string, string[]>()
-  const views: View[] = []
   let done = ''
   for (;;) {
     const { lesson, status } = await read()
@@ -176,6 +181,7 @@ try {
       assert.equal(status.project, name)
       before = await hashes()
       session = await findSession()
+      await invoke(session, watchViews)
       stop = await record(app, name, resolve('.artifacts/l1-live-pcb.mp4'))
     }
     const steps = lesson.pcb?.steps.filter((s) => s.done).map((s) => s.id) ?? []
@@ -185,11 +191,6 @@ try {
     }
     const working = lesson.pcb?.working
     if (working?.group) groups.set(working.group, working.refs)
-    // 视野在一组写完之后才移过去，所以摆放期间一直取样，最后再对。
-    if (session && working?.step === 'place') {
-      const view = await invoke<View | null>(session, readView)
-      if (view && JSON.stringify(view) !== JSON.stringify(views.at(-1))) views.push(view)
-    }
     if (lesson.pcb?.step === 'order' && !lesson.busy) break
     if (!lesson.busy && (lesson.pcb?.issues.length || lesson.notice))
       throw Error(lesson.notice || JSON.stringify(lesson.pcb?.issues))
@@ -208,27 +209,31 @@ try {
   const id = session
   const board = await invoke<Board>(id, readBoard)
   assert.equal(board.type, 3, '嘉立创当前页不是 PCB')
-  const full = await invoke<View>(id, readView)
+  const views = await invoke<View[]>(id, 'return globalThis.__xdViews')
   assert.equal(groups.size, 6)
   const missed = [...groups].filter(
     ([, refs]) =>
       !views.some(
         (v) =>
-          size(v) < size(full) * 0.9 &&
+          v.kind === 'zoomToRegion' &&
+          v.ok &&
           refs.every((ref) => {
             const part = board.parts.find((p) => p.ref === ref)
             return part && holds(v, part.box)
           }),
       ),
   )
-  report.取到的视野 = views.length
-  report.没拍到视野的组 = missed.map(([group]) => group)
-  // 取样要走命令行，可能错过一两组，录屏再人工看。
-  assert.ok(missed.length <= 2, `视野没有跟上：${missed.map(([group]) => group).join('、')}`)
-  assert.ok(
-    board.parts.every((p) => holds(full, p.box)),
-    '摆完没有回到全板',
+  report.缩放请求 = views.length
+  assert.deepEqual(
+    missed.map(([group]) => group),
+    [],
+    '有的组没有把视野移过去',
   )
+  assert.ok(
+    views.every((v) => v.ok),
+    '有缩放请求没有成功',
+  )
+  assert.equal(views.at(-1)?.kind, 'zoomToBoardOutline', '最后没有回到全板')
 
   // 元件和网络逐脚对原理图。先离开 PCB 页读图，面板也要能认得出还是同一个工程。
   const circuit = buildCircuit(await new EdaAdapter(id).readCircuit())
