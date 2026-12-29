@@ -199,7 +199,11 @@ export function verify(d:Design) {
     if(a===b||low(pos)||high(neg)&&!high(pos)||v!=null&&g!=null&&v<g)
       issue('polarity','极性接反或两端同网',ref)
     else if(p.kind==='led') checkLed(p,a,b)
-    else if(!high(pos)&&!low(neg)&&(v==null||g==null)) unsure(ref,'无法确定两端电位顺序')
+    else if(!high(pos)&&!low(neg)&&(v==null||g==null)){
+      // 夹在两个信号之间的二极管（如 555 的充放电回路）电位来回变，程序判断不了，提醒用户即可。
+      if(p.kind==='diode') doubts.add(ref+' 夹在两个信号之间，方向由 AI 核对过，程序查不出，焊之前请再看一眼')
+      else unsure(ref,'无法确定两端电位顺序')
+    }
   }
   return {problems,doubts:[...doubts]}
 }

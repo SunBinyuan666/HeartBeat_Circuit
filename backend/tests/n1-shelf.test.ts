@@ -100,6 +100,23 @@ test('芯片直接点灯按供电电压算，灌电流和拉电流都查，三�
   assert.deepEqual(board('1kΩ',true,true),[])
 })
 
+test('夹在两个信号之间的二极管只提醒，极性电容照样拦下',async()=>{
+  const r=await designBoard('路灯',fake())
+  assert.ok(r.ok)
+  function between(kind:'diode'|'capacitor'){
+    const d=structuredClone(r.ok?r.design:null!)
+    const led=d.parts.find(p=>p.ref==='LED1')!
+    d.parts.push({...led,ref:'D9',kind,role:'充电回路',spec:'电解',device:{...led.device,pins:[{number:'1',name:'A'},{number:'2',name:'K'}]}} as any)
+    d.blocks[0]!.refs.push('D9')
+    d.nets.push(...['1','2'].map(n=>({name:'S'+n,kind:'signal',voltage:null,pins:['D9.'+n,'R9.'+n]})) as any)
+    return verify(d)
+  }
+  const diode=between('diode')
+  assert.ok(diode.doubts.some(x=>x.startsWith('D9 ')&&x.includes('焊之前')))
+  assert.ok(!diode.problems.some(p=>p.code==='uncertain'))
+  assert.ok(between('capacitor').problems.some(p=>p.code==='uncertain'&&p.refs.includes('D9')))
+})
+
 test('讲解只收得到的功能块和网络，回答过滤位号，正在画时不接受改动',async()=>{
   const made=await designBoard('路灯',fake())
   assert.ok(made.ok)

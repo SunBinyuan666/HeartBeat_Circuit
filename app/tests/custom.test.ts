@@ -102,19 +102,29 @@ test('市电给出低压建议，没选 AI 和停下都说清楚', async () => {
   expect(stop.board.busy()).toBe(false)
 }, 20000)
 
-test('AI 出错换成用户听得懂的话', async () => {
+test.each([
+  ['balance', 'AI 请求失败 balance', [], '余额不足'],
+  ['selection', '5 轮仍未选到 R3、D1', [], '没找到合适的 R3、D1'],
+  [
+    'verification',
+    '修正 3 轮仍未通过',
+    [{ code: 'led_limit', message: 'LED 缺少串联电阻', refs: ['LED1'] }],
+    'LED1 LED 缺少串联电阻。我没有画',
+  ],
+  ['invalid_output', 'AI 输出格式错误', [], '不完整'],
+])('AI 出错换成用户听得懂的话 %s', async (reason, message, problems, said) => {
   const designBoard = async () => ({
     ok: false as const,
-    reason: 'balance',
-    message: 'AI 请求失败 balance',
-    problems: [],
+    reason,
+    message,
+    problems,
     doubts: [],
     design: undefined,
   })
   const { board, until } = setup({}, { engine: { designBoard } })
   board.act({ type: 'start', text })
   await until((s) => s.status === 'failed')
-  expect(board.snapshot().message).toContain('余额不足')
+  expect(board.snapshot().message).toContain(said)
 })
 
 test('在嘉立创里拖动元件后，画面跟着动，检查作废，再查一遍才能导出', async () => {

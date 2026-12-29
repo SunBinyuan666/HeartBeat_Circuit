@@ -229,7 +229,7 @@ export function customBoard(
     const options = { provider, eda: made.eda, signal, onEvent }
     const result = from ? await revise(from, text, options) : await designBoard(text, options)
     signal.throwIfAborted()
-    if (!result.ok) throw Error(reasons[result.reason] ?? result.message)
+    if (!result.ok) throw Error(sorry(result))
     const { design } = result
     if (!settled) settle(design)
     if (from) {
@@ -239,6 +239,23 @@ export function customBoard(
       })
     }
     await board(design, made, signal)
+  }
+  function sorry({
+    reason,
+    message,
+    problems,
+  }: Extract<Awaited<ReturnType<typeof designBoard>>, { ok: false }>) {
+    const [first] = problems
+    if (reason === 'verification' && first) {
+      const refs =
+        first.refs.length && !first.message.includes(first.refs[0]) ? `${first.refs.join('、')} ` : ''
+      return `AI 改了三遍，检查还是没过：${refs}${first.message}。我没有画，免得画出一块坏板。可以重试，或者把需求说得更具体一点。`
+    }
+    if (reason === 'selection')
+      return `在立创商城里没找到合适的 ${message.replace(/^.*未选到 /, '')}。可以重试，或者换个做法。`
+    if (reason === 'invalid_output' || reason === 'invalid_pick' || reason === 'plan')
+      return 'AI 这次的回答不完整，请重试。'
+    return reasons[reason] ?? message
   }
   // 引擎的事件写给开发者看，这里换成用户听得懂的话。
   function words({ stage, refs, message }: Event) {
