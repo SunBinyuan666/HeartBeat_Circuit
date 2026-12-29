@@ -3,7 +3,7 @@ import type {z} from 'zod'
 import type {Provider} from '../ai/provider.ts'
 import {designSchema,type Design,type Device,type Problem} from './model.ts'
 import {rules,planPrompt,planSchema,selectPrompt,selectSchema,wirePrompt,wiringSchema} from './prompts.ts'
-import {normalize,search,readDevice,type Candidate,type Eda} from './library.ts'
+import {known,normalize,search,readDevice,type Candidate,type Eda} from './library.ts'
 import {verify} from './verify.ts'
 import {draw} from './draw.ts'
 
@@ -79,7 +79,8 @@ async function run(text:string,options:Options,previous?:Design){
   try{
     event('plan',previous?'确定需要修改的器件和连线':'理解需求并拟定低压方案')
     const context={request:text,previous}
-    let plan=await ask(planSchema,planPrompt,context)
+    const shelf=[...known.values()].map(({lcsc,kind,name,use})=>[lcsc,kind,name,use].join(' '))
+    let plan=await ask(planSchema,planPrompt,{...context,shelf})
     const selected=new Map<string,Candidate>(),tried=new Map<string,string[]>()
     const cache=new Map<string,Candidate[]>()
     const original=previous?.parts??[]
@@ -112,11 +113,19 @@ async function run(text:string,options:Options,previous?:Design){
         tried.set(ref,history)
       }
       for(const [k,v] of await search(eda,words,signal)) cache.set(k,v)
-      const pools=new Map(refs.map(ref=>[ref,new Map(tried.get(ref)!.toReversed()
+      // 从常用件表里点名的直接用，不再问一遍 AI。
+      for(const {ref,searches} of open){
+        const id=searches[0]?.trim().toUpperCase() ?? ''
+        const c=known.has(id)?cache.get(normalize(id))?.[0]:undefined
+        if(c) selected.set(ref,c)
+      }
+      const rest=refs.filter(ref=>!selected.has(ref))
+      if(!rest.length) break
+      const pools=new Map(rest.map(ref=>[ref,new Map(tried.get(ref)!.toReversed()
         .flatMap(k=>cache.get(k)??[]).map(c=>[c.uuid,c]))]))
       const candidates=Object.fromEntries([...pools].map(([r,m])=>[r,[...m.values()].map(compact)]))
-      event('select','第 '+round+' 轮核对规格并选料',refs)
-      const choice=await ask(selectSchema,selectPrompt,{...context,plan,candidates,tried:Object.fromEntries(tried),
+      event('select','第 '+round+' 轮核对规格并选料',rest)
+      const choice=await ask(selectSchema,selectPrompt,{...context,shelf,plan,candidates,tried:Object.fromEntries(tried),
         selected:Object.fromEntries([...selected].map(([ref,c])=>[ref,compact(c)]))})
       if(choice.change){
         const old=plan
@@ -174,7 +183,8 @@ async function run(text:string,options:Options,previous?:Design){
       doubts=report.doubts
       design.doubts=doubts
       if(previous) checkRevision(previous,design,plan,problems)
-      if(problems.length||doubts.length) continue
+      // 查得出的问题必须改完。AI 自己拿不准的让它再想一轮，还在就写给用户看。
+      if(problems.length||doubts.length&&i===0) continue
       event('review','设计已通过检查',refs)
       const changes=previous?diff(previous,design):undefined
       const undo=previous?[]:await draw(design,eda,signal,group=>group.length?

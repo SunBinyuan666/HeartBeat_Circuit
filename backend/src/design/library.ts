@@ -1,3 +1,4 @@
+import shelf from '../../content/shelf.json' with {type:'json'}
 import {canvas} from '../eda/scripts.ts'
 import {deviceSchema,type Device} from './model.ts'
 
@@ -24,7 +25,9 @@ const rows=[]
 for(const key of __CLI__.args.keys){
   for(let i=0;;i++){
     try{
-      rows.push(await eda.lib_Device.search(key,undefined,undefined,undefined,10,1) ?? [])
+      // 立创编号要逐个精确取，模糊搜索会混进数字相近的别的器件。
+      if(/^C\\d+$/i.test(key)) rows.push((await eda.lib_Device.getByLcscIds([key.toUpperCase()]) ?? []).slice(0,1).map(h=>({...h,supplierId:key.toUpperCase()})))
+      else rows.push(await eda.lib_Device.search(key,undefined,undefined,undefined,10,1) ?? [])
       break
     }catch(e){
       if(i>=5 || !/DOCUMENT_NOT_READY/.test(e?.code+' '+e)) throw e
@@ -34,6 +37,8 @@ for(const key of __CLI__.args.keys){
 }
 return rows
 `
+// 核对过引脚和封装的常用件。库里有些条目没写参数，以这里的为准。
+export const known=new Map(shelf.map(p=>[p.lcsc,p]))
 export const normalize=(s:string)=>s.trim().replace(/\s+/g,' ').toLowerCase()
 
 export async function search(eda:Eda,words:string[],signal?:AbortSignal) {
@@ -53,8 +58,9 @@ export async function search(eda:Eda,words:string[],signal?:AbortSignal) {
         const props=Object.fromEntries(Object.entries(h.otherProperty??{}).filter(([,v])=>v!=null)
           .map(([k,v])=>[k,String(v)]))
         if(Array.isArray(h.classification)) props.classification=h.classification.join('/')
+        Object.assign(props,known.get(lcsc)?.props)
         const link=(item:Link|undefined,uuid?:string)=>uuid ? {uuid,libraryUuid:item?.libraryUuid||h.libraryUuid} : undefined
-        hits.set(h.uuid,{uuid:h.uuid,libraryUuid:h.libraryUuid,lcsc,name:h.name,description:h.description??'',
+        hits.set(h.uuid,{uuid:h.uuid,libraryUuid:h.libraryUuid,lcsc,name:h.name,description:h.description||known.get(lcsc)?.use||'',
           footprint:h.footprintName??h.footprint?.name??'',props,
           symbol:link(h.symbol,h.symbol?.uuid||h.symbolUuid||props.Symbol),
           package:link(h.footprint,h.footprint?.uuid||h.footprintUuid||props.Footprint)})

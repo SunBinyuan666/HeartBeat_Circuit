@@ -105,8 +105,8 @@ return rows.flatMap(c=>Object.entries(c.pinInfoMap).map(([k,p])=>
 
 export async function draw(design:Design,eda:Eda,signal?:AbortSignal,onBatch?:(refs:string[])=>void) {
   const d=designSchema.parse(design)
-  const {problems,doubts}=verify(d)
-  if(problems.length||doubts.length) throw Error(problems[0]?.message??doubts[0])
+  const {problems}=verify(d)
+  if(problems.length) throw Error(problems[0]!.message)
   const expected=new Map(d.nets.flatMap(n=>n.pins.map(id=>[id,n.name] as const)))
   for(const id of d.nc) expected.set(id,'')
   const parts=d.blocks.flatMap(b=>b.refs.map(designator=>{

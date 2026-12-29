@@ -152,7 +152,11 @@ export function verify(d:Design) {
     const vf=voltages(props['Voltage - Forward(Vf)']||props['Forward Voltage']||props.Vf||
       description.match(/正向压降(?:\(Vf\))?[:：]([^;；]+)/i)?.[1])
     const sink=adjacent(to).some(x=>x.kind==='mosfet'&&byName(x,/^(D|Drain)$/i)===to&&low(byName(x,/^(S|Source)$/i)))
-    const v=value(from),g=sink?0:value(to)
+    // 芯片直接点灯时，按输出最高、灌电流到 0V 的最坏情况算。
+    const chipPin=(n:Net)=>n.kind==='signal'&&adjacent(n).some(chip)
+    const rail=Math.max(...d.nets.filter(high).map(n=>n.voltage??0))
+    const npn=adjacent(to).some(x=>x.kind==='transistor'&&byName(x,/^(C|Collector)$/i)===to&&low(byName(x,/^(E|Emitter)$/i)))
+    const v=value(from)??(chipPin(from)?rail:null),g=sink||npn?0:value(to)??(chipPin(to)?0:null)
     const currents=current!=null?[current]:v!=null&&g!=null?vf.map(drop=>(v-g-drop)*1000/ohms):[]
     if(!currents.length||currents.some(Number.isNaN)) unsure(p.ref,'无法确定 LED 电流，请核对供电、压降和限流参数')
     else for(const ma of currents) if(ma<1||ma>20){

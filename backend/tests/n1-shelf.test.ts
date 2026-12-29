@@ -1,0 +1,122 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import shelf from '../content/shelf.json' with {type:'json'}
+import {designBoard,type Event} from '../src/design/agent.ts'
+import {known,search} from '../src/design/library.ts'
+import {kinds} from '../src/design/model.ts'
+import {planSchema,wiringSchema} from '../src/design/prompts.ts'
+import {verify} from '../src/design/verify.ts'
+import {answer,brief,tell} from '../src/design/talk.ts'
+import type {Provider} from '../src/ai/provider.ts'
+import {fake,plan,wiring} from './n1-fake.ts'
+
+
+test('常用件表编号不重复，类别有效，电阻都写明阻值',()=>{
+  assert.equal(known.size,shelf.length)
+  for(const p of shelf){
+    assert.match(p.lcsc,/^C\d+$/)
+    assert.ok((kinds as readonly string[]).includes(p.kind),p.lcsc+' '+p.kind)
+    assert.ok(p.name&&p.use)
+    if(p.kind==='resistor') assert.equal(p.props?.Resistance,p.name)
+    if(p.kind==='led') assert.match(p.props?.['Voltage - Forward(Vf)']??'',/^\d+(\.\d+)?V$/)
+  }
+})
+
+test('编号精确取件，补上库里没写的参数和说明',async()=>{
+  const rows:any[]=[{uuid:'u',libraryUuid:'l',name:'0603WAF1001T5E',symbolUuid:'s',footprintUuid:'f'}]
+  const calls:string[][]=[]
+  const eda={projectId:'p',pageId:'g',run:async(code:string,args:object)=>{
+    const run=new (Object.getPrototypeOf(async()=>{}).constructor)('eda','__CLI__','setTimeout',code)
+    return run({
+      dmt_Project:{getCurrentProjectInfo:()=>({uuid:'p'})},
+      dmt_SelectControl:{getCurrentDocumentInfo:()=>({uuid:'g',documentType:1,parentProjectUuid:'p'})},
+      sch_Document:{waitForAllDocsConsistent:()=>({ok:true})},
+      lib_Device:{getByLcscIds:(ids:string[])=>{calls.push(ids);return rows},search:()=>{throw Error('不该模糊搜索')}}
+    },{args},(fn:()=>void)=>fn())
+  }}
+  const found=await search(eda as any,['c21190'])
+  assert.deepEqual(calls,[['C21190']])
+  const [c]=[...found.values()][0]!
+  assert.equal(c!.lcsc,'C21190')
+  assert.equal(c!.props.Resistance,'1kΩ')
+  assert.match(c!.description,/0603/)
+})
+
+test('点名常用件时不再问 AI 选料，方案和选料都能看到常用件表',async()=>{
+  const f=fake('',(s)=>{
+    if(s===planSchema) return {...plan,parts:plan.parts.map(p=>p.ref==='R1'?{...p,searches:['C25804']}:p)}
+  })
+  const name=plan.parts.find(p=>p.ref==='R1')!.searches[0]
+  const run=f.eda.run
+  f.eda.run=(code,args,ms)=>run('eda.lib_Device.getByLcscIds=()=>eda.lib_Device.search('+JSON.stringify(name)+').slice(2,3)\n'+code,args,ms)
+  const events:Event[]=[]
+  const r=await designBoard('路灯',{...f,onEvent:e=>events.push(e)})
+  assert.ok(r.ok,JSON.stringify(r).slice(0,300))
+  assert.equal(r.design.parts.find(p=>p.ref==='R1')!.device.lcsc,'C25804')
+  const [first,choose]=f.requests.map(q=>JSON.parse(q.user))
+  assert.ok(first.shelf.some((x:string)=>x.startsWith('C25804 resistor 10kΩ')))
+  assert.ok(!('R1' in choose.candidates)&&'U1' in choose.candidates)
+  const early=events.find(e=>e.plan)!
+  assert.equal(events.indexOf(early),1)
+  assert.equal(early.plan!.parts.length,plan.parts.length)
+})
+
+test('AI 自己的疑问只逼它再想一轮，仍在就留给用户看；查得出的问题必须改完',async()=>{
+  let round=0
+  const f=fake('',s=>s===wiringSchema?(round++,{...wiring,doubts:['灯板电流没说']}):undefined)
+  const r=await designBoard('路灯',f)
+  assert.ok(r.ok,JSON.stringify(r).slice(0,300))
+  assert.equal(round,2)
+  assert.deepEqual(r.design.doubts,['灯板电流没说'])
+  assert.ok(f.parts.size)
+})
+
+test('芯片直接点灯按供电电压算，灌电流和拉电流都查，三极管开关按 0V 算',async()=>{
+  const r=await designBoard('路灯',fake())
+  assert.ok(r.ok)
+  function board(ohms:string,sink:boolean,npn=false){
+    const d=structuredClone(r.ok?r.design:null!)
+    const led=d.parts.find(p=>p.ref==='LED1')!,res=d.parts.find(p=>p.ref==='R4')!
+    res.device.props.Value=ohms
+    led.device.props.Vf='2V'
+    const anode=led.device.pins.find(p=>p.name==='A')!.number,cathode=led.device.pins.find(p=>p.name!=='A')!.number
+    for(const n of d.nets) n.pins=n.pins.filter(p=>!/^(LED1|R4)\./.test(p))
+    const [vcc,gnd]=['VCC','GND'].map(n=>d.nets.find(x=>x.name===n)!)
+    // U1 换成一只单片机脚，灯接在脚和电源或地之间。
+    const chip={...d.parts.find(p=>p.ref==='U1')!,ref:'U9',kind:npn?'transistor' as const:'mcu' as const}
+    chip.device={...chip.device,props:{},pins:npn?[{number:'1',name:'B'},{number:'2',name:'E'},{number:'3',name:'C'}]:[{number:'1',name:'PD3'}]} as any
+    d.parts.push(chip)
+    d.blocks[0]!.refs.push('U9')
+    d.nets.push({name:'PIN',kind:'signal',voltage:null,pins:[npn?'U9.3':'U9.1',sink?'LED1.'+cathode:'LED1.'+anode]} as any,
+      {name:'MID',kind:'signal',voltage:null,pins:[sink?'LED1.'+anode:'LED1.'+cathode,'R4.1']} as any)
+    ;(sink?vcc:gnd)!.pins.push('R4.2')
+    if(npn){gnd!.pins.push('U9.2');d.nets.push({name:'BASE',kind:'signal',voltage:null,pins:['U9.1','R1.1']} as any)}
+    return verify(d).problems.filter(p=>p.refs.includes('LED1')).map(p=>p.code)
+  }
+  for(const sink of [false,true]){
+    assert.deepEqual(board('1kΩ',sink),[])
+    assert.deepEqual(board('10Ω',sink),['led_current'])
+  }
+  assert.deepEqual(board('1kΩ',true,true),[])
+})
+
+test('讲解只收得到的功能块和网络，回答过滤位号，正在画时不接受改动',async()=>{
+  const made=await designBoard('路灯',fake())
+  assert.ok(made.ok)
+  const d=made.design
+  assert.ok(brief(d).nets.some(n=>n.pins.some(p=>/^U1\.\d+\(.+\)$/.test(p))))
+  const reply=(value:unknown):Provider=>async()=>({ok:true,value})
+  const id=d.blocks[0]!.id
+  assert.deepEqual(await tell(d,reply({blocks:[{id,say:' 供电 ',flow:['VCC','没有','GND']},{id:'x',say:'多余',flow:[]}]})),
+    {[id]:{say:'供电',flow:['VCC','GND']}})
+  assert.deepEqual(await tell(d,async()=>({ok:false,reason:'timeout'})),{})
+  assert.deepEqual(await tell(d,reply({乱:1})),{})
+  const said={reply:'换成 12V 要动 U1。',emotion:'happy',change:'改成 12V 供电',refs:['U1','U77']}
+  const now={stage:'done',issues:[]}
+  const free=await answer(d,'改成 12V',{...now,canChange:true},{provider:reply(said)})
+  assert.ok(free.ok)
+  assert.deepEqual([free.value.change,free.value.refs],['改成 12V 供电',['U1']])
+  const busy=await answer(d,'改成 12V',{...now,canChange:false},{provider:reply(said)})
+  assert.ok(busy.ok&&busy.value.change===null)
+  assert.deepEqual(await answer(d,'?',{...now,canChange:true},{provider:reply({...said,reply:' '})}),{ok:false,reason:'invalid_output'})
+})
