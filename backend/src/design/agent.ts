@@ -187,7 +187,9 @@ async function run(text:string,options:Options,previous?:Design){
       event('verify','逐脚核对连接、极性和电气参数',refs)
       const nets=mergeNets(previous,w)
       if(nets.some(n=>Math.abs(n.voltage??0)>24)) return unsupported('网络电压超过 24V。')
-      const result=designSchema.safeParse({...base,...w,nets})
+      // 一个元件排不成一排，去掉就好，不用为它返工。
+      const layout={...w.layout,rows:w.layout.rows.filter(r=>r.refs.length>1)}
+      const result=designSchema.safeParse({...base,...w,layout,nets})
       if(!result.success){
         problems=result.error.issues.map(e=>({code:'schema',message:e.path.join('.')+' '+e.message,refs:[]}))
         doubts=w.doubts

@@ -43,7 +43,7 @@ test('40 件自动换行，不覆盖已有图元，图框过小安全退出',asy
   d.blocks=Array.from({length:5},(_,i)=>({id:'b'+i,name:'电阻组',purpose:'测试',refs:d.parts.slice(i*8,i*8+8).map(p=>p.ref)}))
   d.nets=d.nets.slice(0,2).map((n,i)=>({...n,pins:d.parts.map(p=>p.ref+'.'+(i+1))}))
   d.nc=[]
-  d.layout={edge:[],near:[],apart:[]}
+  d.layout={edge:[],near:[],apart:[],rows:[]}
   const items=await draw(d,f.eda)
   assert.equal(items.length,7)
   const rows=[...f.parts.values()]
@@ -132,7 +132,7 @@ test('丝印冲突或电解脚名无法确认时阻止出图',async()=>{
     const f=fake(mode)
     const r=await designBoard(text,f)
     assert.ok(!r.ok)
-    if(mode==='numeric') assert.ok(r.doubts.some(x=>x.includes('C1')))
+    if(mode==='numeric') assert.ok(r.problems.some(p=>p.code==='polarity_unknown'&&p.refs.includes('C1')))
     else assert.ok(r.problems.some(p=>p.code==='silk'))
     assert.equal(f.parts.size,0)
   }

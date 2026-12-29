@@ -77,5 +77,11 @@
   {"lcsc": "C111887", "kind": "regulator", "name": "L7805CV", "use": "TO-220，输入 7.5 到 25V，输出 5V，压差大时会发热"},
   {"lcsc": "C209779", "kind": "potentiometer", "name": "RK09K 10kΩ 旋钮电位器", "use": "带轴可以装旋钮，经常要拧时用，2 脚是中间脚"},
   {"lcsc": "C12676", "kind": "crystal", "name": "16MHz 晶振", "use": "HC-49S 贴片，两脚各配 22pF 到 GND，给 ATMEGA328P 用"},
-  {"lcsc": "C12674", "kind": "crystal", "name": "8MHz 晶振", "use": "HC-49S 贴片，两脚各配 22pF 到 GND，给 STM32F103 用"}
+  {"lcsc": "C12674", "kind": "crystal", "name": "8MHz 晶振", "use": "HC-49S 贴片，两脚各配 22pF 到 GND，给 STM32F103 用"},
+  {"lcsc": "C35449", "kind": "relay", "name": "SRD-05VDC-SL-C 5V 继电器", "use": "线圈 5V 约 71mA，不分正负，用 MOS 管或三极管推并加续流二极管。COM 接电源，NO 平时断开，触点只接 24V 以内", "pins": {"1": "COIL1", "2": "NO", "3": "NC", "4": "COIL2", "5": "COM"}},
+  {"lcsc": "C30431", "kind": "relay", "name": "SRD-12VDC-SL-C 12V 继电器", "use": "线圈 12V 约 30mA，不分正负，用 MOS 管或三极管推并加续流二极管。COM 接电源，NO 平时断开，触点只接 24V 以内", "pins": {"1": "COIL1", "2": "NO", "3": "NC", "4": "COIL2", "5": "COM"}},
+  {"lcsc": "C37308", "kind": "capacitor", "name": "100uF 16V 电解电容", "use": "贴片 6.3mm，有极性，1 脚是正极，给电机、舵机储能", "props": {"Capacitance": "100uF", "Type": "铝电解"}, "pins": {"1": "+", "2": "-"}},
+  {"lcsc": "C360605", "kind": "buzzer", "name": "5V 无源蜂鸣器", "use": "压电式，不分正负，要给约 4kHz 方波才响，能变音调"},
+  {"lcsc": "C65114", "kind": "connector", "name": "2.54mm 排针 2x3", "use": "6 位两排，做 ATMEGA328P 的 ISP 下载口"},
+  {"lcsc": "C13527", "kind": "ic", "name": "CD4013BM96", "use": "双 D 触发器 SOIC-14，3 到 18V，做按一下翻转或先按锁定"}
 ]

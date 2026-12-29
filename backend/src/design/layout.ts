@@ -49,6 +49,7 @@ function solve(d:Design,items:Item[],width:number,height:number,holes:Layout['ho
   const pair=(a:string,b:string)=>[index.get(a),index.get(b)] as const
   const near=d.layout.near.map(n=>pair(n.ref,n.to)).filter((p):p is readonly [number,number]=>p.every(i=>i!==undefined))
   const away=d.layout.apart.map(n=>pair(n.ref,n.from)).filter((p):p is readonly [number,number]=>p.every(i=>i!==undefined))
+  const rows=d.layout.rows.map(r=>r.refs.map(ref=>index.get(ref)).filter(i=>i!==undefined)).filter(r=>r.length>1)
   const diagonal=Math.hypot(width,height)
   // 地靠铺铜连，不必拉近；带负载的线要短而粗。
   const nets=d.nets.filter(n=>n.kind!=='ground').map(n=>{
@@ -59,13 +60,14 @@ function solve(d:Design,items:Item[],width:number,height:number,holes:Layout['ho
   const spots:Spot[]=items.map(()=>({x:width*(0.2+0.6*next()),y:-height*(0.2+0.6*next()),rot:Math.floor(next()*4)}))
   const boxOf=(i:number)=>at(items[i]!.boxes[spots[i]!.rot]!,spots[i]!)
   const padOf=(i:number,j:number)=>{const p=items[i]!.pads[spots[i]!.rot]![j]!;return {x:p.x+spots[i]!.x,y:p.y+spots[i]!.y,net:p.net}}
-  function clash() {
+  // 坐标按 10 mil 取整，挤在一起时会差一两 mil。打分用足间距，验收时放宽到 slack。
+  function clash(slack=0) {
     let bad=0
-    const boxes=items.map((_,i)=>boxOf(i))
+    const over=(v:number)=>Math.max(0,v-slack),boxes=items.map((_,i)=>boxOf(i))
     for (const [i,a] of boxes.entries()) {
-      bad+=Math.max(0,rim-a[0])+Math.max(0,a[2]-width+rim)+Math.max(0,a[3]+rim)+Math.max(0,rim-height-a[1])
-      for (const b of blocked) bad+=Math.max(0,-apart(a,b))
-      for (let j=0;j<i;j++) bad+=Math.max(0,gap-apart(a,boxes[j]!))
+      bad+=over(rim-a[0])+over(a[2]-width+rim)+over(a[3]+rim)+over(rim-height-a[1])
+      for (const b of blocked) bad+=over(-apart(a,b))
+      for (let j=0;j<i;j++) bad+=over(gap-apart(a,boxes[j]!))
     }
     return bad
   }
@@ -88,6 +90,22 @@ function solve(d:Design,items:Item[],width:number,height:number,holes:Layout['ho
       // 插口朝板外，一排脚顺着板边，线才插得进去。摆错方向比离边远一点更糟。
       sum+=Math.min(...sides.map(([gap,x,y])=>Math.max(0,gap-rim)*5+
         (q.plug && size>12?(1-(f.x*x+f.y*y)/size)*250:0)+(q.plug && (x?along:-along)>1?900:0)))
+    }
+    // 排成一排：同一条线上、间隔相等、朝向一致，横着竖着都行。
+    for (const row of rows) {
+      // 间隔至少放得下位号，靠板边那侧也给位号留一行字的地方。
+      const word=Math.max(...row.map(i=>items[i]!.part.ref.length))*letter+20
+      const spread=(main:'x'|'y',cross:'x'|'y')=>{
+        const c=row.map(i=>center(boxes[i]!)),line=c.map(p=>p[cross]).sort((a,b)=>a-b)[c.length>>1]!
+        const step=(c.at(-1)![main]-c[0]![main])/(c.length-1)
+        return c.reduce((s,p,k)=>s+Math.abs(p[cross]-line)*12+(k?Math.abs(p[main]-c[k-1]![main]-step)*4:0),0)
+          +Math.max(0,word-Math.abs(step))*c.length*2
+      }
+      sum+=Math.min(spread('x','y'),spread('y','x'))+row.filter(i=>spots[i]!.rot!==spots[row[0]!]!.rot).length*600
+      for (const i of row) if (!items[i]!.edge) {
+        const [l,b,r,t]=boxes[i]!
+        sum+=Math.max(0,90-Math.min(l,width-r,-t,height+b))*3
+      }
     }
     // 同一功能的元件聚在一起，讲解时能一眼看清是哪一块。
     for (const [b] of d.blocks.entries()) {
@@ -116,25 +134,35 @@ function solve(d:Design,items:Item[],width:number,height:number,holes:Layout['ho
   for (let k=0;k<rounds;k++) {
     const heat=1-k/rounds,temperature=600*heat**2+0.5,penalty=1+30*(1-heat)
     if (k%400===0) now=cost(penalty)
-    const i=Math.floor(next()*items.length),old={...spots[i]!}
-    const pick=next()
-    let j=-1
-    if (pick<0.15 && items.length>1) {
-      j=(i+1+Math.floor(next()*(items.length-1)))%items.length
-      const other={...spots[j]!}
-      Object.assign(spots[j]!,{x:old.x,y:old.y}); Object.assign(spots[i]!,{x:other.x,y:other.y})
-    } else if (pick<0.35) spots[i]!.rot=Math.floor(next()*4)
-    else {
-      const reach=20+heat*width*0.5
-      spots[i]!.x=snap(old.x+(next()*2-1)*reach); spots[i]!.y=snap(old.y+(next()*2-1)*reach)
+    const i=Math.floor(next()*items.length)
+    const reach=20+heat*width*0.5,dx=(next()*2-1)*reach,dy=(next()*2-1)*reach
+    const pick=next(),before=new Map<number,Spot>()
+    const move=(n:number,to:Partial<Spot>)=>{
+      if (!before.has(n)) before.set(n,{...spots[n]!})
+      Object.assign(spots[n]!,to)
     }
+    if (rows.length && pick<0.12) {
+      // 一排灯或按键要一起动，单个挪永远走不出去。
+      const row=rows[Math.floor(next()*rows.length)]!
+      if (next()<0.6) for (const n of row) move(n,{x:snap(spots[n]!.x+dx),y:snap(spots[n]!.y+dy)})
+      else {
+        const rot=Math.floor(next()*4),upright=next()<0.5,back=next()<0.5?-1:1
+        const size=Math.max(...row.map(n=>{const [l,b,r,t]=items[n]!.boxes[rot]!;return upright?t-b:r-l}))
+        const step=snap(size+gap+10+next()*250*heat)*back,from=spots[row[0]!]!,{x,y}=from
+        for (const [k,n] of row.entries()) move(n,{x:snap(x+dx+(upright?0:k*step)),y:snap(y+dy+(upright?k*step:0)),rot})
+      }
+    } else if (pick<0.2) {
+      const block=items[i]!.block
+      for (const [n,q] of items.entries()) if (q.block===block) move(n,{x:snap(spots[n]!.x+dx),y:snap(spots[n]!.y+dy)})
+    } else if (pick<0.35 && items.length>1) {
+      const j=(i+1+Math.floor(next()*(items.length-1)))%items.length,{x,y}=spots[i]!
+      move(i,{x:spots[j]!.x,y:spots[j]!.y}); move(j,{x,y})
+    } else if (pick<0.55) move(i,{rot:Math.floor(next()*4)})
+    else move(i,{x:snap(spots[i]!.x+dx),y:snap(spots[i]!.y+dy)})
     const then=cost(penalty)
     if (then<=now || next()<Math.exp((now-then)/temperature)) now=then
-    else {
-      if (j>=0) Object.assign(spots[j]!,{x:spots[i]!.x,y:spots[i]!.y})
-      Object.assign(spots[i]!,old)
-    }
-    if (heat<0.4 && now<best && clash()===0) {best=now;kept=spots.map(s=>({...s}))}
+    else for (const [n,old] of before) Object.assign(spots[n]!,old)
+    if (heat<0.4 && now<best && clash(4)===0) {best=now;kept=spots.map(s=>({...s}))}
   }
   return kept.length?{spots:kept,cost:best}:undefined
 }
@@ -167,7 +195,7 @@ export function layout(d:Design,raw:RawBoard):Layout {
   items.sort((a,b)=>area(b.boxes[0]!)-area(a.boxes[0]!))
   const need=items.reduce((s,q)=>{const [l,b,r,t]=q.boxes[0]!;return s+(r-l+gap+40)*(t-b+gap+40)},0)
   const longest=Math.max(...items.map(q=>{const [l,b,r,t]=q.boxes[0]!;return Math.max(r-l,t-b)}))
-  const rounds=Math.min(24000,4000+items.length*900)
+  const rounds=Math.min(45000,4000+items.length*1200)
   let scale=1.9
   for (let i=0;i<6;i++,scale*=1.2) {
     const h=Math.sqrt((need*scale+4*corner*corner*0.4)/1.3)

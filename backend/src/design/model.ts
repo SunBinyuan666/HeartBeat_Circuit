@@ -29,7 +29,9 @@ export const designSchema=z.object({
   layout:z.object({
     edge:z.array(z.object({ref,why:text})),
     near:z.array(z.object({ref,to:ref,why:text})),
-    apart:z.array(z.object({ref,from:ref,why:text}))
+    apart:z.array(z.object({ref,from:ref,why:text})),
+    // 要排成一排的，按先后顺序写。旧版存下的设计没有这一项。
+    rows:z.array(z.object({refs:z.array(ref).min(2),why:text})).default([])
   })
 })
 export type Device=z.infer<typeof deviceSchema>

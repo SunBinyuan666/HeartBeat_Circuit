@@ -2,8 +2,8 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import shelf from '../content/shelf.json' with {type:'json'}
 import {designBoard,type Event} from '../src/design/agent.ts'
-import {known,search} from '../src/design/library.ts'
-import {kinds} from '../src/design/model.ts'
+import {known,readDevice,search} from '../src/design/library.ts'
+import {kinds,type Design} from '../src/design/model.ts'
 import {planSchema,selectSchema,wiringSchema} from '../src/design/prompts.ts'
 import {misfit,verify} from '../src/design/verify.ts'
 import {answer,brief,tell} from '../src/design/talk.ts'
@@ -140,6 +140,50 @@ test('夹在两个信号之间的二极管只提醒，极性电容照样拦下',
   assert.ok(diode.doubts.some(x=>x.startsWith('D9 ')&&x.includes('焊之前')))
   assert.ok(!diode.problems.some(p=>p.code==='uncertain'))
   assert.ok(between('capacitor').problems.some(p=>p.code==='uncertain'&&p.refs.includes('D9')))
+})
+
+test('二极管看接法判断方向：并在蜂鸣器两端要反着，串在电源里装反要拦，跨在稳压芯片上的保护管放行',async()=>{
+  const made=await designBoard('路灯',fake())
+  assert.ok(made.ok)
+  function flagged(anode:string,cathode:string,change:(d:Design)=>void=()=>{}){
+    const d=structuredClone(made.ok?made.design:null!)
+    const led=d.parts.find(p=>p.ref==='LED1')!
+    // 角色故意不写「续流」，AI 的措辞不固定。
+    d.parts.push({...led,ref:'D9',kind:'diode',role:'蜂鸣器反向尖峰保护',device:{...led.device,props:{},pins:[{number:'1',name:'K'},{number:'2',name:'A'}]}} as any)
+    d.blocks[0]!.refs.push('D9')
+    d.nets.push({name:'V9',kind:'power',voltage:9,pins:['X1.1','X1.2']},{name:'SIG',kind:'signal',voltage:null,pins:['X1.3','X1.4']} as any)
+    change(d)
+    for(const [name,pin] of [[anode,'D9.2'],[cathode,'D9.1']] as const) d.nets.find(n=>n.name===name)!.pins.push(pin)
+    return verify(d).problems.some(p=>p.code==='polarity'&&p.refs.includes('D9'))
+  }
+  const buzzer=(d:Design)=>{d.parts.find(p=>p.ref==='J2')!.kind='buzzer'}
+  assert.equal(flagged('LAMP_NEG','VCC',buzzer),false)
+  assert.equal(flagged('VCC','LAMP_NEG',buzzer),true)
+  assert.equal(flagged('V9','VCC'),false)
+  assert.equal(flagged('VCC','V9'),true)
+  assert.equal(flagged('VCC','GND'),true)
+  assert.equal(flagged('GND','SIG'),false)
+  assert.equal(flagged('SIG','VCC'),false)
+  assert.equal(flagged('VCC','V9',d=>{
+    const u=d.parts.find(p=>p.ref==='U1')!
+    d.parts.push({...u,ref:'U8',kind:'regulator',device:{...u.device,props:{},pins:[{number:'1',name:'VIN'},{number:'2',name:'VOUT'}]}} as any)
+    d.nets.find(n=>n.name==='V9')!.pins.push('U8.1')
+    d.nets.find(n=>n.name==='VCC')!.pins.push('U8.2')
+  }),false)
+})
+
+test('库里只写脚号的继电器和电解电容用核对过的脚名，没核对过的电解退回重选',async()=>{
+  for(const lcsc of ['C35449','C30431','C37308']){
+    const names=known.get(lcsc)!.pins as Record<string,string>,numbers=Object.keys(names)
+    const eda={projectId:'p',pageId:'g',run:async()=>({pins:numbers.map(n=>({number:n,name:n})),pads:numbers.map(n=>({padNumber:n})),source:undefined})}
+    const d=await readDevice(eda as any,{uuid:'u',libraryUuid:'l',lcsc,name:lcsc,footprint:'f',description:'',props:{},
+      symbol:{uuid:'s',libraryUuid:'l'},package:{uuid:'f',libraryUuid:'l'}} as any)
+    assert.deepEqual(Object.fromEntries(d.pins.map(p=>[p.number,p.name])),names)
+  }
+  const cap=(name:string)=>({ref:'C1',kind:'capacitor',role:'储能',why:'',spec:'100uF 电解',
+    device:{name:'电解',props:{},pins:[{number:'1',name:name?'+':'1'},{number:'2',name:name?'-':'2'}]}}) as any
+  assert.deepEqual(misfit(cap('')).map(p=>p.code),['polarity_unknown'])
+  assert.deepEqual(misfit(cap('有')),[])
 })
 
 test('讲解只收得到的功能块和网络，回答过滤位号，正在画时不接受改动',async()=>{

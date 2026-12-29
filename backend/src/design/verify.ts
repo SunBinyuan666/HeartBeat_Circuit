@@ -39,8 +39,9 @@ export function misfit(p:Part):Problem[] {
     if(!Array.isArray(pads)||numbers.some(n=>!pads.includes(n))||pads.some(n=>!numbers.includes(n)))
       issue('pads','符号脚号与封装焊盘编号不一致')
   }
-  const {plus}=polarity(p)
+  const {plus,minus}=polarity(p)
   if(polar(p)&&plus&&props.positivePad&&props.positivePad!==plus) issue('silk','封装丝印正极与符号不一致')
+  if(polar(p)&&(!plus||!minus)) issue('polarity_unknown','看不出哪只脚是正极，换一个脚名写明正负的，或改用无极性电容')
   return out
 }
 
@@ -74,8 +75,9 @@ export function verify(d:Design) {
       }
     }
   }
-  for(const ref of [...grouped,...edge.map(x=>x.ref),...near.flatMap(x=>[x.ref,x.to]),...apart.flatMap(x=>[x.ref,x.from])])
+  for(const ref of [...grouped,...edge.map(x=>x.ref),...near.flatMap(x=>[x.ref,x.to]),...apart.flatMap(x=>[x.ref,x.from]),...d.layout.rows.flatMap(r=>r.refs)])
     if(!parts.has(ref)) issue('unknown_ref','分组或布局引用了不存在的位号 '+ref,ref)
+  for(const r of d.layout.rows) if(new Set(r.refs).size!==r.refs.length) issue('layout','同一排里位号重复',...r.refs)
   for(const x of [...near,...apart]) if(x.ref===('to'in x?x.to:x.from)) issue('layout','不能和自身建立布局关系',x.ref)
   function connect(id:string,n?:Net){
     if(!all.has(id)) issue('unknown_pin','不存在的引脚 '+id,owner(id))
@@ -200,13 +202,20 @@ export function verify(d:Design) {
     if(!plus||!minus){unsure(ref,'脚名无法确定极性');continue}
     const a=net(p,plus),b=net(p,minus)
     if(!a||!b){issue('polarity','极性器件未接全',ref);continue}
-    const reverse=flyback.has(p)||p.kind==='diode'&&/续流|反接保护并联|flyback/i.test(p.role)
-    const [pos,neg]=reverse?[b,a]:[a,b]
+    // 并在线圈、蜂鸣器、风扇这类负载两端的二极管是续流用的，平时应该反着。看接法，不看 AI 怎么描述它。
+    const across=p.kind==='diode'&&(flyback.has(p)||/续流|反接保护并联|flyback/i.test(p.role)||adjacent(a)
+      .some(x=>x!==p&&['relay','motor','buzzer','inductor','connector'].includes(x.kind)&&terminals(x).includes(b)))
+    const [pos,neg]=across?[b,a]:[a,b]
     const v=value(pos),g=value(neg)
-    if(a===b||low(pos)||high(neg)&&!high(pos)||v!=null&&g!=null&&v<g)
+    const lower=v!=null&&g!=null&&v<g
+    // 其余的二极管可能是钳位，接地端或信号端朝哪边都有用处。只拦把电源正着短到地的，
+    // 和串在两段电源之间却装反的（跨在稳压芯片进出口上的保护管本来就反着）。
+    const guard=adjacent(a).some(x=>x.kind==='regulator'&&terminals(x).includes(b))
+    const wrong=p.kind==='diode'&&!across?high(a)&&(low(b)||high(b)&&lower&&!guard):low(pos)||high(neg)&&!high(pos)||lower
+    if(a===b||wrong)
       issue('polarity','极性接反或两端同网',ref)
     else if(p.kind==='led') checkLed(p,a,b)
-    else if(!high(pos)&&!low(neg)&&(v==null||g==null)){
+    else if(!high(pos)&&!low(neg)&&(p.kind!=='diode'||!high(neg)&&!low(pos))&&(v==null||g==null)){
       // 夹在两个信号之间的二极管（如 555 的充放电回路）电位来回变，程序判断不了，提醒用户即可。
       if(p.kind==='diode') doubts.add(ref+' 夹在两个信号之间，方向由 AI 核对过，程序查不出，焊之前请再看一眼')
       else unsure(ref,'无法确定两端电位顺序')

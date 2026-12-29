@@ -147,5 +147,7 @@ export async function readDevice(eda:Eda,c:Candidate):Promise<Device> {
   const {numbers,positive}=footprintData(source??'',pads)
   if(numbers.length) props.padNumbers=JSON.stringify(numbers)
   if(positive) props.positivePad=String(positive)
-  return deviceSchema.parse({...c,pins,props})
+  // 库里的脚名只写了编号时，用核对过的名字，继电器和电解电容才分得清哪只脚是哪只。
+  const names=known.get(c.lcsc)?.pins as Record<string,string>|undefined
+  return deviceSchema.parse({...c,props,pins:names?pins.map(p=>({...p,name:names[p.number]??p.name})):pins})
 }

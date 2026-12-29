@@ -13,7 +13,7 @@ export const wiring=wiringSchema.parse({nets:lamp.nets.map(n=>({...n,
   nc:lamp.nc,doubts:[],removeNets:[],layout:{
     edge:['J1','J2','RV1'].map(ref=>({ref,why:'操作'})),
     near:[['C3','U1'],['R4','LED1'],['R5','LED2']].map(([ref,to])=>({ref,to,why:'就近'})),
-    apart:['LED1','LED2'].map(from=>({ref:'LDR1',from,why:'避光'}))}})
+    apart:['LED1','LED2'].map(from=>({ref:'LDR1',from,why:'避光'})),rows:[]}})
 
 type Request=Parameters<Provider>[0]
 type Row={ref:string;device:{uuid:string};x:number;y:number}

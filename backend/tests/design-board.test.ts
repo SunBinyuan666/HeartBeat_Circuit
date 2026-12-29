@@ -72,6 +72,21 @@ test('按用途摆：不重叠不出界，接口和光敏靠边，去耦贴芯�
     assert.equal(Math.abs(a.y-b.y)>Math.abs(a.x-b.x),side,ref)
   }
 })
+test('写明一排的元件真的排成一排：同一条线、间隔相等、朝向一致，板子不因此变大',()=>{
+  const d=design(),raw=imported(d),before=layout(d,raw)
+  d.layout.rows=[{refs:['R4','R2','R3'],why:'一排'}]
+  const l=layout(d,raw),moves=new Map(l.groups.flatMap(g=>g.moves).map(m=>[m.ref,m]))
+  const row=d.layout.rows[0]!.refs.map(r=>moves.get(r)!)
+  const spread=(k:'x'|'y')=>Math.max(...row.map(m=>m[k]))-Math.min(...row.map(m=>m[k]))
+  const [main,cross]=spread('x')>spread('y')?['x','y'] as const:['y','x'] as const
+  assert.ok(spread(cross)<=40,'偏离 '+spread(cross))
+  // 电阻不分正负，调个头看起来一样。
+  assert.equal(new Set(row.map(m=>m.rotation%180)).size,1)
+  const steps=row.slice(1).map((m,i)=>m[main]-row[i]![main])
+  assert.ok(steps.every(s=>Math.sign(s)===Math.sign(steps[0]!)),'要按写的先后顺序')
+  assert.ok(Math.max(...steps.map(Math.abs))-Math.min(...steps.map(Math.abs))<=60,steps.join())
+  assert.ok(l.width<=before.width*1.21)
+})
 test('有内容的板子不动，接错网、没布通、离得不对都不算完成',async()=>{
   const d=design(),used=board()
   used.outlines=[{id:'o',points:[]}]
