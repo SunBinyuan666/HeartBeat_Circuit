@@ -151,7 +151,7 @@ function server(start: typeof launch, timeoutMs: number) {
     }
   })
 
-  const ask: Provider = ({ system, user, history, schema, signal, onText }) => new Promise(resolve => {
+  const ask: Provider = ({ system, user, history, schema, signal, onText, timeoutMs: limit = timeoutMs }) => new Promise(resolve => {
     const { $schema, ...outputSchema } = z.toJSONSchema(schema)
     let threadId: string | undefined
     let turnId: string | undefined
@@ -159,7 +159,7 @@ function server(start: typeof launch, timeoutMs: number) {
     const deltas = new Map<string, string>()
     const commentary = new Set<string>()
     const job = { begin, fail }
-    const timer = setTimeout(() => cancel('timeout'), timeoutMs)
+    const timer = setTimeout(() => cancel('timeout'), limit)
     const abort = () => cancel('aborted')
 
     function finish(result: Result) {

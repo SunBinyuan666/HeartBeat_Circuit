@@ -32,11 +32,12 @@ export async function createPractice(parentDir:string,now=new Date()):Promise<st
   }
 }
 
-export async function openPractice(path:string):Promise<{projectId:string}> {
+export async function openPractice(path:string):Promise<{projectId:string;pageId:string;sessionId:string}> {
   const {project,sessionId} = await openProject(path,{headless:false,timeoutMs:60000})
   try {
-    if (!await invoke<string>(sessionId,openCopyPage,{pcb:false})) throw Error('未打开原理图')
-    return {projectId:project.uuid}
+    const pageId = await invoke<string>(sessionId,openCopyPage,{pcb:false})
+    if (!pageId) throw Error('未打开原理图')
+    return {projectId:project.uuid,pageId,sessionId}
   } catch (error) {
     await closeSession(sessionId,true)
     throw error

@@ -26,6 +26,7 @@ export type Provider = (request: {
   history?: History
   schema: z.ZodType
   signal?: AbortSignal
+  timeoutMs?: number
   onText?: (raw: string) => void
 }) => Promise<{ ok: true; value: unknown } | { ok: false; reason: Reason }>
 

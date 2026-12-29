@@ -39,7 +39,7 @@ test('打开可见窗口并切到原理图，切页失败时只关新窗口',asy
   t.after(()=>hook.deregister())
   const {openPractice}=await import(new URL('../src/eda/practice.ts?test',import.meta.url).href)
   const {calls}=await import(stub)
-  assert.deepEqual(await openPractice('file'),{projectId:'u'})
+  assert.deepEqual(await openPractice('file'),{projectId:'u',pageId:'p',sessionId:'s'})
   assert.deepEqual(calls[0],['file',{headless:false,timeoutMs:60000}])
   assert.equal(calls[1][0],'s')
   assert.match(calls[1][1],/openDocument/)

@@ -164,6 +164,19 @@ test('DeepSeek 同一片中途停止，忽略剩余数据', async t => {
 })
 
 for (const name of ['deepseek', 'claude'] as const) {
+  test(name + ' 设计请求使用指定超时和独立输出格式', async t => {
+    const timeout = t.mock.method(AbortSignal, 'timeout')
+    const fetch = t.mock.method(globalThis, 'fetch', async () => name === 'claude'
+      ? claude('end_turn', ['{"nets":[]}']) : new Response(data('{"nets":[]}') + 'data: [DONE]\n'))
+    const result = await createProvider(name, 'fake')({ ...input, timeoutMs: 180_000,
+      schema: z.strictObject({ nets: z.array(z.string()) }) })
+    assert.deepEqual(result, { ok: true, value: { nets: [] } })
+    assert.equal(timeout.mock.calls[0]!.arguments[0], 180_000)
+    const body = JSON.parse(String(fetch.mock.calls[0]!.arguments[1]!.body))
+    assert.doesNotMatch(JSON.stringify(body), /reply/)
+    assert.equal(body.max_tokens, 16000)
+  })
+
   test(name + ' 60 秒超时取消底层 fetch，和主动停止区分', async t => {
     const timer = new AbortController()
     const timeout = t.mock.method(AbortSignal, 'timeout', () => timer.signal)

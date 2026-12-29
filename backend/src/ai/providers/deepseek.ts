@@ -17,21 +17,22 @@ async function* lines(body: NonNullable<Response['body']>) {
 }
 
 function openAICompatible(baseUrl: string, model: string) {
-  return (key?: string): Provider => async ({ system, user, history, schema, signal, onText }) => {
+  return (key?: string): Provider => async ({ system, user, history, schema, signal, onText, timeoutMs }) => {
     if (!key?.trim()) return { ok: false, reason: 'auth' }
     if (signal?.aborted) return { ok: false, reason: 'aborted' }
-    const timeout = AbortSignal.timeout(60_000)
+    const timeout = AbortSignal.timeout(timeoutMs ?? 60_000)
     const stop = signal ? AbortSignal.any([signal, timeout]) : timeout
-    const format = '\n仅输出符合以下 schema 的 json，reply 放在第一位。示例：'
-      + '{"reply":"先看看这条线吧！","emotion":"think","action":"none"}\n'
-      + JSON.stringify(z.toJSONSchema(schema))
+    const json = z.toJSONSchema(schema)
+    const chat = json.required?.includes('reply')
+    const format = '\n仅输出符合以下 schema 的 json' + (chat ? '，reply 放在第一位。示例：'
+      + '{"reply":"先看看这条线吧！","emotion":"think","action":"none"}' : '') + '\n' + JSON.stringify(json)
     try {
       const response = await fetch(baseUrl + '/chat/completions', {
         method: 'POST',
         headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
         signal: stop,
         body: JSON.stringify({
-          model, stream: true, max_tokens: 2000,
+          model, stream: true, max_tokens: chat ? 2000 : 16000,
           messages: [{ role: 'system', content: system + format }, ...messages(user, history)],
           response_format: { type: 'json_object' }, thinking: { type: 'disabled' },
         }),

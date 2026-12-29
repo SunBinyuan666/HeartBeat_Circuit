@@ -46,11 +46,11 @@ export function anthropicProvider(key?: string): Provider {
   return async input => {
     if (!key?.trim()) return { ok: false, reason: 'auth' }
     if (input.signal?.aborted) return { ok: false, reason: 'aborted' }
-    const timeout = AbortSignal.timeout(60_000)
+    const timeout = AbortSignal.timeout(input.timeoutMs ?? 60_000)
     const signal = input.signal ? AbortSignal.any([input.signal, timeout]) : timeout
     try {
       sdk ??= new Anthropic({ apiKey: key, timeout: 60_000, maxRetries: 1, logLevel: 'off' })
-      const stream = sdk.messages.stream(request(input), { signal })
+      const stream = sdk.messages.stream(request(input), { signal, timeout: input.timeoutMs ?? 60_000 })
       stream.on('text', (_, raw) => {
         if (!signal.aborted) input.onText?.(raw)
       })

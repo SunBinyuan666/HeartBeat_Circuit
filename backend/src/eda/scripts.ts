@@ -385,7 +385,7 @@ await ensure(page,false)
 return {located:!!bounds && wanted.every(x=>selected.includes(x)) && selected.every(x=>wanted.includes(x))}
 `
 
-const canvas = pageControl + read + `
+export const canvas = pageControl + read + `
 async function snapshot(pageId) {
   const [pageParts,pageWires] = await readCanvas()
   await ensure(pageId,false)
@@ -426,19 +426,21 @@ function samePins(expected,actual,byNumber=false) {
   return expected.length===actual.length && expected.every(q=>actual.some(a=>
     a.number===q.number && (byNumber || a.name===q.name) && a.x===q.x && a.y===q.y))
 }
-async function put(p) {
+async function put(p,created) {
   const {uuid,libraryUuid} = p.device
   const part = await components.create({libraryUuid,uuid},p.x,p.y,'',p.rotation,p.mirror,true,true)
   const id = part?.getState_PrimitiveId()
   if (!id) throw Error('放置 '+p.designator+' 失败')
+  created?.(id)
   const props = {designator:p.designator}
   if (p.value!=null && part.getState_OtherProperty?.()?.Value!==p.value) props.otherProperty = {Value:p.value}
   if (await components.modify(id,props)===false) throw Error('设置位号失败')
   return id
 }
-async function line(points,net) {
+async function line(points,net,created) {
   const w = await wires.create(points,net ?? '')
   if (!w) throw Error('画线失败')
+  created?.(w.getState_PrimitiveId())
   if (net && w.getState_Net?.()!==net && await wires.modify(w.getState_PrimitiveId(),{net})===false)
     throw Error('设置网络名失败')
   return w.getState_PrimitiveId()

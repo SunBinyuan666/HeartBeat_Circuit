@@ -247,6 +247,21 @@ test('停止不等回包，turn id 迟到也只中断一次，丢弃迟到的输
   }
 })
 
+test('Codex 单轮自定义超时不改变下一轮默认值', async t => {
+  const fake = new Fake()
+  const provider = codexProvider(fake.start)
+  t.after(provider.dispose)
+  const first = provider({ ...input, timeoutMs: 15 })
+  fake.begin()
+  assert.deepEqual(await first, { ok: false, reason: 'timeout' })
+  const second = provider(input)
+  fake.respond(5, { thread: { id: 'b' } })
+  fake.respond(6, { turn: { id: 'v' } })
+  await new Promise(resolve => setTimeout(resolve, 25))
+  fake.complete(raw, 'b', 'v')
+  assert.deepEqual(await second, { ok: true, value: reply })
+})
+
 test('启动前已停止不创建进程，超时中断单次提问', async t => {
   const fake = new Fake()
   const provider = codexProvider(fake.start, 15)
