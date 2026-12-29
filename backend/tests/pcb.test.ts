@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os'
 import {crc32,deflateRawSync} from 'node:zlib'
 import {EdaAdapter} from '../src/eda/adapter.ts'
 import {buildCircuit} from '../src/circuit.ts'
-import {H,W,holes,placement,placed,type RawBoard} from '../src/pcb/board.ts'
+import {Fixable,H,W,holes,placement,placed,type RawBoard} from '../src/pcb/board.ts'
 import {inspect,drcIssues,connections} from '../src/pcb/check.ts'
 import {gerber,produce,missingNumbers,orderUrl,verifyFiles} from '../src/pcb/files.ts'
 import {poll,script,type Operation} from '../src/pcb/scripts.ts'
@@ -50,6 +50,38 @@ test('引脚网络与实测焊盘相符，位号随电路角色变化，转向�
   assert.throws(()=>placement(c,raw),/自己摆/)
   c.parts.push(c.parts[0]!)
   assert.throws(()=>placement(c,raw),/自己摆/)
+})
+test('按键封装有小差别照常摆，转了 90° 也摆正，放不下、锁定、在背面分别说清楚',()=>{
+  const {c,raw,part}=sample(),key=part('SW1')
+  const plan=()=>placement(c,raw).find(g=>g.group==='reset')!.moves[0]!
+  const usual=plan()
+  // 焊盘以元件中心为准，按 w × h 重摆，外框跟着变。
+  const shape=(w:number,h:number,edge=33)=>{
+    for(const [i,q] of key.pads.toSorted((a,b)=>+a.number-+b.number).entries()) {
+      q.x=key.x+(i%2?w:-w); q.y=key.y+(i<2?h:-h)
+    }
+    key.box=[key.x-w-edge,key.y-h-edge,key.x+w+edge,key.y+h+edge]
+  }
+  shape(124,70)
+  assert.deepEqual(plan(),usual)
+  shape(150,73)
+  assert.equal(plan().rotation,0)
+  assert.ok(plan().label.x+65<plan().x-183,'位号要让开变宽的焊盘')
+
+  // 逆时针转 90° 存库的同一封装，要转回来，复位脚仍朝上。
+  shape(130,73)
+  for(const q of key.pads) [q.x,q.y]=[key.x-(q.y-key.y),key.y+(q.x-key.x)]
+  key.box=[key.x-106,key.y-163,key.x+106,key.y+163]
+  assert.equal(plan().rotation,270)
+
+  shape(130,140)
+  assert.throws(plan,(e:Error)=>e instanceof Fixable && /SW1 的封装和课程用的不一样.*6\.60 × 3\.71 mm.*6\.60 × 7\.11 mm/.test(e.message) && !/锁定/.test(e.message))
+  shape(130,73)
+  key.locked=true
+  assert.throws(plan,(e:Error)=>e instanceof Fixable && /锁定/.test(e.message) && !/封装/.test(e.message))
+  key.locked=false
+  key.layer=2
+  assert.throws(plan,/背面/)
 })
 test('J2 按目标角度的物理顺序读网络，位号和小字均核对位置、方向和字形参数',()=>{
   const {c,raw,part}=sample(),port=part('J2')

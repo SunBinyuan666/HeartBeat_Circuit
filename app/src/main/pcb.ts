@@ -4,6 +4,7 @@ import type { Saved } from '../../../backend/src/lesson/protocol.ts'
 import {
   bounds,
   distance,
+  Fixable,
   H,
   holes,
   placed,
@@ -368,8 +369,11 @@ export function pcbLesson(progress: Progress, editor: PcbEditor, projectId: stri
           try {
             groups = placement(graph, raw)
           } catch (e) {
-            unsupported = true
-            state.canRun = false
+            // 解锁、翻面或手工摆好后可以接着做，只有整块板不适用时才停用按钮。
+            if (!(e instanceof Fixable)) {
+              unsupported = true
+              state.canRun = false
+            }
             throw e
           }
           for (const [i, { group, moves }] of groups.entries()) {

@@ -83,7 +83,7 @@ export function boardView(raw:RawBoard,c:Circuit):BoardView {
   }
 }
 
-// 先把焊盘反转回封装的 0°，逐脚核对实测偏移，避免同名异封装被硬摆。
+// 课程封装在 0° 时的焊盘偏移。先把读到的焊盘反转回 0° 再逐脚比对，避免同名异封装被硬摆。
 const pitch=[-108,-89,-69,-49,-30,-10,10,30,49,69,89,108]
 const pads:Record<string,number[][]>={
   U1:[...pitch.map(x=>[x,-167]),...pitch.map(y=>[167,y]),...pitch.map(x=>[-x,167]),...pitch.map(y=>[-167,-y])],
@@ -120,27 +120,72 @@ function pinTexts(c:Circuit,raw:RawBoard,port:RawPart,m:Move):PinText[] {
     return {x:m.x+dx,y:m.y+dy,text,net}
   })
 }
+type Box=[number,number,number,number]
+const apart=(a:Box,b:Box)=>Math.max(a[0]-b[2],b[0]-a[2],a[1]-b[3],b[1]-a[3])
+// 用户改一下就能接着做的问题，不要因此停用自动摆放。
+export class Fixable extends Error {}
 export function placement(c:Circuit,raw:RawBoard) {
   const role=roles(c),parts=c.parts.toSorted((a,b)=>ref(a).localeCompare(ref(b),'en',{numeric:true}))
   const unsupported='这块板的元件、型号或板框超出了点灯板计划，暂不支持自动摆放。请自己摆好，再点检查。'
   const {width,height,left,top}=bounds(raw)
   if (parts.length!==10 || raw.parts.length!==10 || Math.abs(width-W)>1 || Math.abs(height-H)>1) throw Error(unsupported)
-  return groups.map(([group,items])=>({group,moves:items.map(([kind,key,dx,dy,rotation,lx,ly])=>{
+  const picks=groups.map(([group,items])=>({group,items:items.map(([kind,key,dx,dy,rotation,lx,ly])=>{
     const i=parts.findIndex(p=>role.get(ref(p))===kind)
     const p=parts[i]
     if (!p || (p.lcsc?p.lcsc!==devices[key][0]:p.name!==devices[key][3])) throw Error(unsupported)
     parts.splice(i,1)
-    const q=raw.parts.find(b=>b.ref===ref(p))
-    const offsets=pads[key==='R2'?'R1':key==='C6'?'C1':key]!
-    if (!q || q.locked || q.layer!==1 || q.pads.length!==offsets.length ||
-      offsets.some(([a,b],j)=>{
-        const pad=q.pads.find(n=>n.number===String(j+1))
-        return !pad || distance(rotate(pad.x-q.x,pad.y-q.y,-q.rot),{x:a!,y:b!})>2
-      })) throw Error(ref(p)+' 的焊盘坐标或方向与封装不符，或元件被锁定，已停止自动摆放。请手工摆放后检查。')
+    const name=ref(p),q=raw.parts.find(b=>b.ref===name)
+    const want=pads[key==='R2'?'R1':key==='C6'?'C1':key]!
+    if (!q) throw new Fixable('PCB 上没有读到 '+name+'，请重新导入原理图。')
+    if (q.locked) throw new Fixable(name+' 在嘉立创里被锁定了，小芯挪不动它。请选中它，解除锁定，再点「帮我做这步」。')
+    if (q.layer!==1) throw new Fixable(name+' 现在在板子背面。请把它换到顶层，再点「帮我做这步」。')
+    const local=q.pads.map(n=>({...n,...rotate(n.x-q.x,n.y-q.y,-q.rot)}))
+    const off=want.map(([x,y],j)=>{
+      const pad=local.find(n=>n.number===String(j+1))
+      return pad?distance(pad,{x:x!,y:y!}):Infinity
+    })
     // 旧版 LED 符号的 2 脚是正极，仍要让正极朝向左侧的限流电阻。
     if (kind==='led' && anode(p)?.number==='2') rotation=0
-    const x=left+620+dx,y=top-460+dy
-    const move:Move={id:q.id,ref:q.ref,x,y,rotation,label:{x:x+lx,y:y+ly}}
+    const move:Move={id:q.id,ref:q.ref,x:left+620+dx,y:top-460+dy,rotation,label:{x:left+620+dx+lx,y:top-460+dy+ly}}
+    return {kind,q,local,want,move,exact:q.pads.length===want.length && off.every(d=>d<=2),near:off.every(d=>d<=10)}
+  })}))
+  // 不同版本的器件库给出的同一颗料，封装可能略有不同。换算成摆好后的真实外框，放得下就照常摆。
+  const all=picks.flatMap(g=>g.items)
+  type Pick=typeof all[number]
+  const box=({q}:Pick,m:Move):Box=>{
+    const [l,b,r,t]=q.box,points=[[l,b],[l,t],[r,b],[r,t]].map(([x,y])=>rotate(x!-q.x,y!-q.y,m.rotation-q.rot))
+    return [m.x+Math.min(...points.map(p=>p.x)),m.y+Math.min(...points.map(p=>p.y)),
+      m.x+Math.max(...points.map(p=>p.x)),m.y+Math.max(...points.map(p=>p.y))]
+  }
+  for (const a of all.filter(a=>!a.exact)) {
+    const {q,local,want,move}=a
+    // 按网络而不是脚号认方向：同一侧仍要是同样的网络，转了 90° 的封装也能摆正。
+    const nets=want.map((_,j)=>local.find(n=>n.number===String(j+1))?.net)
+    const cost=(turn:number)=>want.reduce((sum,[x,y],j)=>sum+Math.min(...local.filter(n=>n.net===nets[j])
+      .map(n=>distance(rotate(n.x,n.y,turn),{x:x!,y:y!}))),0)
+    const turn=[0,90,180,270].reduce((best,t)=>cost(t)<cost(best)-1?t:best)
+    const extent=(points:Point[])=>[2*Math.max(...points.map(p=>Math.abs(p.x))),2*Math.max(...points.map(p=>Math.abs(p.y)))]
+    const size=(v:number[])=>v.map(n=>mm(n).toFixed(2)).join(' × ')
+    const has=extent(local),plan=extent(want.map(([x,y])=>({x:x!,y:y!})))
+    move.rotation=(move.rotation+turn)%360
+    const mine=box(a,move)
+    const hit=all.find(b=>b!==a && apart(mine,box(b,b.move))<8)
+    // 下载口旁边印着引脚名，差多了字就对不上脚。
+    const why=a.kind==='swd' && (!a.near || turn)?'引脚间距对不上旁边的文字'
+      :!Number.isFinite(cost(turn))?'焊盘编号不同'
+      :hit?'会碰到 '+hit.q.ref
+      :mine[0]<left+10 || mine[2]>left+width-10 || mine[1]<top-height+10 || mine[3]>top-10?'会超出板框'
+      :holes.some(h=>apart(mine,[left+h.x-h.d/2,top+h.y-h.d/2,left+h.x+h.d/2,top+h.y+h.d/2])<8)?'会碰到安装孔':''
+    if (why) throw new Fixable(q.ref+' 的封装和课程用的不一样：课程的焊盘中心跨度是 '+size(plan)+' mm，共 '+want.length+
+      ' 个；这里是 '+size(has)+' mm，共 '+local.length+' 个。照原位摆'+why+'，请把 '+q.ref+' 手工摆好，再点「帮我看看」。')
+    const m=move.label,[l,b,r,t]=mine
+    // 封装变大时，位号跟着往外让，不压在焊盘上。
+    if (apart([m.x-65,m.y-30,m.x+65,m.y+30],mine)<=0) {
+      if (Math.abs(m.x-move.x)>Math.abs(m.y-move.y)) m.x=m.x<move.x?l-70:r+70
+      else m.y=m.y<move.y?b-35:t+35
+    }
+  }
+  return picks.map(({group,items})=>({group,moves:items.map(({kind,q,move})=>{
     if (kind==='swd') move.strings=pinTexts(c,raw,q,move)
     return move
   })}))

@@ -338,6 +338,28 @@ test('自己画的原理图通过后仍由学生做板，多放元件时保留�
   expect(state().canRun).toBe(false)
   expect((await pcb('check')).issues.some((i) => i.id.startsWith('outside'))).toBe(true)
 })
+test('按键被锁定时说清原因，解锁后能接着自动做', async () => {
+  const { state, pcb, eda, snap, demo } = setup()
+  await wait()
+  for (let i = 0; i < 3; i++) await pcb('undo')
+  expect(state().step).toBe('place')
+  const key = eda.pcb.raw.parts.find((p) => p.ref === 'SW1')
+  if (!key) throw Error('没有按键')
+  key.locked = true
+  // 板子和小芯留下的不一样了，先问过再写。
+  const run = async () => {
+    await pcb('run')
+    if (snap().asking?.kind === 'pcb') demo('allow')
+    await wait()
+    return state()
+  }
+  expect((await run()).message).toContain('SW1 在嘉立创里被锁定了')
+  expect(state().canRun).toBe(true)
+  key.locked = false
+  expect((await run()).issues).toEqual([])
+  expect(state().steps[1].done).toBe(true)
+})
+
 test('完整撤销回空板、关面板后不再执行下一组', async () => {
   const { c, eda, pcb, way } = setup()
   await wait()
