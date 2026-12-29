@@ -1,6 +1,8 @@
 // 从一句话（或已存的设计 JSON）一直做到电路板检查通过，全程在隐藏的临时工程里。
 // 在 app 目录运行：node ../backend/probes/n2-board.ts <codex|claude|deepseek|design.json> ["<需求，或对已存设计的修改>"]
 import {mkdir,mkdtemp,readFile,writeFile} from 'node:fs/promises'
+import {existsSync} from 'node:fs'
+if(existsSync('.artifacts/n2-stop')) process.exit(9)
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {createProvider,vendors} from '../src/ai/provider.ts'

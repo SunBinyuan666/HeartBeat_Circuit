@@ -4,7 +4,7 @@ import type {Provider} from '../ai/provider.ts'
 import {designSchema,type Design,type Device,type Problem} from './model.ts'
 import {rules,planPrompt,planSchema,selectPrompt,selectSchema,wirePrompt,wiringSchema} from './prompts.ts'
 import {known,normalize,search,readDevice,type Candidate,type Eda} from './library.ts'
-import {verify} from './verify.ts'
+import {misfit,verify} from './verify.ts'
 import {draw} from './draw.ts'
 
 type Plan=z.infer<typeof planSchema>
@@ -83,6 +83,25 @@ async function run(text:string,options:Options,previous?:Design){
     let plan=await ask(planSchema,planPrompt,{...context,shelf})
     const selected=new Map<string,Candidate>(),tried=new Map<string,string[]>()
     const cache=new Map<string,Candidate[]>()
+    const devices=new Map<string,Device>(),banned=new Set<string>(),rejected:Problem[]=[]
+    const idOf=(c:Candidate)=>c.libraryUuid+':'+c.uuid
+    // 选中就读真实引脚。符号、焊盘或丝印对不上的不能用，退回去换一个。
+    async function inspect(){
+      for(const [ref,c] of [...selected]){
+        const p=plan.parts.find(p=>p.ref===ref)
+        if(!p) continue
+        const key=idOf(c)
+        if(!devices.has(key)){
+          event('pins','核对器件真实引脚',[ref])
+          devices.set(key,await readDevice(eda,c))
+        }
+        const bad=misfit({...p,device:devices.get(key)!})
+        if(!bad.length) continue
+        banned.add(key)
+        rejected.push(...bad)
+        selected.delete(ref)
+      }
+    }
     const original=previous?.parts??[]
     const retained=()=>original.filter(p=>!plan.remove.includes(p.ref)&&!plan.parts.some(q=>q.ref===p.ref))
     function boundary(){
@@ -117,15 +136,16 @@ async function run(text:string,options:Options,previous?:Design){
       for(const {ref,searches} of open){
         const id=searches[0]?.trim().toUpperCase() ?? ''
         const c=known.has(id)?cache.get(normalize(id))?.[0]:undefined
-        if(c) selected.set(ref,c)
+        if(c&&!banned.has(idOf(c))) selected.set(ref,c)
       }
+      await inspect()
       const rest=refs.filter(ref=>!selected.has(ref))
       if(!rest.length) break
       const pools=new Map(rest.map(ref=>[ref,new Map(tried.get(ref)!.toReversed()
-        .flatMap(k=>cache.get(k)??[]).map(c=>[c.uuid,c]))]))
+        .flatMap(k=>cache.get(k)??[]).filter(c=>!banned.has(idOf(c))).map(c=>[c.uuid,c]))]))
       const candidates=Object.fromEntries([...pools].map(([r,m])=>[r,[...m.values()].map(compact)]))
       event('select','第 '+round+' 轮核对规格并选料',rest)
-      const choice=await ask(selectSchema,selectPrompt,{...context,shelf,plan,candidates,tried:Object.fromEntries(tried),
+      const choice=await ask(selectSchema,selectPrompt,{...context,shelf,plan,rejected:rejected.map(p=>p.message),candidates,tried:Object.fromEntries(tried),
         selected:Object.fromEntries([...selected].map(([ref,c])=>[ref,compact(c)]))})
       if(choice.change){
         const old=plan
@@ -146,17 +166,14 @@ async function run(text:string,options:Options,previous?:Design){
         const p=plan.parts.find(p=>p.ref===a.ref)
         if(p&&!selected.has(a.ref)) p.searches=a.searches
       }
+      await inspect()
     }
     const missing=plan.parts.filter(p=>!selected.has(p.ref)).map(p=>p.ref)
+    if(missing.length) problems=rejected.filter(p=>p.refs.some(r=>missing.includes(r)))
     if(missing.length) return fail('selection','5 轮仍未选到 '+missing.join('、'))
-    const parts=retained(),devices=new Map<string,Device>()
+    const parts=retained()
     for(const {searches,...p} of plan.parts){
-      event('pins','核对器件真实引脚',[p.ref])
-      const c=selected.get(p.ref)!
-      const key=c.libraryUuid+':'+c.uuid
-      const device=devices.get(key)??await readDevice(eda,c)
-      devices.set(key,device)
-      parts.push({...p,device})
+      parts.push({...p,device:devices.get(idOf(selected.get(p.ref)!))!})
     }
     const refs=parts.map(p=>p.ref)
     const {title,summary,assumptions,questions,blocks}=plan

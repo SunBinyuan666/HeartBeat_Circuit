@@ -26,6 +26,24 @@ function polarity(p:Part) {
   return {plus:named(/^(A|ANODE|POS|\+|正极|阳极)$/i),minus:named(/^(C|K|CATHODE|NEG|-|负极|阴极)$/i)}
 }
 
+// 器件自身的毛病，改连线救不回来，只能换料。
+export function misfit(p:Part):Problem[] {
+  const out:Problem[]=[],{props,pins}=p.device
+  const issue=(code:string,message:string)=>out.push({code,message:p.device.name+' '+message,refs:[p.ref]})
+  const numbers=pins.map(q=>q.number)
+  const twice=numbers.find((n,i)=>numbers.indexOf(n)!==i)
+  if(twice!=null) issue('duplicate_pin','符号脚号重复 '+p.ref+'.'+twice)
+  if(props.padNumbers){
+    let pads:unknown
+    try{pads=JSON.parse(props.padNumbers)}catch{}
+    if(!Array.isArray(pads)||numbers.some(n=>!pads.includes(n))||pads.some(n=>!numbers.includes(n)))
+      issue('pads','符号脚号与封装焊盘编号不一致')
+  }
+  const {plus}=polarity(p)
+  if(polar(p)&&plus&&props.positivePad&&props.positivePad!==plus) issue('silk','封装丝印正极与符号不一致')
+  return out
+}
+
 export function verify(d:Design) {
   const problems:Problem[]=[],doubts=new Set(d.doubts)
   function issue(code:string,message:string,...refs:string[]){
@@ -42,18 +60,8 @@ export function verify(d:Design) {
   for(const p of d.parts){
     if(d.parts.filter(x=>x.ref===p.ref).length!==1) issue('duplicate_ref','位号重复',p.ref)
     if(grouped.filter(r=>r===p.ref).length!==1) issue('block','每个器件必须恰好属于一组',p.ref)
-    const {props,pins}=p.device
-    for(const q of pins){
-      const id=p.ref+'.'+q.number
-      if(all.has(id)) issue('duplicate_pin','符号脚号重复 '+id,p.ref)
-      all.add(id)
-    }
-    if(props.padNumbers){
-      let pads
-      try{pads=JSON.parse(props.padNumbers)}catch{}
-      if(!Array.isArray(pads)||pins.some(q=>!pads.includes(q.number))||pads.some(n=>!pins.some(q=>q.number===n)))
-        issue('pads','符号脚号与封装焊盘编号不一致',p.ref)
-    }
+    problems.push(...misfit(p))
+    for(const q of p.device.pins) all.add(p.ref+'.'+q.number)
   }
   const {edge,near,apart}=d.layout
   for(const p of d.parts){
@@ -190,7 +198,6 @@ export function verify(d:Design) {
     if(!polar(p)) continue
     const {plus,minus}=polarity(p)
     if(!plus||!minus){unsure(ref,'脚名无法确定极性');continue}
-    if(device.props.positivePad&&device.props.positivePad!==plus) issue('silk','封装丝印正极与符号不一致',ref)
     const a=net(p,plus),b=net(p,minus)
     if(!a||!b){issue('polarity','极性器件未接全',ref);continue}
     const reverse=flyback.has(p)||p.kind==='diode'&&/续流|反接保护并联|flyback/i.test(p.role)

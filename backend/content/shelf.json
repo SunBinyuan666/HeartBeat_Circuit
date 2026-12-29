@@ -68,5 +68,14 @@
   {"lcsc": "C376006", "kind": "sensor", "name": "DS18B20 温度传感器", "use": "TO-92，单总线，数据脚要 4.7kΩ 上拉，3 到 5.5V"},
   {"lcsc": "C360615", "kind": "buzzer", "name": "5V 有源蜂鸣器", "use": "通电就响，约 30mA，1 脚是正极，用三极管推"},
   {"lcsc": "C360616", "kind": "buzzer", "name": "12V 有源蜂鸣器", "use": "通电就响，约 30mA，1 脚是正极，用三极管推"},
-  {"lcsc": "C43379", "kind": "fuse", "name": "自恢复保险丝 500mA", "use": "1206 13.2V"}
+  {"lcsc": "C43379", "kind": "fuse", "name": "自恢复保险丝 500mA", "use": "1206 13.2V"},
+  {"lcsc": "C456012", "kind": "connector", "name": "USB-C 供电口 6P", "use": "只取电 5V，CC1、CC2 各接一只 5.1kΩ 到 GND，EH 是外壳接 GND"},
+  {"lcsc": "C129457", "kind": "ic", "name": "TTP223E 触摸按键芯片", "use": "SOT-23-6，2 到 5.5V。TOG 接 VDD 是摸一下翻转，AHLB 接 GND 是高电平有效，I 接触摸片"},
+  {"lcsc": "C34519", "kind": "ic", "name": "CD4017BE", "use": "十进制计数器 DIP-16，3 到 15V，10 路依次输出，可带 LED 走流水灯"},
+  {"lcsc": "C10092", "kind": "ic", "name": "SN74HC595DR", "use": "8 位移位寄存器 SOIC-16，2 到 6V"},
+  {"lcsc": "C50506", "kind": "ic", "name": "DRV8833PWPR", "use": "双路直流电机驱动，2.7 到 10.8V，每路 1.5A"},
+  {"lcsc": "C111887", "kind": "regulator", "name": "L7805CV", "use": "TO-220，输入 7.5 到 25V，输出 5V，压差大时会发热"},
+  {"lcsc": "C209779", "kind": "potentiometer", "name": "RK09K 10kΩ 旋钮电位器", "use": "带轴可以装旋钮，经常要拧时用，2 脚是中间脚"},
+  {"lcsc": "C12676", "kind": "crystal", "name": "16MHz 晶振", "use": "HC-49S 贴片，两脚各配 22pF 到 GND，给 ATMEGA328P 用"},
+  {"lcsc": "C12674", "kind": "crystal", "name": "8MHz 晶振", "use": "HC-49S 贴片，两脚各配 22pF 到 GND，给 STM32F103 用"}
 ]

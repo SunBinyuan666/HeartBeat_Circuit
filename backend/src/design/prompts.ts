@@ -35,6 +35,7 @@ shelf 里没有合适的，才给一到两个检索词，写具体型号最准�
 新设计 parts 为全部器件，remove 和 rewire 为空。有 previous 时仅列新增或需要换料的 parts，
 remove 列删除的位号，rewire 列确需改变接线的其他位号，保留其余位号和接线。blocks 始终给完整分组。`
 export const selectPrompt=`为待选器件从各自 candidates 选最符合规格的 uuid 原样填入 picks，不能编造。
+rejected 是符号、焊盘或丝印有错、已被程序退回的器件，不要再选。
 无匹配项放入 again，优先改用 shelf 里的件并写它的立创编号，否则给至多三个与 tried 不同的具体型号。可改方案增删或替换器件，
 仅当必须改方案时 change 给完整新方案（有 previous 时仍只列相对 previous 的全部改动），否则为 null。
 不改已经合适的器件。searches 只能是器件检索词。`

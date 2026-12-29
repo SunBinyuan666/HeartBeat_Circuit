@@ -4,8 +4,8 @@ import shelf from '../content/shelf.json' with {type:'json'}
 import {designBoard,type Event} from '../src/design/agent.ts'
 import {known,search} from '../src/design/library.ts'
 import {kinds} from '../src/design/model.ts'
-import {planSchema,wiringSchema} from '../src/design/prompts.ts'
-import {verify} from '../src/design/verify.ts'
+import {planSchema,selectSchema,wiringSchema} from '../src/design/prompts.ts'
+import {misfit,verify} from '../src/design/verify.ts'
 import {answer,brief,tell} from '../src/design/talk.ts'
 import type {Provider} from '../src/ai/provider.ts'
 import {fake,plan,wiring} from './n1-fake.ts'
@@ -98,6 +98,31 @@ test('芯片直接点灯按供电电压算，灌电流和拉电流都查，三�
     assert.deepEqual(board('10Ω',sink),['led_current'])
   }
   assert.deepEqual(board('1kΩ',true,true),[])
+})
+
+test('符号或丝印有错的器件读到引脚就退回，换一个好的接着做',async()=>{
+  const led=plan.parts.find(p=>p.ref==='LED1')!.searches[0]!,seen:any[]=[]
+  const f=fake('silk',(s,data)=>{
+    if(s!==selectSchema) return
+    seen.push(data)
+    if(!data.rejected.length) return
+    // 退回后候选里不再有它。
+    for(const list of Object.values<any[]>(data.candidates)) assert.ok(!list.some(c=>c.name===led))
+    return {picks:[],again:Object.keys(data.candidates).map(ref=>({ref,searches:['没有这个']})),change:null}
+  })
+  const r=await designBoard('路灯',f)
+  assert.ok(!r.ok)
+  assert.equal(r.reason,'selection')
+  assert.match(r.message,/LED1、LED2/)
+  assert.match(seen[1].rejected[0],/丝印正极/)
+  // 没坏的件不重选。
+  assert.deepEqual(Object.keys(seen[1].candidates),['LED1','LED2'])
+  assert.equal(f.parts.size,0)
+
+  const p=structuredClone(r.design??(await designBoard('路灯',fake()) as any).design).parts[0]
+  p.device.props={}
+  p.device.pins=[{number:'0',name:'SH'},{number:'1',name:'VBUS'},{number:'0',name:'SH'}]
+  assert.deepEqual(misfit(p).map(x=>x.code),['duplicate_pin'])
 })
 
 test('夹在两个信号之间的二极管只提醒，极性电容照样拦下',async()=>{

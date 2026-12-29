@@ -115,10 +115,13 @@ export function fake(mode='',override?:(schema:Request['schema'],data:any)=>unkn
     let value=override?.(schema,data)
     if(!value){
       if(schema===planSchema) value=plan
-      else if(schema===selectSchema) value={picks:Object.keys(data.candidates).map(ref=>{
-        assert.equal(data.candidates[ref].length,1)
-        return {ref,uuid:data.candidates[ref][0].uuid}
-      }),again:[],change:null}
+      else if(schema===selectSchema){
+        const refs=Object.keys(data.candidates),found=refs.filter(ref=>data.candidates[ref].length)
+        value={picks:found.map(ref=>{
+          assert.equal(data.candidates[ref].length,1)
+          return {ref,uuid:data.candidates[ref][0].uuid}
+        }),again:refs.filter(ref=>!found.includes(ref)).map(ref=>({ref,searches:['没有这个']})),change:null}
+      }
       else value=wiring
     }
     return {ok:true,value}
