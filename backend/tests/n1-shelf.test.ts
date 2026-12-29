@@ -3,6 +3,7 @@ import test from 'node:test'
 import shelf from '../content/shelf.json' with {type:'json'}
 import {designBoard,type Event} from '../src/design/agent.ts'
 import {known,readDevice,search} from '../src/design/library.ts'
+import {draw} from '../src/design/draw.ts'
 import {kinds,type Design} from '../src/design/model.ts'
 import {planSchema,selectSchema,wiringSchema} from '../src/design/prompts.ts'
 import {misfit,verify} from '../src/design/verify.ts'
@@ -184,6 +185,22 @@ test('库里只写脚号的继电器和电解电容用核对过的脚名，没�
     device:{name:'电解',props:{},pins:[{number:'1',name:name?'+':'1'},{number:'2',name:name?'-':'2'}]}}) as any
   assert.deepEqual(misfit(cap('')).map(p=>p.code),['polarity_unknown'])
   assert.deepEqual(misfit(cap('有')),[])
+})
+
+test('画图时，库里脚名只写编号的按编号核对，脚名真的不同仍要停下',async()=>{
+  const made=await designBoard('路灯',fake())
+  assert.ok(made.ok)
+  // numeric 模式下电解在嘉立创里读回来只有 1、2，设计里是核对过的 + 和 -。
+  const f=fake('numeric')
+  await draw(made.design,f.eda as any)
+  assert.equal(f.parts.size,made.design.parts.length)
+  // 找一只改了名也不影响电路检查的脚，确认拦住它的是画图时的核对。
+  const wrong=made.design.parts.flatMap(p=>p.device.pins.map((q,i)=>({ref:p.ref,i,q}))).filter(x=>x.q.name!==x.q.number).map(({ref,i})=>{
+    const d=structuredClone(made.design)
+    d.parts.find(p=>p.ref===ref)!.device.pins[i]!.name='别的脚'
+    return {d,ref}
+  }).find(x=>!verify(x.d).problems.length)!
+  await assert.rejects(draw(wrong.d,fake().eda as any),new RegExp(wrong.ref+' 实际脚号或脚名与设计不一致'))
 })
 
 test('讲解只收得到的功能块和网络，回答过滤位号，正在画时不接受改动',async()=>{

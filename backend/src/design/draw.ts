@@ -65,7 +65,8 @@ try{
     const x=Math.round((cursor.x+sx-left)/5)*5,y=Math.round((cursor.top+sy-top)/5)*5
     if(!Number.isFinite(x+y)||!await components.modify(id,{x,y})) throw Error('移动失败 '+p.designator)
     const pins=await pinsOf(id)
-    if(pins.length!==p.pins.length || !p.pins.every(q=>pins.some(a=>a.number===q.number&&a.name===q.name)))
+    // 库里脚名只写了编号的（继电器、电解电容），设计里用的是核对过的名字，这里只能对编号。
+    if(pins.length!==p.pins.length || !p.pins.every(q=>pins.some(a=>a.number===q.number&&[q.name,a.number].includes(a.name))))
       throw Error(p.designator+' 实际脚号或脚名与设计不一致')
     for(const q of pins){
       const net=p.pins.find(a=>a.number===q.number).net
