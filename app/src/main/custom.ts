@@ -246,6 +246,9 @@ export function customBoard(
     problems,
   }: Extract<Awaited<ReturnType<typeof designBoard>>, { ok: false }>) {
     const [first] = problems
+    // 格式问题是给 AI 看的，用户看了也帮不上忙。
+    if (reason === 'verification' && first?.code === 'schema')
+      return 'AI 写的接线表格式不对，改了三遍还是不行。我没有画，请重试。'
     if (reason === 'verification' && first) {
       const refs =
         first.refs.length && !first.message.includes(first.refs[0]) ? `${first.refs.join('、')} ` : ''

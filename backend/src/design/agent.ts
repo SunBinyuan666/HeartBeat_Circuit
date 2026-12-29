@@ -31,6 +31,28 @@ function compact({name,lcsc,uuid,description,footprint,props}:Omit<Device,'pins'
     props:Object.fromEntries(Object.entries(props).filter(([k])=>/value|voltage|current|resistance|class|type|color/i.test(k)))}
 }
 
+// AI 常把网络写成 +3.3V、USB_D-、~RESET。只是写法问题，程序改成合格的名字，不为它返工。
+export function tidyNets(w:Wiring,previous?:Design):Wiring {
+  const names=new Map<string,string>(),taken=new Set(previous?.nets.map(n=>n.name))
+  function clean(raw:string){
+    const old=names.get(raw)
+    if(old) return old
+    let name=raw.trim()
+    if(!previous?.nets.some(n=>n.name===name)){
+      name=name.toUpperCase().replace(/(\d+)\.(\d+)V/g,'$1V$2').replace(/^[~!/\\]+(?=[A-Z])/,'N_').replace(/-$/,'_N')
+        .replace(/[^A-Z0-9_+]+/g,'_').replace(/^_+|_+$/g,'')||'NET'
+      const base=name
+      for(let i=2;taken.has(name);i++) name=base+'_'+i
+      taken.add(name)
+    }
+    names.set(raw,name)
+    return name
+  }
+  // 先认原名就合格的，免得它们被改过名的挤掉。
+  for(const n of w.nets) if(/^[A-Z0-9_+]+$/.test(n.name)){names.set(n.name,n.name);taken.add(n.name)}
+  return {...w,nets:w.nets.map(n=>({...n,name:clean(n.name)})),
+    removeNets:w.removeNets.map(n=>previous?.nets.some(p=>p.name===n)?n:clean(n))}
+}
 function mergeNets(previous:Design|undefined,w:Wiring){
   const names=new Set([...w.removeNets,...w.nets.map(n=>n.name)])
   return [...(previous?.nets??[]).filter(n=>!names.has(n.name)),...w.nets]
@@ -181,8 +203,8 @@ async function run(text:string,options:Options,previous?:Design){
     let last:Wiring|undefined
     for(let i=0;i<=3;i++){
       event(i?'repair':'wire',i?'第 '+i+' 次修正检查结果':'根据实际脚号编写网表',i?problems.flatMap(p=>p.refs):refs)
-      const w:Wiring=await ask(wiringSchema,wirePrompt,{...context,plan,parts:parts.map(({device,...p})=>
-        ({...p,device:compact(device),pins:device.pins})),last,problems,doubts})
+      const w=tidyNets(await ask(wiringSchema,wirePrompt,{...context,plan,parts:parts.map(({device,...p})=>
+        ({...p,device:compact(device),pins:device.pins})),last,problems,doubts}),previous)
       last=w
       event('verify','逐脚核对连接、极性和电气参数',refs)
       const nets=mergeNets(previous,w)
@@ -191,7 +213,7 @@ async function run(text:string,options:Options,previous?:Design){
       const layout={...w.layout,rows:w.layout.rows.filter(r=>r.refs.length>1)}
       const result=designSchema.safeParse({...base,...w,layout,nets})
       if(!result.success){
-        problems=result.error.issues.map(e=>({code:'schema',message:e.path.join('.')+' '+e.message,refs:[]}))
+        problems=result.error.issues.map(e=>({code:'schema',message:'格式不对 '+e.path.join('.')+' '+JSON.stringify(e.path.reduce<any>((v,k)=>v?.[k],{...base,...w,layout,nets}))+' '+e.message,refs:[]}))
         doubts=w.doubts
         design=undefined
         continue

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import shelf from '../content/shelf.json' with {type:'json'}
-import {designBoard,type Event} from '../src/design/agent.ts'
+import {designBoard,tidyNets,type Event} from '../src/design/agent.ts'
 import {known,readDevice,search} from '../src/design/library.ts'
 import {draw} from '../src/design/draw.ts'
 import {kinds,type Design} from '../src/design/model.ts'
@@ -201,6 +201,25 @@ test('画图时，库里脚名只写编号的按编号核对，脚名真的不�
     return {d,ref}
   }).find(x=>!verify(x.d).problems.length)!
   await assert.rejects(draw(wrong.d,fake().eda as any),new RegExp(wrong.ref+' 实际脚号或脚名与设计不一致'))
+})
+
+test('网络名写法不合格由程序改好，不重名，不动原有的网，也不为它返工',async()=>{
+  const net=(name:string)=>({name,kind:'signal' as const,voltage:null,pins:['R1.1','R2.1']})
+  const names=(list:string[],previous?:any,removeNets:string[]=[])=>{
+    const w=tidyNets({...wiring,nets:list.map(net),removeNets},previous)
+    return [w.nets.map(n=>n.name),w.removeNets]
+  }
+  assert.deepEqual(names(['+3.3V','USB_D+','USB_D-','~RESET','sda','a/b','电源','地'])[0],
+    ['+3V3','USB_D+','USB_D_N','N_RESET','SDA','A_B','NET','NET_2'])
+  assert.deepEqual(names(['+3.3V','+3V3'])[0],['+3V3_2','+3V3'])
+  assert.deepEqual(names(['+5V','+3.3V'],{nets:[{name:'+5V'},{name:'+3V3'}]},['+3V3']),[['+5V','+3V3_2'],['+3V3']])
+
+  let round=0
+  const r=await designBoard('路灯',fake('',s=>s===wiringSchema?(round++,
+    {...wiring,nets:wiring.nets.map(n=>n.name==='VCC'?{...n,name:'+5.0V'}:n)}):undefined))
+  assert.ok(r.ok,JSON.stringify(r).slice(0,300))
+  assert.equal(round,1)
+  assert.ok(r.design.nets.some(n=>n.name==='+5V0'))
 })
 
 test('讲解只收得到的功能块和网络，回答过滤位号，正在画时不接受改动',async()=>{

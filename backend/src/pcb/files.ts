@@ -14,28 +14,33 @@ export function orderUrl(input?:string) {
   return url.href
 }
 
-function drill(data:string,plated:boolean) {
+// expected 是板上安装孔的直径，元件自带的定位孔可以多出来。
+function drill(data:string,plated:boolean,expected:number[]) {
   const lines=data.split(/\r?\n/),type=plated?'PLATED':'NON_PLATED'
   if (lines[0]!==';TYPE='+type || !lines.some(line=>line.startsWith('METRIC,')))
     throw Error('钻孔文件类型或单位不符，应为 '+type+'、毫米。')
   const tools=new Map<string,number>()
   let diameter:number|undefined,count=0
+  const wanted=[...expected]
   for (const line of lines) {
     const tool=/^(T\d+)C(\d+(?:\.\d+)?)$/.exec(line)
     if (tool) tools.set(tool[1]!,Number(tool[2]))
     else if (/^T\d+$/.test(line)) diameter=tools.get(line)
     else if (/^[XY]/.test(line)) {
-      if (!/^X[+-]?\d+(?:\.\d+)?Y[+-]?\d+(?:\.\d+)?$/.test(line) || !diameter)
+      // USB-C、旋钮的长圆孔写成「起点G85终点」。
+      if (!/^X[+-]?\d+(?:\.\d+)?Y[+-]?\d+(?:\.\d+)?(?:G85X[+-]?\d+(?:\.\d+)?Y[+-]?\d+(?:\.\d+)?)?$/.test(line) || !diameter)
         throw Error('钻孔文件的孔位或刀具不完整。')
-      if (!plated && (diameter<2.20 || diameter>2.22)) throw Error('非金属化孔直径应为 2.21 ± 0.01 mm。')
+      const i=wanted.findIndex(d=>Math.abs(d-diameter!)<=0.0105)
+      if (i>=0) wanted.splice(i,1)
       count++
     }
   }
-  if (plated ? !count : count!==4) throw Error(plated?'没有金属化钻孔。':'非金属化钻孔应为 4 个。')
+  if (plated && !count) throw Error('没有金属化钻孔。')
+  if (wanted.length) throw Error('钻孔文件少了 '+wanted.length+' 个直径 '+wanted[0]!.toFixed(2)+' mm 的安装孔。')
   return count
 }
 
-type Dimensions=Pick<BoardView,'width'|'height'>
+type Dimensions=Pick<BoardView,'width'|'height'|'holes'>
 function outline(data:string,board:Dimensions) {
   // 嘉立创导出为毫米，绝对坐标，省略前导零，X/Y 均为五位小数。
   if (!data.includes('%FSLAX45Y45*%') || !data.includes('%MOMM*%')) throw Error('板框坐标格式或单位不符。')
@@ -90,7 +95,7 @@ export function gerber(zip:Buffer,board:Dimensions) {
     const name='Drill_'+kind+'_Through.DRL'
     const data=entries.get(name.toLowerCase())
     if (!data) throw Error('Gerber.zip 缺少钻孔文件 '+name+'。')
-    return drill(data,kind==='PTH')
+    return drill(data,kind==='PTH',kind==='PTH'?[]:board.holes.map(h=>h.d))
   }
   // PTH_Through 已包含过孔，不能再累加 PTH_Through_Via。
   return {pth:through('PTH'),npth:through('NPTH')}

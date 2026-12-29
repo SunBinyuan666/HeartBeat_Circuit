@@ -12,6 +12,8 @@ import {designBoard,revise,type Event} from '../src/design/agent.ts'
 import {makeBoard} from '../src/design/board.ts'
 import {draw} from '../src/design/draw.ts'
 import {designSchema,type Design} from '../src/design/model.ts'
+import {produce} from '../src/pcb/files.ts'
+import {boardView} from '../src/pcb/board.ts'
 import {removeLater} from '../../app/tests/leftover.ts'
 
 const [,,from='',text='']=process.argv
@@ -61,6 +63,13 @@ try{
       r.raw.tracks.length+' 段线',r.raw.vias.length+' 过孔',r.raw.rats.length+' 飞线')
     for(const i of r.issues) log(' ',i.title,i.message)
     if(!r.ok) process.exitCode=2
+    else{
+      const {raw,files}=await new EdaAdapter(id).pcb(project.uuid,{kind:'export'},r.raw)
+      if(!files) throw Error('没有读到生产文件')
+      await writeFile(join(out,name+'.gerber.zip'),Buffer.from(files[0]!,'base64'))
+      const made=produce(join(dir,'out','board.eprj3'),files,boardView(raw))
+      log('生产文件通过',made.files.names.join('、'),'缺编号',JSON.stringify(made.files.missing))
+    }
   }
 }catch(e){
   log('出错',e)

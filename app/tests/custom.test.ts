@@ -111,6 +111,12 @@ test.each([
     [{ code: 'led_limit', message: 'LED 缺少串联电阻', refs: ['LED1'] }],
     'LED1 LED 缺少串联电阻。我没有画',
   ],
+  [
+    'verification',
+    '修正 3 轮仍未通过',
+    [{ code: 'schema', message: '格式不对 nets.3.pins.0 "U1" Invalid string', refs: [] }],
+    '接线表格式不对，改了三遍还是不行。我没有画，请重试',
+  ],
   ['invalid_output', 'AI 输出格式错误', [], '不完整'],
 ])('AI 出错换成用户听得懂的话 %s', async (reason, message, problems, said) => {
   const designBoard = async () => ({

@@ -233,12 +233,21 @@ test('实测 Gerber 分开核对两类钻孔，过孔不重复统计，顶层锡
   const key='Drill_NPTH_Through.DRL',data=layers[key]
   const npth=(s:string)=>verify({...layers,[key]:s})
   assert.throws(()=>npth('M48\n'+data),/NON_PLATED/)
-  assert.throws(()=>npth(data.replace('X2.54Y-2.54','')),/4 个/)
-  assert.throws(()=>npth(data.replace('M30','X1Y2\nM30')),/4 个/)
+  assert.throws(()=>npth(data.replace('X2.54Y-2.54','')),/少了 1 个直径 2.21/)
+  // 元件自带的定位孔可以多出来。
+  npth(data.replace('M30','X1Y2\nM30'))
   for (const d of ['2.20','2.22']) npth(data.replace('T01C2.20980','T01C'+d))
   assert.throws(()=>npth(data.replace('T01C2.20980','T01C2.199')),/直径/)
   assert.throws(()=>npth(data.replace('T01C2.20980','T01C2.221')),/直径/)
   assert.throws(()=>npth(data.replace('T01C','T02C1.1\nT01C').replace('X28.956Y-2.54','T02\nX28.956Y-2.54')),/直径/)
+  // 定制板的安装孔是 3.2 mm，按这块板读到的尺寸核对，不能沿用第一课的 2.21 mm。
+  const big={...board,holes:board.holes.map(h=>({...h,d:3.2004}))}
+  gerber(zip({...layers,[key]:data.replace('T01C2.20980','T01C3.20040')}),big)
+  assert.throws(()=>gerber(zip(),big),/3.20/)
+  // 真机上 USB-C 座的长圆孔就是这样写的。
+  const pth='Drill_PTH_Through.DRL',slot='X4.08813Y-16.00454G85X3.28803Y-16.00454'
+  assert.deepEqual(verify({...layers,[pth]:layers[pth].replace('M30',slot+'\nM30')}),{pth:12,npth:4})
+  assert.throws(()=>verify({...layers,[pth]:layers[pth].replace('M30','X4.08813Y-16.00454G85\nM30')}),/孔位或刀具/)
   const bad=zip()
   bad[60]=bad[60]!^255
   assert.throws(()=>gerber(bad,board),/损坏/)
