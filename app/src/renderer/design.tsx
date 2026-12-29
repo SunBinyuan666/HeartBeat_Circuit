@@ -1,0 +1,592 @@
+import { AnimatePresence, motion } from 'motion/react'
+import { type CSSProperties, type ReactNode, useEffect, useRef, useState } from 'react'
+import type { CustomStage, CustomState, State } from '../shared/types'
+import { Icon } from './icons'
+import { enter, type Level } from './motion'
+import {
+  type Buy,
+  Confirm,
+  Issues,
+  type Layer,
+  Layers,
+  markIssues,
+  Order,
+  orderTexts,
+  PcbBoard,
+  Routes,
+} from './pcb'
+import { PartSymbol, type SymbolName } from './symbols'
+import { Bubble } from './xiaoxin'
+
+type Plan = NonNullable<CustomState['plan']>
+type Part = Plan['parts'][number]
+type Net = CustomState['nets'][number]
+
+const stages: [CustomStage, string][] = [
+  ['plan', '方案'],
+  ['parts', '选件'],
+  ['wire', '连线'],
+  ['draw', '画图'],
+  ['place', '摆放'],
+  ['route', '布线'],
+  ['check', '检查'],
+]
+const examples = ['光敏电阻自动路灯', '温度太高就响的报警器', 'USB 供电的三色氛围灯']
+const review = [
+  '有正负极的元件，先对着原理图确认方向，尤其是灯、二极管和电解电容。',
+  '芯片的 1 脚要对准板上的圆点标记。',
+  '接口的正负极写在原理图上，接线前再对一遍。',
+]
+const solder = '寄回来的是空板，元件照着 BOM.csv 另外买。插件元件要自己焊，先焊矮的，再焊高的。'
+const symbols: Partial<Record<Part['kind'], SymbolName>> = {
+  resistor: 'resistor',
+  sensor: 'resistor',
+  potentiometer: 'resistor',
+  fuse: 'resistor',
+  capacitor: 'capacitor',
+  led: 'led',
+  diode: 'led',
+  switch: 'button',
+}
+
+// 一个功能块的连接图：横线是网络，竖着的是元件，圆点表示接在这条线上。
+const box = { w: 340, h: 250, top: 26, bottom: 222, left: 78, right: 332 }
+export function circuit(parts: Part[], nets: Net[], flow: string[] = []) {
+  const refs = parts.map((p) => p.ref)
+  const rank = (n: Net) => (n.kind === 'power' ? 0 : n.kind === 'ground' ? 2 : 1)
+  const place = (n: Net) => (flow.includes(n.name) ? flow.indexOf(n.name) : flow.length)
+  const rows = nets
+    .filter((n) => n.refs.some((r) => refs.includes(r)))
+    .toSorted((a, b) => rank(a) - rank(b) || (b.voltage ?? 0) - (a.voltage ?? 0) || place(a) - place(b))
+  const gap = (box.bottom - box.top) / Math.max(1, rows.length - 1)
+  const rails = rows.map((net, i) => ({ net, y: rows.length > 1 ? box.top + i * gap : 124 }))
+  const step = (box.right - box.left) / parts.length
+  const columns = parts.map((part, i) => {
+    const ys = rails.filter((r) => r.net.refs.includes(part.ref)).map((r) => r.y)
+    // 符号放在相邻两个接点之间最宽的地方，不压住圆点。
+    let middle = (ys[0] ?? 124) + (ys.length ? 24 : 0)
+    let widest = 0
+    for (let k = 1; k < ys.length; k++)
+      if (ys[k] - ys[k - 1] > widest) {
+        widest = ys[k] - ys[k - 1]
+        middle = (ys[k] + ys[k - 1]) / 2
+      }
+    return { part, x: box.left + step * (i + 0.5), ys, middle }
+  })
+  return { rails, columns, step }
+}
+
+function Circuit({
+  plan,
+  nets,
+  block,
+  flow,
+  focus,
+}: {
+  plan: Plan
+  nets: Net[]
+  block: Plan['blocks'][number]
+  flow: string[]
+  focus: string[]
+}) {
+  const parts = plan.parts.filter((p) => block.refs.includes(p.ref))
+  const { rails, columns, step } = circuit(parts, nets, flow)
+  const small = step < 44
+  return (
+    <svg
+      className="board circuit"
+      viewBox={`0 0 ${box.w} ${box.h}`}
+      role="img"
+      aria-label={`${block.name}，${parts.map((p) => `${p.ref} ${p.role}`).join('，')}`}
+    >
+      {rails.map(({ net, y }, i) => {
+        const at = flow.indexOf(net.name)
+        return (
+          <g key={net.name} className={`rail ${net.kind}`}>
+            <path
+              className="enter"
+              pathLength="1"
+              style={{ animationDelay: `${i * 60}ms` }}
+              d={`M${box.left - 4} ${y}H${box.right}`}
+            />
+            {at >= 0 && (
+              <path
+                className="current"
+                style={{ animationDelay: `${at * -0.3}s` }}
+                d={`M${box.left - 4} ${y}H${box.right}`}
+              />
+            )}
+            <text x={box.left - 9} y={y + 3.5} textAnchor="end">
+              {net.name.length > 11 ? `${net.name.slice(0, 10)}…` : net.name}
+            </text>
+          </g>
+        )
+      })}
+      {columns.map(({ part, x, ys, middle }, i) => {
+        const symbol = symbols[part.kind]
+        const upright = symbol === 'resistor'
+        const scale = small ? 0.62 : 0.8
+        const half = symbol ? (upright ? 28 : 22) * scale : 16
+        const low = Math.min(...ys, middle - half)
+        const high = Math.max(...ys, middle + half)
+        return (
+          <g
+            key={part.ref}
+            className={`part on${focus.includes(part.ref) ? ' active' : ''}`}
+            style={{ '--i': i } as CSSProperties}
+          >
+            <title>{`${part.ref} ${part.name || part.role}`}</title>
+            <path d={`M${x} ${low}V${middle - half}M${x} ${middle + half}V${high}`} />
+            {ys.map((y) => (
+              <circle key={y} className="dot" cx={x} cy={y} r="2.800" />
+            ))}
+            <g transform={`translate(${x} ${middle}) rotate(${upright ? 90 : 0}) scale(${scale})`}>
+              {symbol ? (
+                <PartSymbol name={symbol} />
+              ) : (
+                <rect className="body" x="-19" y="-20" width="38" height="40" rx="4" />
+              )}
+            </g>
+            <text
+              className="ref"
+              x={symbol ? x + (upright ? 9 : 12) : x}
+              y={middle + 4}
+              textAnchor={symbol ? 'start' : 'middle'}
+            >
+              {part.ref}
+            </text>
+          </g>
+        )
+      })}
+    </svg>
+  )
+}
+
+function Blocks({ plan, focus, pick }: { plan: Plan; focus: string[]; pick: (id: string) => void }) {
+  return (
+    <div className="blocks">
+      {plan.blocks.map((b, i) => (
+        <motion.button
+          type="button"
+          key={b.id}
+          className={
+            b.refs.some((r) => focus.includes(r)) && focus.length < plan.parts.length
+              ? 'block active'
+              : 'block'
+          }
+          initial={{ opacity: 0, y: 14 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.32, delay: i * 0.08, ease: enter }}
+          onClick={() => pick(b.id)}
+        >
+          <strong>{b.name}</strong>
+          <small>{b.purpose}</small>
+          <span className="refs">
+            {b.refs.map((r) => (
+              <i key={r}>{r}</i>
+            ))}
+          </span>
+        </motion.button>
+      ))}
+    </div>
+  )
+}
+
+function Progress({ stage }: { stage: CustomStage | null }) {
+  const at = stages.findIndex(([id]) => id === stage)
+  return (
+    <ol className="steps" aria-label="进度">
+      {stages.map(([id, name], i) => (
+        <li
+          key={id}
+          aria-current={i === at ? 'step' : undefined}
+          className={i < at ? 'pass' : undefined}
+        >
+          {name}
+        </li>
+      ))}
+    </ol>
+  )
+}
+
+function Parts({ plan }: { plan: Plan }) {
+  return (
+    <ul className="bom" aria-label="器件清单">
+      {plan.parts.map(({ ref, name, role, why, lcsc }) => (
+        <li key={ref} title={`${why}${lcsc ? `\n立创编号 ${lcsc}` : ''}`}>
+          <small>{ref}</small>
+          <span>{name || role}</span>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+function Ask({
+  label,
+  placeholder,
+  submit,
+  children,
+  text,
+  setText,
+}: {
+  label: string
+  placeholder: string
+  submit: (text: string) => void
+  children: ReactNode
+  text: string
+  setText: (text: string) => void
+}) {
+  const composing = useRef(false)
+  return (
+    <form
+      className="options composer"
+      onSubmit={(e) => {
+        e.preventDefault()
+        if (composing.current || !text.trim()) return
+        submit(text.trim())
+        setText('')
+      }}
+    >
+      <input
+        aria-label={label}
+        placeholder={placeholder}
+        maxLength={300}
+        value={text}
+        onCompositionStart={() => {
+          composing.current = true
+        }}
+        onCompositionEnd={() => {
+          composing.current = false
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && (composing.current || e.nativeEvent.isComposing)) e.preventDefault()
+        }}
+        onChange={(e) => setText(e.target.value)}
+      />
+      {children}
+    </form>
+  )
+}
+
+export function Design({
+  state,
+  settings,
+  example,
+  visible,
+  level,
+}: {
+  state: State
+  settings: () => void
+  example: () => void
+  visible: boolean
+  level: Level
+}) {
+  const { custom: c, lesson } = state
+  const act = window.panel.custom
+  const { plan, board, story, focus, status, stage } = c
+  const running = status === 'running'
+  const [text, setText] = useState('')
+  const [picked, setPicked] = useState<string>()
+  const [view, setView] = useState<'plan' | 'board'>('board')
+  const [layer, setLayer] = useState<Layer>('both')
+  const [list, setList] = useState(false)
+  const [buy, setBuy] = useState<Buy>()
+  const online = state.settings.ai !== 'off'
+
+  // 画到哪一块就讲哪一块。用户自己点开别的块时，等下一块开始再跟上。
+  useEffect(() => {
+    if (focus.block) setPicked(undefined)
+  }, [focus.block])
+  const [shown, setShown] = useState<string>()
+  useEffect(() => {
+    if (focus.block) setShown(focus.block)
+  }, [focus.block])
+  const id = picked ?? focus.block ?? (running && stage !== 'plan' ? shown : undefined)
+  const block = plan?.blocks.find((b) => b.id === id)
+  const onBoard = !!board && view === 'board'
+  const hasBoard = !!board
+  useEffect(() => {
+    if (hasBoard) setView('board')
+  }, [hasBoard])
+  useEffect(() => {
+    if (!c.files) setBuy(undefined)
+  }, [c.files])
+  const last = c.chat.at(-1)
+  const talking = last?.status === 'thinking'
+  const active =
+    !running && last?.status === 'done' && last.refs.length ? last.refs : (block?.refs ?? [])
+
+  const feed = useRef<HTMLDivElement>(null)
+  const scene = `${last?.id}-${last?.status}`
+  useEffect(() => {
+    if (last && scene) feed.current?.scrollTo({ top: feed.current.scrollHeight })
+  }, [last, scene])
+
+  if (status === 'idle' || (!plan && !running)) {
+    return (
+      <div className="lesson custom" hidden={!visible}>
+        <section className="stage welcome" aria-label="开始">
+          <Bubble emotion={status === 'failed' ? 'sad' : 'wave'}>
+            {c.message ||
+              '告诉我你想做什么，一句话就行。我来选元件、画原理图、排电路板，边画边讲给你听。'}
+          </Bubble>
+        </section>
+        <section className="dock" aria-label="行动区">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault()
+              if (!text.trim()) return
+              act({ type: 'start', text: text.trim() })
+              setText('')
+            }}
+          >
+            <div className="feed">
+              <h1>想做一块什么板？</h1>
+              <textarea
+                aria-label="想做什么板"
+                placeholder="学校让我们做光敏电阻自动路灯，帮我画一个控制板"
+                rows={3}
+                maxLength={300}
+                value={text}
+                onChange={(e) => setText(e.target.value)}
+              />
+              <div className="quick">
+                {examples.map((e) => (
+                  <button key={e} type="button" onClick={() => setText(e)}>
+                    {e}
+                  </button>
+                ))}
+              </div>
+              <small>
+                会新建一个练习工程，不动你自己的图。目前做 24V
+                以内的低压小板，不做市电、锂电池充电和射频。
+              </small>
+            </div>
+            <div className="foot">
+              {!online && (
+                <p className="note-line">
+                  要先接上 AI 才能设计。
+                  <button type="button" className="link" onClick={settings}>
+                    去设置
+                  </button>
+                </p>
+              )}
+              <div className="actions">
+                <button type="button" className="quiet" onClick={example}>
+                  看一个例子
+                </button>
+                <button
+                  type="submit"
+                  className="primary"
+                  disabled={!text.trim() || !online || !!lesson.busy}
+                >
+                  开始画
+                </button>
+              </div>
+            </div>
+          </form>
+        </section>
+      </div>
+    )
+  }
+
+  const order = plan?.blocks.findIndex((b) => b.id === id) ?? -1
+  const next = plan?.blocks[(order + 1) % plan.blocks.length]
+  const said = block && (story[block.id]?.say ?? block.purpose)
+  return (
+    <div className="lesson custom" hidden={!visible}>
+      <div className="top">
+        <div className="between">
+          <strong className="now">{plan?.title ?? '正在想方案'}</strong>
+          {!running && (
+            <button type="button" className="link" onClick={() => act({ type: 'reset' })}>
+              做一块新板
+            </button>
+          )}
+        </div>
+        {running && <Progress stage={stage} />}
+      </div>
+      <section className={`stage${board ? ' barred' : ''}`} aria-label={onBoard ? '电路板' : '电路方案'}>
+        <div className={onBoard ? 'layer' : 'layer plan'}>
+          <AnimatePresence mode="wait" initial={false}>
+            {onBoard ? (
+              <PcbBoard
+                key="board"
+                board={board}
+                focus={level !== 'off' && picked ? active : []}
+                active={active}
+                marks={markIssues(c.issues)}
+                layer={layer}
+              />
+            ) : plan && block && c.nets.length ? (
+              <motion.div
+                key={block.id}
+                className="fill-layer"
+                initial={{ opacity: 0, scale: 0.94 }}
+                animate={{ opacity: 1, scale: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.28, ease: enter }}
+              >
+                <Circuit
+                  plan={plan}
+                  nets={c.nets}
+                  block={block}
+                  flow={story[block.id]?.flow ?? []}
+                  focus={focus.refs.length < block.refs.length ? focus.refs : []}
+                />
+              </motion.div>
+            ) : plan ? (
+              <Blocks key="blocks" plan={plan} focus={focus.refs} pick={setPicked} />
+            ) : (
+              <div key="wait" className="welcome">
+                <Bubble emotion="think">「{c.request}」，我想想怎么做最合适…</Bubble>
+              </div>
+            )}
+          </AnimatePresence>
+        </div>
+        {board && (
+          <div className="stage-bar">
+            <button type="button" onClick={() => setView(onBoard ? 'plan' : 'board')}>
+              {onBoard ? '看电路' : '看电路板'}
+            </button>
+            {onBoard && board.tracks.length > 0 && <Layers layer={layer} set={setLayer} />}
+          </div>
+        )}
+      </section>
+      <section className="dock" aria-label="行动区">
+        <div className="feed" ref={feed}>
+          {buy ? (
+            <>
+              <p>{orderTexts.buy[buy].ask}</p>
+              <Confirm to={buy} />
+            </>
+          ) : (
+            <>
+              <p role="status" className={status === 'failed' ? 'caution' : 'task'}>
+                {c.message}
+              </p>
+              {c.changes && <p className="muted">这次改动：{c.changes}</p>}
+              {plan && !block && (running || status === 'done') && !c.files && (
+                <Bubble emotion={status === 'done' ? 'celebrate' : 'happy'}>
+                  {plan.summary}
+                  {plan.assumptions.length > 0 && (
+                    <span className="assumed">
+                      我先这样定：{plan.assumptions.join('，')}。想改随时说。
+                    </span>
+                  )}
+                </Bubble>
+              )}
+              {block && (
+                <Bubble emotion="happy">
+                  <strong>{block.name}</strong>
+                  {'\n'}
+                  {said}
+                </Bubble>
+              )}
+              {c.issues.length > 0 && <Issues issues={c.issues} disabled />}
+              {c.files && <Order pcb={c} review={review} solder={solder} />}
+              {plan && !running && (
+                <div className="links">
+                  {next && (
+                    <button type="button" className="quiet" onClick={() => setPicked(next.id)}>
+                      {block ? `接着讲「${next.name}」` : '一块一块讲给我听'}
+                    </button>
+                  )}
+                  {block && (
+                    <button type="button" className="quiet" onClick={() => setPicked(undefined)}>
+                      看整块
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="quiet"
+                    aria-expanded={list}
+                    onClick={() => setList(!list)}
+                  >
+                    {list ? '收起清单' : `${plan.parts.length} 个元件`}
+                  </button>
+                </div>
+              )}
+              {list && plan && !running && <Parts plan={plan} />}
+              {c.chat.map((m) => (
+                <div className="exchange" key={m.id}>
+                  <div className="bubble student">{m.said}</div>
+                  <Bubble emotion={m.emotion}>{m.reply || '小芯正在想…'}</Bubble>
+                </div>
+              ))}
+            </>
+          )}
+        </div>
+        <div className="foot">
+          {buy ? (
+            <div className="actions">
+              <button type="button" className="quiet" onClick={() => setBuy(undefined)}>
+                返回
+              </button>
+              <button
+                type="button"
+                className="primary"
+                onClick={() => {
+                  act({ type: buy === 'cn' ? 'orderCn' : 'orderGlobal' })
+                  setBuy(undefined)
+                }}
+              >
+                打开下单网页
+              </button>
+            </div>
+          ) : (
+            !running && (
+              <div className="actions">
+                {c.files ? (
+                  <Routes choose={setBuy} disabled={false} />
+                ) : c.checked ? (
+                  <button type="button" className="primary" onClick={() => act({ type: 'export' })}>
+                    导出生产文件
+                  </button>
+                ) : board ? (
+                  <button type="button" className="primary" onClick={() => act({ type: 'check' })}>
+                    重新检查
+                  </button>
+                ) : (
+                  <button type="button" className="primary" onClick={() => act({ type: 'retry' })}>
+                    重新画一遍
+                  </button>
+                )}
+              </div>
+            )
+          )}
+          {!buy && (
+            <Ask
+              label="问小芯，或者说想改什么"
+              placeholder={running ? '边画边问我…' : '问问题，或者说想改什么'}
+              text={text}
+              setText={setText}
+              submit={(t) => act({ type: 'say', text: t })}
+            >
+              <button
+                type="submit"
+                className="square"
+                aria-label="发送"
+                disabled={!text.trim() || talking}
+              >
+                <Icon name="send" />
+              </button>
+              {running && (
+                <button
+                  type="button"
+                  className="square"
+                  aria-label="停止"
+                  title="停止"
+                  onClick={() => act({ type: 'stop' })}
+                >
+                  <Icon name="stop" />
+                </button>
+              )}
+            </Ask>
+          )}
+        </div>
+      </section>
+    </div>
+  )
+}

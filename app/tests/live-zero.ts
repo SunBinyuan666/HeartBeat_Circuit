@@ -83,6 +83,7 @@ async function check() {
 }
 
 try {
+  await page.getByRole('button', { name: '看一个例子', exact: true }).click()
   await page.getByText('一起画', { exact: true }).click()
   await click('看看方案')
   const start = Date.now()

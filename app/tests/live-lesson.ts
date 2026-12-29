@@ -139,6 +139,7 @@ try {
     await window.panel.save({ ...settings, interval: '30', ai: 'off' })
   })
   // 「我自己画」不弹题。副本里只有限流电阻被绕过，其余七步应当直接打勾。
+  await page.getByRole('button', { name: '看一个例子', exact: true }).click()
   await page.getByText('我自己画', { exact: true }).click()
   await click('看看方案')
   await page.getByText('当前工程').click()

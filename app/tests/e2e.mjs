@@ -60,6 +60,9 @@ async function open(data, extra = {}) {
   const errors = []
   page.on('pageerror', (e) => errors.push(e.message))
   await page.locator('main').waitFor()
+  // 打开先问想做什么板，第一课从「看一个例子」进去。
+  const example = page.getByRole('button', { name: '看一个例子', exact: true })
+  if (!extra.XINDONG_CUSTOM && (await example.isVisible())) await example.click()
   const button = (name) => page.getByRole('button', { name, exact: true })
   const t = {
     app,
@@ -282,6 +285,117 @@ const flows = {
     await click('看原理图')
     await click(`撤销刚才自动画的全部 ${(await t.read()).lesson.undo.count} 步`)
     await until((s) => s.lesson.current && !s.lesson.current.finished && !s.lesson.busy, '没有撤销')
+    await t.close()
+  },
+
+  // 一句话定制整板：说完就画，边画边讲，随时能问、能改、能停，超出范围的不画。
+  async custom(data) {
+    let t = await open(data, { XINDONG_CUSTOM: '1' })
+    const { page, button, click, text, env, get } = t
+    const custom = async () => (await t.read()).custom
+    const until = (check, message, limit = 20000) =>
+      t.until(async (s) => check(s.custom), message, limit)
+    const want = page.getByLabel('想做什么板')
+    const say = async (value) => {
+      await page.getByLabel('问小芯，或者说想改什么').fill(value)
+      await click('发送')
+    }
+    await t.both('custom-home')
+    await t.save({ ai: 'off' })
+    await want.fill('光敏电阻自动路灯')
+    assert.ok(await button('开始画').isDisabled(), '没接 AI 也能开始')
+    await text('要先接上 AI')
+    await t.save({ ai: 'codex' })
+
+    await want.fill('帮我做 220V 市电调光灯')
+    await click('开始画')
+    await until((c) => c.status === 'failed', '市电需求没有被拒绝')
+    await text('触电危险')
+    await t.look('custom-refused-dark')
+
+    await want.fill('')
+    await click('光敏电阻自动路灯')
+    await click('开始画')
+    await until((c) => c.stage === 'parts', '没有开始选件')
+    await page.locator('.block').nth(3).waitFor()
+    await t.look('custom-parts-dark')
+    await until((c) => c.stage === 'draw' && c.focus.block, '没有画原理图')
+    await page.locator('.circuit .part').first().waitFor()
+    await t.look('custom-draw-dark')
+    // 画的时候也能问，不打断画图。
+    await say('光敏电阻怎么知道天黑了？')
+    await text('天越黑电压越高')
+    assert.equal((await custom()).status, 'running')
+    await until((c) => c.stage === 'place' && c.focus.block, '没有摆元件')
+    await page.locator('.stage .pcb').waitFor()
+    await t.look('custom-place-dark')
+    await until((c) => c.status === 'done', '没有做完')
+    assert.equal((await custom()).checked, true)
+    assert.deepEqual(await t.calls(), none, '没点就导出或下单了')
+    assert.equal(await page.locator('.part-card').count(), 0, '定制板子时弹了题目')
+    await t.both('custom-done')
+
+    // 做完后一块一块讲，电路和电路板可以来回看。
+    await click('一块一块讲给我听')
+    await text('LDR1 是这一块的主角')
+    await click('看电路')
+    await page.locator('.circuit .current').first().waitFor({ state: 'attached' })
+    await t.both('custom-story')
+    await click('接着讲「判断」')
+    await text('U1 是这一块的主角')
+    await click('看整块')
+    await page.locator('.block').nth(3).waitFor()
+    await click('19 个元件').catch(() => page.getByRole('button', { name: /个元件$/ }).click())
+    await page.locator('.bom').waitFor()
+    await click('收起清单')
+    await click('看电路板')
+
+    // 用户在嘉立创里拖了元件，面板跟着动，检查作废。
+    const x = async () => (await custom()).board.parts.find((p) => p.ref === 'C1').x
+    const before = await x()
+    await env({ XINDONG_FAKE_BOARD_DRAG: JSON.stringify({ ref: 'C1', dx: 20 }) })
+    await until((c) => !c.checked, '拖动后检查没有作废')
+    assert.notEqual(await x(), before)
+    await env({ XINDONG_FAKE_BOARD_DRAG: JSON.stringify({ ref: 'C1', dx: -20 }) })
+    await page.waitForTimeout(300)
+    await click('重新检查')
+    await until((c) => c.checked, '重新检查没有通过')
+
+    await click('导出生产文件')
+    await button('寄到国内').waitFor()
+    await t.both('custom-files')
+    await click('寄到海外')
+    assert.equal(await get('XINDONG_FAKE_EXTERNAL'), '', '没确认就打开了网页')
+    await click('打开下单网页')
+    await until((c) => c.ordered === 'global', '没有打开下单网页')
+    assert.match(await get('XINDONG_FAKE_EXTERNAL'), /^https:\/\/cart\.jlcpcb\.com/)
+
+    // 说一句就能改，改完重新检查。旧的那版留在原来的工程里。
+    await env({ XINDONG_FAKE_CHANGE: '供电改成 12V', XINDONG_FAKE_SAY: '可以，稳压要换一下。' })
+    await say('我想改成 12V 供电')
+    await until((c) => c.status === 'running', '没有开始改')
+    await until((c) => c.status === 'done', '没有改完')
+    await text('这次改动')
+    assert.ok((await custom()).plan.assumptions.includes('供电改成 12V'))
+    await env({ XINDONG_FAKE_CHANGE: '' })
+    await t.close()
+
+    // 重新打开还在，也能另做一块；画到一半能停。
+    t = await open(data, { XINDONG_CUSTOM: '1' })
+    await t.text('光敏自动路灯')
+    await t.click('做一块新板')
+    await t.page.getByLabel('想做什么板').fill('光敏电阻自动路灯')
+    await t.click('开始画')
+    await t.until((s) => s.custom.stage === 'draw', '没有开始画')
+    await t.click('停止')
+    await t.until((s) => s.custom.status === 'stopped', '没有停下')
+    await t.text('已停下')
+    await t.both('custom-stopped')
+    await t.click('做一块新板')
+    await t.click('看一个例子')
+    await t.text('这块板，想怎么画')
+    await t.click('定制整块板')
+    await t.text('想做一块什么板')
     await t.close()
   },
 

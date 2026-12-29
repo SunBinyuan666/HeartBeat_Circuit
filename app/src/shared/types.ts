@@ -1,7 +1,9 @@
 import type { Reason, Vendor } from '../../../backend/src/ai/provider.ts'
 import type { Kind, Reply, testXiaoxin } from '../../../backend/src/ai/xiaoxin.ts'
+import type { Design } from '../../../backend/src/design/model.ts'
+import type { Story } from '../../../backend/src/design/talk.ts'
 import type { Command } from '../../../backend/src/lesson/protocol.ts'
-import type { PcbAction } from '../../../backend/src/pcb/types.ts'
+import type { BoardView, PcbAction, PcbIssue, PcbState } from '../../../backend/src/pcb/types.ts'
 import type { controller } from '../main/lesson'
 
 export * from '../../../backend/src/pcb/types.ts'
@@ -41,6 +43,7 @@ export type Message = Pick<Reply, 'emotion' | 'action'> & {
 }
 export type TestResult = Awaited<ReturnType<typeof testXiaoxin>>
 export type State = ReturnType<ReturnType<typeof controller>['snapshot']> & {
+  custom: CustomState
   messages: Message[]
   hasKey: boolean
   settings: Settings
@@ -53,7 +56,49 @@ export const ways = ['auto', 'together', 'self'] as const
 export type Way = (typeof ways)[number]
 export const demoActions = ['pause', 'stop', 'undoLast', 'undoAll', 'allow', 'deny'] as const
 export type DemoAction = (typeof demoActions)[number]
+export type CustomStage = 'plan' | 'parts' | 'wire' | 'draw' | 'place' | 'route' | 'check'
+export type CustomState = {
+  revision: number
+  status: 'idle' | 'running' | 'stopped' | 'failed' | 'done'
+  stage: CustomStage | null
+  request: string
+  message: string
+  plan: {
+    title: string
+    summary: string
+    assumptions: string[]
+    blocks: Design['blocks']
+    parts: (Pick<Design['parts'][number], 'ref' | 'kind' | 'role' | 'why'> & {
+      name: string
+      lcsc: string
+    })[]
+  } | null
+  nets: (Pick<Design['nets'][number], 'name' | 'kind' | 'voltage'> & { refs: string[] })[]
+  doubts: string[]
+  story: Story
+  focus: { block: string | null; refs: string[] }
+  board: BoardView | null
+  issues: PcbIssue[]
+  checked: boolean
+  changes: string | null
+  files: PcbState['files']
+  ordered: PcbState['ordered']
+  chat: {
+    id: number
+    said: string
+    reply: string
+    emotion: Reply['emotion']
+    refs: string[]
+    status: 'thinking' | 'done' | 'stopped' | 'error'
+  }[]
+}
+export type CustomAction =
+  | { type: 'start' | 'say'; text: string }
+  | {
+      type: 'stop' | 'retry' | 'check' | 'export' | 'folder' | 'orderCn' | 'orderGlobal' | 'reset'
+    }
 export type Panel = {
+  custom: (action: CustomAction) => void
   pcb: (action: PcbAction, revision: number) => void
   begin: (way: Way, target: 'current' | 'practice', revision: number) => void
   way: (way: Way, revision: number) => void

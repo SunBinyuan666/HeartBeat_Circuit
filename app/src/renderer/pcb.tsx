@@ -662,7 +662,15 @@ export function Measures({ pcb }: { pcb: PcbState }) {
 }
 
 export type Buy = 'cn' | 'global'
-export function Order({ pcb }: { pcb: PcbState }) {
+export function Order({
+  pcb,
+  review = content.review,
+  solder = content.solder,
+}: {
+  pcb: Pick<PcbState, 'files' | 'board' | 'ordered'>
+  review?: string[]
+  solder?: string
+}) {
   const { files, board, ordered } = pcb
   return (
     <div className="order">
@@ -705,15 +713,15 @@ export function Order({ pcb }: { pcb: PcbState }) {
             </dl>
           </section>
           <details>
-            <summary>下单前再看三眼</summary>
+            <summary>下单前再看一遍</summary>
             <ol>
-              {content.review.map((text) => (
+              {review.map((text) => (
                 <li key={text}>{text}</li>
               ))}
             </ol>
           </details>
           {ordered && content.buy[ordered].tip && <small>{content.buy[ordered].tip}</small>}
-          <small>{content.solder}</small>
+          <small>{solder}</small>
         </>
       )}
     </div>

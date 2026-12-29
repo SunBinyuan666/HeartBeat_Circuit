@@ -2,6 +2,7 @@ import { AnimatePresence, MotionConfig, motion } from 'motion/react'
 import { useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { choices, type EdaStatus, type Panel, type Settings, type State } from '../shared/types'
+import { Design } from './design'
 import { Icon } from './icons'
 import { Archive } from './learning'
 import { Lesson, Locate, Location } from './lesson'
@@ -170,6 +171,10 @@ function App({ state }: { state: State }) {
   const [tab, setTab] = useState<'archive' | 'report'>('archive')
   const level = useLevel(state.settings.motion)
   const { expanded, paused, lesson } = state
+  // 上次停在第一课里的，打开还回到第一课，其他时候先问想做什么板。
+  const [example, setExample] = useState(
+    () => lesson.hasProgress && state.custom.status === 'idle' && !state.custom.plan,
+  )
   const flip = (next: Page) => setPage(page === next ? 'lesson' : next)
   const tool = (
     label: string,
@@ -187,6 +192,12 @@ function App({ state }: { state: State }) {
         <header>
           <Connection status={state.status} />
           {paused && !expanded && tool('贴回嘉立创', 'back', api.dock)}
+          {example &&
+            !lesson.busy &&
+            tool('定制整块板', 'auto', () => {
+              setPage('lesson')
+              setExample(false)
+            })}
           {tool('学习档案', 'book', () => flip('archive'), page === 'archive')}
           {tool('设置', 'settings', () => flip('settings'), page === 'settings')}
           {tool(expanded ? '收起' : '展开', expanded ? 'shrink' : 'expand', api.toggle)}
@@ -194,13 +205,23 @@ function App({ state }: { state: State }) {
           {tool('关闭', 'close', api.close)}
         </header>
         <div className="workspace">
-          <Lesson
-            state={state}
-            settings={() => setPage('settings')}
-            archive={() => setPage('archive')}
-            visible={page === 'lesson'}
-            level={level}
-          />
+          {example ? (
+            <Lesson
+              state={state}
+              settings={() => setPage('settings')}
+              archive={() => setPage('archive')}
+              visible={page === 'lesson'}
+              level={level}
+            />
+          ) : (
+            <Design
+              state={state}
+              settings={() => setPage('settings')}
+              example={() => setExample(true)}
+              visible={page === 'lesson'}
+              level={level}
+            />
+          )}
           <AnimatePresence>
             {page !== 'lesson' && (
               <motion.article

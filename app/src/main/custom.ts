@@ -1,0 +1,507 @@
+import { readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import type { History, Provider } from '../../../backend/src/ai/provider.ts'
+import { designBoard, type Event, revise } from '../../../backend/src/design/agent.ts'
+import { inspectBoard, makeBoard } from '../../../backend/src/design/board.ts'
+import { draw } from '../../../backend/src/design/draw.ts'
+import type { Eda } from '../../../backend/src/design/library.ts'
+import { type Design, designSchema } from '../../../backend/src/design/model.ts'
+import { answer, type Story, tell } from '../../../backend/src/design/talk.ts'
+import { boardView, type RawBoard, same } from '../../../backend/src/pcb/board.ts'
+import { drcIssues } from '../../../backend/src/pcb/check.ts'
+import { orderUrl, produce, quote, verifyFiles } from '../../../backend/src/pcb/files.ts'
+import type { Execute } from '../../../backend/src/pcb/scripts.ts'
+import type { CustomAction, CustomStage, CustomState } from '../shared/types'
+
+export type Link = { projectId: string; pcb: Execute }
+export type Made = Link & { path: string | null; eda: Eda }
+type Ports = {
+  provider: () => Provider | null
+  // 每次都画进新建的练习工程，绝不碰用户自己的图。
+  create: (signal: AbortSignal) => Promise<Made>
+  current: () => Link | null
+  open: (url: string) => Promise<void>
+  reveal: (path: string) => void
+  // 模拟环境换成假的打包和核对。
+  files?: { produce: typeof produce; verify: typeof verifyFiles }
+}
+type Saved = {
+  version: 1
+  projectId: string
+  path: string | null
+  design: Design
+  story: Story
+  hashes: string[]
+}
+const engine = { designBoard, revise, draw, makeBoard, tell, answer }
+const stages: Record<Event['stage'], CustomStage | null> = {
+  plan: 'plan',
+  search: 'parts',
+  select: 'parts',
+  pins: 'parts',
+  wire: 'wire',
+  verify: 'wire',
+  repair: 'wire',
+  review: 'draw',
+  draw: 'draw',
+  readback: 'draw',
+  done: null,
+  failed: null,
+}
+const reasons: Record<string, string> = {
+  auth: 'AI 还没登录或密钥无效，请到设置里检查。',
+  balance: 'AI 账户余额不足，请到设置里换一个来源或充值。',
+  rate_limit: 'AI 用得太频繁或额度用完了，过一会儿再试。',
+  network: '连不上 AI，请检查网络后重试。',
+  not_installed: '没找到 Codex，请先安装并登录，或在设置里换成自己的密钥。',
+  timeout: 'AI 想得太久，这次没有结果，请重试。',
+}
+const stopped = '已停下。已经画好的部分留在练习工程里。'
+
+export function customStorage(dir: string) {
+  const file = join(dir, 'custom.json')
+  return {
+    load(): Saved | null {
+      try {
+        const data = JSON.parse(readFileSync(file, 'utf8'))
+        return data.version === 1 ? { ...data, design: designSchema.parse(data.design) } : null
+      } catch {
+        return null
+      }
+    },
+    save(data: Saved) {
+      writeFileSync(`${file}.tmp`, JSON.stringify(data))
+      renameSync(`${file}.tmp`, file)
+    },
+  }
+}
+
+export function customBoard(
+  store: Pick<ReturnType<typeof customStorage>, 'load' | 'save'>,
+  ports: Ports,
+  publish: () => void,
+  { designBoard, revise, draw, makeBoard, tell, answer }: typeof engine = engine,
+) {
+  const files = ports.files ?? { produce, verify: verifyFiles }
+  let saved = store.load()
+  let link: Link | null = null
+  let raw: RawBoard | null = null
+  let job: AbortController | null = null
+  let talking: AbortController | null = null
+  let serial = 0
+  let state: CustomState = blank()
+  if (saved) {
+    show(saved.design)
+    state.request = saved.design.request
+    state.story = saved.story
+    state.status = 'stopped'
+    state.message = '这是上次做的板。在嘉立创里打开它的工程，就能接着检查和导出。'
+  }
+
+  function blank(chat: CustomState['chat'] = [], revision = 0): CustomState {
+    return {
+      revision,
+      status: 'idle',
+      stage: null,
+      request: '',
+      message: '',
+      plan: null,
+      nets: [],
+      doubts: [],
+      story: {},
+      focus: { block: null, refs: [] },
+      board: null,
+      issues: [],
+      checked: false,
+      changes: null,
+      files: null,
+      ordered: null,
+      chat,
+    }
+  }
+  function update(patch: Partial<CustomState> = {}) {
+    state = { ...state, ...patch, revision: state.revision + 1 }
+    publish()
+  }
+  function show(d: Design) {
+    const { title, summary, assumptions, blocks } = d
+    state.plan = {
+      title,
+      summary,
+      assumptions,
+      blocks,
+      parts: d.parts.map(({ ref, kind, role, why, device }) => ({
+        ref,
+        kind,
+        role,
+        why,
+        name: device.name,
+        lcsc: device.lcsc,
+      })),
+    }
+    state.nets = d.nets.map(({ name, kind, voltage, pins }) => ({
+      name,
+      kind,
+      voltage,
+      refs: [...new Set(pins.map((p) => p.split('.')[0]))],
+    }))
+    state.doubts = d.doubts
+  }
+  function see(next: RawBoard) {
+    raw = next
+    state.board = next.parts.length ? boardView(next) : null
+  }
+  function target() {
+    const now = ports.current()
+    if (!saved) return null
+    if (now?.projectId === saved.projectId) link = now
+    return link?.projectId === saved.projectId ? link : null
+  }
+  function persist() {
+    if (saved) store.save(saved)
+  }
+  async function work(run: (signal: AbortSignal) => Promise<void>) {
+    const mine = new AbortController()
+    job = mine
+    update({ status: 'running', message: '', issues: [] })
+    try {
+      await run(mine.signal)
+    } catch (e) {
+      if (job !== mine) return
+      const message = mine.signal.aborted ? stopped : e instanceof Error ? e.message : String(e)
+      update({ status: mine.signal.aborted ? 'stopped' : 'failed', message, stage: null })
+    } finally {
+      if (job === mine) {
+        job = null
+        update({ focus: { block: null, refs: [] } })
+      }
+    }
+  }
+  const alive = (signal: AbortSignal) => !signal.aborted && job?.signal === signal
+
+  // 从一句话或一条修改意见做到检查通过。改板子也另建工程，旧的那版原样留着。
+  async function build(text: string, from: Design | null, signal: AbortSignal) {
+    const provider = ports.provider()
+    if (!provider) throw Error('还没选 AI。请先在设置里选 Codex，或填自己的 API 密钥。')
+    update({ stage: 'plan', message: '正在新建练习工程' })
+    const made = await ports.create(signal)
+    signal.throwIfAborted()
+    link = made
+    let settled: Saved | null = null
+    // 电路一通过检查就存下来开始讲，不用等画完。讲解晚到或失败都不影响板子。
+    function settle(design: Design) {
+      const mine: Saved = {
+        version: 1,
+        projectId: made.projectId,
+        path: made.path,
+        design,
+        story: {},
+        hashes: [],
+      }
+      saved = settled = mine
+      show(design)
+      persist()
+      void tell(design, provider as Provider, signal).then(
+        (story) => {
+          if (saved !== mine) return
+          mine.story = story
+          persist()
+          update({ story })
+        },
+        () => {},
+      )
+    }
+    const onEvent = (e: Event) => {
+      if (!alive(signal)) return
+      const stage = stages[e.stage]
+      if (e.plan)
+        state.plan = {
+          ...e.plan,
+          parts: e.plan.parts.map((p) => ({ ...p, name: '', lcsc: '' })),
+        }
+      if (e.design) settle(e.design)
+      update({
+        ...(stage && { stage }),
+        message: words(e),
+        focus: { block: blockOf(e.refs), refs: e.refs },
+      })
+    }
+    const options = { provider, eda: made.eda, signal, onEvent }
+    const result = from ? await revise(from, text, options) : await designBoard(text, options)
+    signal.throwIfAborted()
+    if (!result.ok) throw Error(reasons[result.reason] ?? result.message)
+    const { design } = result
+    if (!settled) settle(design)
+    if (from) {
+      update({ stage: 'draw', changes: summary(from, design) })
+      await draw(design, made.eda, signal, (refs) => {
+        if (alive(signal)) update({ focus: { block: blockOf(refs), refs } })
+      })
+    }
+    await board(design, made, signal)
+  }
+  // 引擎的事件写给开发者看，这里换成用户听得懂的话。
+  function words({ stage, refs, message }: Event) {
+    switch (stage) {
+      case 'plan':
+        return state.plan ? '方案定好了，去找元件' : '在想怎么做最合适，大约要一分钟'
+      case 'search':
+      case 'select':
+        return `在立创商城里挑 ${refs.length} 个元件`
+      case 'pins':
+        return `核对 ${refs.join('、')} 的引脚`
+      case 'wire':
+        return '把每只引脚接到该接的地方'
+      case 'verify':
+        return '逐脚检查接线、极性和电流'
+      case 'repair':
+        return '检查出了问题，正在改'
+      case 'review':
+        return '电路检查通过，开始画原理图'
+      case 'draw':
+        return `正在画 ${refs.join('、')}`
+      case 'readback':
+        return '把画好的图读回来，再核对一遍'
+      default:
+        return message
+    }
+  }
+  function blockOf(refs: string[]) {
+    const own = state.plan?.blocks.filter((b) => refs.some((r) => b.refs.includes(r))) ?? []
+    return own.length === 1 ? own[0].id : null
+  }
+  async function board(design: Design, to: Link, signal: AbortSignal) {
+    update({ stage: 'place', message: '正在转成电路板' })
+    const result = await makeBoard(design, to.projectId, to.pcb, {
+      signal,
+      onEvent({ stage, block, refs, raw }) {
+        if (!alive(signal)) return
+        see(raw)
+        const name = design.blocks.find((b) => b.id === block)?.name
+        update({
+          stage: stage === 'import' ? 'place' : stage === 'pour' ? 'route' : stage,
+          message: name
+            ? `正在摆「${name}」`
+            : {
+                import: '正在转成电路板',
+                place: '',
+                route: '正在布线',
+                pour: '正在铺地铜',
+                check: '正在跑规则检查',
+              }[stage],
+          focus: { block: block ?? null, refs },
+        })
+      },
+    })
+    signal.throwIfAborted()
+    see(result.raw)
+    if (result.ok) {
+      update({
+        status: 'done',
+        stage: null,
+        checked: true,
+        message: '原理图和电路板都画好了，检查通过。',
+      })
+    } else {
+      update({
+        status: 'failed',
+        stage: null,
+        issues: result.issues,
+        message: `还有 ${result.issues.length} 处要处理。`,
+      })
+    }
+  }
+  function summary(from: Design, to: Design) {
+    const refs = (d: Design) => new Set(d.parts.map((p) => p.ref))
+    const [a, b] = [refs(from), refs(to)]
+    const list = (title: string, items: string[]) =>
+      items.length ? [`${title} ${items.join('、')}`] : []
+    const swapped = to.parts.filter((p) => {
+      const old = from.parts.find((q) => q.ref === p.ref)
+      return old && old.device.lcsc !== p.device.lcsc
+    })
+    return (
+      [
+        ...list(
+          '新增',
+          [...b].filter((r) => !a.has(r)),
+        ),
+        ...list(
+          '去掉',
+          [...a].filter((r) => !b.has(r)),
+        ),
+        ...list(
+          '换料',
+          swapped.map((p) => `${p.ref}（${p.device.name}）`),
+        ),
+      ].join('，') || '只改了连线'
+    )
+  }
+
+  async function check(signal: AbortSignal) {
+    const to = target()
+    if (!saved || !to) throw Error('请先在嘉立创里打开这块板的工程。')
+    update({ stage: 'check', checked: false, message: '正在检查' })
+    const { design } = saved
+    let next = (await to.pcb(to.projectId, { kind: 'read' }, undefined, signal)).raw
+    see(next)
+    let issues = inspectBoard(design, next)
+    if (!issues.length) {
+      const result = await to.pcb(to.projectId, { kind: 'drc' }, next, signal)
+      if (same(result.raw) !== same(next)) throw Error('检查时电路板变了，请重新检查。')
+      next = result.raw
+      issues = drcIssues(next, result.violations ?? [{ ruleName: 'DRC 没有返回结果' }])
+    }
+    signal.throwIfAborted()
+    see(next)
+    update({
+      status: issues.length ? 'failed' : 'done',
+      stage: null,
+      issues,
+      checked: !issues.length,
+      message: issues.length ? `还有 ${issues.length} 处要处理。` : '检查通过。',
+    })
+  }
+  async function manufacture(
+    action: 'export' | 'folder' | 'orderCn' | 'orderGlobal',
+    signal: AbortSignal,
+  ) {
+    const to = target()
+    if (!saved || !to || !raw || !state.checked || !state.board) throw Error('请先通过检查。')
+    if (action === 'export') {
+      update({ message: '正在生成生产文件' })
+      const result = await to.pcb(to.projectId, { kind: 'export' }, raw, signal)
+      const path = result.path ?? saved.path
+      if (!result.files || !path) throw Error('没有读到生产文件。')
+      const made = files.produce(path, result.files, boardView(result.raw), saved.hashes)
+      saved.hashes = made.hashes
+      persist()
+      return update({ status: 'done', files: made.files, ordered: null, message: '生产文件已生成。' })
+    }
+    const dir = state.files?.dir
+    if (!dir || !files.verify(dir, saved.hashes)) throw Error('请先重新生成生产文件。')
+    const zip = join(dir, 'Gerber.zip')
+    if (action === 'folder') ports.reveal(zip)
+    else {
+      const cn = action === 'orderCn'
+      const url = cn
+        ? orderUrl((await to.pcb(to.projectId, { kind: 'orderCn' }, raw, signal)).url)
+        : quote
+      signal.throwIfAborted()
+      await ports.open(url)
+      if (!cn) ports.reveal(zip)
+      state.ordered = cn ? 'cn' : 'global'
+    }
+    update({ status: 'done' })
+  }
+
+  async function say(said: string) {
+    const provider = ports.provider()
+    const id = ++serial
+    const put = (patch: Partial<CustomState['chat'][number]>) =>
+      update({ chat: state.chat.map((m) => (m.id === id ? { ...m, ...patch } : m)) })
+    const done = state.chat.filter((m) => m.status === 'done').slice(-6)
+    const history: History = done.map((m) => ({ said: m.said, reply: m.reply }))
+    update({
+      chat: [
+        ...state.chat.slice(-39),
+        { id, said, reply: '', emotion: 'think', refs: [], status: 'thinking' },
+      ],
+    })
+    const fail = (reply: string) => put({ status: 'error', emotion: 'sad', reply })
+    if (!provider) return fail('还没选 AI。请先在设置里选 Codex，或填自己的 API 密钥。')
+    if (!saved || (job && state.stage && ['plan', 'parts', 'wire'].includes(state.stage)))
+      return fail('方案还没定下来，等我选好元件、连好线再聊这块板。')
+    talking?.abort()
+    const mine = new AbortController()
+    talking = mine
+    const { design } = saved
+    const result = await answer(
+      design,
+      said,
+      {
+        stage: state.stage ?? state.status,
+        issues: state.issues.map((i) => i.message),
+        canChange: !job,
+      },
+      { provider, history, signal: mine.signal },
+    ).catch(() => ({ ok: false as const, reason: 'api' as const }))
+    if (mine.signal.aborted) return put({ status: 'stopped', reply: '这条先停下了。' })
+    if (!result.ok) return fail(reasons[result.reason] ?? '这次没答上来，请再问一次。')
+    const { reply, emotion, refs, change } = result.value
+    put({ status: 'done', reply, emotion, refs })
+    if (change && !job && saved?.design === design) begin(change, design)
+  }
+  function begin(text: string, from: Design | null) {
+    const { chat, revision } = state
+    state = { ...blank(from ? chat : [], revision), request: from ? from.request : text }
+    if (from) show(from)
+    raw = null
+    void work((signal) => build(text, from, signal))
+  }
+
+  return {
+    snapshot: () => state,
+    busy: () => !!job,
+    act(input: unknown) {
+      const action = input as CustomAction
+      if (!action || typeof action !== 'object') return
+      const text = 'text' in action && typeof action.text === 'string' ? action.text.trim() : ''
+      switch (action.type) {
+        case 'start':
+          if (!job && text && text.length <= 300) begin(text, null)
+          return
+        case 'say':
+          if (text && text.length <= 300) void say(text)
+          return
+        case 'stop':
+          job?.abort()
+          talking?.abort()
+          return
+        case 'retry':
+          if (!job && state.request) begin(state.request, null)
+          return
+        case 'check':
+          if (!job && saved) void work(check)
+          return
+        case 'export':
+        case 'folder':
+        case 'orderCn':
+        case 'orderGlobal':
+          if (!job && saved) void work((signal) => manufacture(action.type as 'export', signal))
+          return
+        case 'reset':
+          if (!job) {
+            state = blank([], state.revision)
+            update()
+          }
+      }
+    },
+    // 用户在嘉立创里拖了元件：面板跟着动，之前的检查作废。
+    observe(next: RawBoard) {
+      if (job || !saved || !target() || !next.parts.length) return false
+      if (raw && same(raw) === same(next)) return true
+      const first = !raw
+      see(next)
+      if (first) update()
+      else {
+        const issues = inspectBoard(saved.design, next)
+        update({
+          status: 'failed',
+          checked: false,
+          files: null,
+          issues,
+          message: issues.length
+            ? `你刚改了电路板，有 ${issues.length} 处要看一下。`
+            : '你刚改了电路板，请重新检查。',
+        })
+      }
+      return true
+    },
+    owns: (projectId: string | null) => !!projectId && saved?.projectId === projectId,
+    dispose() {
+      job?.abort()
+      talking?.abort()
+    },
+  }
+}

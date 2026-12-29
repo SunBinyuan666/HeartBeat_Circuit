@@ -76,6 +76,7 @@ async function findSession() {
 }
 
 try {
+  await page.getByRole('button', { name: '看一个例子', exact: true }).click()
   await button('看看方案').click()
   await button('开始画').waitFor()
   assert.equal(await page.evaluate(async () => (await window.panel.read()).settings.ai), 'off')

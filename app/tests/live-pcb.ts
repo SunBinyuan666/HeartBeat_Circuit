@@ -161,6 +161,7 @@ const holds = ({ box: [left, right, top, bottom] }: View, [x1, y1, x2, y2]: Box)
   left <= x1 && right >= x2 && Math.min(top, bottom) <= y1 && Math.max(top, bottom) >= y2
 
 try {
+  await page.getByRole('button', { name: '看一个例子', exact: true }).click()
   await button('看看方案').click()
   await button('开始画').waitFor()
   const start = Date.now()

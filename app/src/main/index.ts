@@ -12,14 +12,17 @@ import {
   screen,
   shell,
 } from 'electron'
-import { createProvider } from '../../../backend/src/ai/provider.ts'
-import { classifyDrc, type EdaAdapter } from '../../../backend/src/eda/adapter.ts'
+import { createProvider, type Vendor } from '../../../backend/src/ai/provider.ts'
+import { classifyDrc, EdaAdapter } from '../../../backend/src/eda/adapter.ts'
 import { createPractice, openPractice } from '../../../backend/src/eda/practice.ts'
+import { invoke } from '../../../backend/src/eda/session.ts'
 import { lesson } from '../../../backend/src/lesson/content.ts'
 import { edaLocator } from '../../../backend/src/locate.ts'
 import { demoActions, type EdaStatus, type State } from '../shared/types'
+import { customBoard, customStorage } from './custom'
 import { monitor } from './eda-monitor'
 import { fakeAI } from './fake-ai'
+import { fakeCustom } from './fake-custom'
 import { fakeEda } from './fake-eda'
 import { keys } from './keys'
 import { dock } from './layout'
@@ -56,6 +59,16 @@ function start() {
   const practicePaths = new Map<string, string>()
   const board = fake ? fakeEda() : undefined
   const store = storage(app.getPath('userData'))
+  async function newPractice(signal: AbortSignal) {
+    const parent =
+      (!app.isPackaged && process.env.XINDONG_PRACTICE_DIR) || join(app.getPath('documents'), '芯动回路')
+    const path = await createPractice(parent)
+    console.info(`已新建练习工程 · ${basename(path, '.eprj3')}`)
+    signal.throwIfAborted()
+    const opened = await openPractice(path)
+    practicePaths.set(opened.projectId, path)
+    return { opened, path }
+  }
   const course = board
     ? controller(
         store,
@@ -79,17 +92,7 @@ function start() {
           return adapter.runDrc()
         },
         {
-          async practice(signal) {
-            const parent =
-              (!app.isPackaged && process.env.XINDONG_PRACTICE_DIR) ||
-              join(app.getPath('documents'), '芯动回路')
-            const path = await createPractice(parent)
-            console.info(`已新建练习工程 · ${basename(path, '.eprj3')}`)
-            signal.throwIfAborted()
-            const opened = await openPractice(path)
-            practicePaths.set(opened.projectId, path)
-            return opened
-          },
+          practice: async (signal) => (await newPractice(signal)).opened,
           pcb: {
             async execute(id, op, before, signal) {
               if (!adapter.pcb) throw Error('嘉立创未连接')
@@ -111,14 +114,62 @@ function start() {
         },
         async (ids, page, all) => (await adapter.locate?.(ids, page, all)) ?? { located: false },
       )
-  const talk = conversation(course.material, send, (vendor) => {
+  function provider(vendor: Vendor) {
     const key = vendor === 'codex' ? undefined : vault.read(vendor)
-    if (vendor !== 'codex' && !key) return async () => ({ ok: false, reason: 'auth' })
+    if (vendor !== 'codex' && !key) return async () => ({ ok: false as const, reason: 'auth' as const })
     if (!app.isPackaged && (fake || process.env.XINDONG_FAKE_AI !== undefined)) return fakeAI
     return createProvider(vendor, key)
-  })
+  }
+  const talk = conversation(course.material, send, provider)
+  // 设计整块板的请求又长又多，和课堂聊天分开连接。
+  let designer: { vendor: Vendor; ask: ReturnType<typeof provider> } | undefined
+  const model = board && fakeCustom(process.env)
+  const custom = customBoard(
+    customStorage(app.getPath('userData')),
+    model?.ports ?? {
+      provider() {
+        const { ai } = state.settings
+        if (ai === 'off') return null
+        if (designer?.vendor !== ai) {
+          dropDesigner()
+          designer = { vendor: ai, ask: provider(ai) }
+        }
+        return designer.ask
+      },
+      async create(signal) {
+        const { opened, path } = await newPractice(signal)
+        const { projectId, pageId, sessionId } = opened
+        return {
+          projectId,
+          path,
+          pcb: new EdaAdapter(sessionId).pcb,
+          eda: {
+            projectId,
+            pageId,
+            run: (code, args, timeoutMs) => invoke(sessionId, code, args, timeoutMs),
+          },
+        }
+      },
+      current() {
+        const { status } = state
+        return status.kind === 'connected' && status.projectId && adapter.pcb
+          ? { projectId: status.projectId, pcb: adapter.pcb }
+          : null
+      },
+      open: (url) => shell.openExternal(url),
+      reveal: (path) => shell.showItemInFolder(path),
+    },
+    send,
+    model?.engine,
+  )
+  function dropDesigner() {
+    const old = designer?.ask
+    designer = undefined
+    if (old && 'dispose' in old) (old as { dispose?: () => void }).dispose?.()
+  }
   const state: State = {
     ...course.snapshot(),
+    custom: custom.snapshot(),
     messages: [],
     hasKey: false,
     settings: readSettings(file),
@@ -131,6 +182,7 @@ function start() {
     const { ai } = state.settings
     state.hasKey = (ai === 'claude' || ai === 'deepseek') && !!vault.read(ai)
     talk.configure(ai)
+    dropDesigner()
   }
   configureAI()
   const win = new BrowserWindow({
@@ -172,6 +224,7 @@ function start() {
     Object.assign(state, next)
     if (state.lesson.busy) talk.stopTest()
     state.messages = talk.snapshot()
+    state.custom = custom.snapshot()
     if (!win.isDestroyed()) web.send('state', state)
   }
   course.setInterval(state.settings.interval)
@@ -191,8 +244,15 @@ function start() {
     (current) => {
       adapter = current
     },
-    course.watching,
-    course.observe,
+    () => {
+      if (custom.busy()) return { wait: 1500 }
+      const { status } = state
+      const mine = status.kind === 'connected' && custom.owns(status.projectId ?? null)
+      return mine ? { board: true } : course.watching()
+    },
+    (raw) => {
+      if (!custom.observe(raw)) course.observe(raw)
+    },
   )
   let hidden = false,
     front = 0,
@@ -258,6 +318,8 @@ function start() {
       status(board.status())
       const moved = board.pcb.moved()
       if (moved) course.observe(moved)
+      const dragged = model?.moved()
+      if (dragged) custom.observe(dragged)
     } else {
       if (ticks++ % 5 === 0) {
         target = native.topWindow(target?.id)
@@ -317,9 +379,12 @@ function start() {
   }
   for (const name of ['begin', 'way', 'pcb'] as const) {
     ipcMain.on(name, (e, ...args) => {
-      if (trusted(e, args, 1)) course[name](args[0])
+      if (trusted(e, args, 1) && !custom.busy()) course[name](args[0])
     })
   }
+  ipcMain.on('custom', (e, ...args) => {
+    if (trusted(e, args, 1) && !state.lesson.busy) custom.act(args[0])
+  })
   for (const action of demoActions) {
     ipcMain.on(`demo:${action}`, (e, ...args) => {
       if (trusted(e, args, 1)) course.demo(action, args[0])
@@ -392,6 +457,8 @@ function start() {
   app.once('before-quit', talk.dispose)
   win.on('closed', () => {
     course.dispose()
+    custom.dispose()
+    dropDesigner()
     clearInterval(timer)
     talk.dispose()
   })

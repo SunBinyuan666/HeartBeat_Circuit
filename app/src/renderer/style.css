@@ -1896,3 +1896,136 @@ main:not([data-motion="off"]) .pcb {
   background: var(--raised);
   border-radius: 50%;
 }
+
+/* 按一句话定制整块板 */
+textarea {
+  min-width: 0;
+  padding: var(--s2) var(--s3);
+  font: inherit;
+  color: inherit;
+  resize: none;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: var(--r2);
+}
+textarea::placeholder {
+  color: var(--muted);
+}
+.welcome {
+  display: grid;
+  align-content: center;
+  height: 100%;
+  padding: var(--s4);
+}
+.custom .now {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.steps {
+  display: flex;
+  gap: 4px;
+  padding-top: var(--s1);
+  list-style: none;
+}
+.steps li {
+  flex: 1;
+  padding-top: 5px;
+  font-size: 12px;
+  text-align: center;
+  color: var(--muted);
+  border-top: 3px solid var(--line);
+  transition: border-color var(--panel) var(--enter);
+}
+.steps .pass {
+  border-color: var(--ok);
+}
+.steps [aria-current] {
+  font-weight: 600;
+  color: var(--ink);
+  border-color: var(--copper);
+}
+main[data-motion="full"] .steps [aria-current] {
+  animation: breathe 1.6s ease-in-out infinite;
+}
+.layer.plan {
+  overflow-y: auto;
+}
+.fill-layer,
+.fill-layer > svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.blocks {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-content: center;
+  gap: var(--s2);
+  min-height: 100%;
+  padding: var(--s2);
+}
+.block {
+  display: grid;
+  align-content: start;
+  justify-items: start;
+  gap: 2px;
+  padding: var(--s2) var(--s3);
+  text-align: left;
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+.block.active {
+  border-color: var(--copper);
+  box-shadow: 0 0 0 1px var(--copper);
+}
+.block .refs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+}
+.block i {
+  padding: 0 5px;
+  font-size: 11px;
+  font-style: normal;
+  line-height: 18px;
+  color: var(--copper);
+  background: var(--raised);
+  border-radius: 4px;
+}
+.circuit {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+}
+.circuit .rail {
+  color: var(--ok);
+}
+.circuit .rail text {
+  font-size: 9.5px;
+}
+.circuit .rail.power {
+  color: var(--copper);
+}
+.circuit .rail.ground {
+  color: var(--muted);
+}
+.circuit .rail .enter {
+  stroke-dasharray: 1;
+  animation: draw 0.5s var(--enter) backwards;
+}
+.circuit .part {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: pop 0.4s var(--enter) calc(120ms + var(--i) * 70ms) backwards;
+}
+main[data-motion="full"] .circuit .current {
+  animation: flow 0.8s linear infinite;
+}
+main[data-motion="off"] .circuit :is(.enter, .part) {
+  animation: none;
+}
+.assumed {
+  display: block;
+  margin-top: 4px;
+}
