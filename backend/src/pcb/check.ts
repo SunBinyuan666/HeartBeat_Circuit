@@ -1,6 +1,6 @@
 import type {Circuit} from '../circuit.ts'
 import {checks,ref} from '../lesson/goals.ts'
-import {boardView,distance,isPower,type Point,type RawBoard} from './board.ts'
+import {boardView,distance,isPower,roles,type Point,type RawBoard} from './board.ts'
 import {pcbSteps,type PcbIssue,type PcbStep} from './types.ts'
 
 export type Violation={ruleName:string;errorType?:string;obj1?:string;obj2?:string;position?:Point}
@@ -63,7 +63,7 @@ function inside(p:Point,path:Point[]) {
   return hit
 }
 export function inspect(c:Circuit,raw:RawBoard,step:PcbStep='check') {
-  const board=boardView(raw,c)
+  const board=boardView(raw,roles(c))
   const {parts,tracks,vias,rats,pours,width,height}=board
   const issues=connections(c,raw)
   const add=(id:string,title:string,message:string,...refs:string[])=>issues.push({id:[id,...refs].join(':'),title,message,refs})

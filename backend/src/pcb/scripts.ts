@@ -3,10 +3,13 @@ import {outline} from './outline.ts'
 import {W,H,holes,placed,same,silk,type Move,type RawBoard} from './board.ts'
 import type {Violation} from './check.ts'
 
+type Size={width:number;height:number}
 export type Operation =
   | {kind:'undo';target:RawBoard}
-  | {kind:'read'|'drc'|'export'|'orderCn'|'route'|'pour'}
-  | {kind:'board';importParts:boolean;frame:boolean;holes:typeof holes;keep:string[]}
+  | {kind:'read'|'drc'|'export'|'orderCn'}
+  | {kind:'route';power?:string[];widths?:number[]}
+  | {kind:'pour';size?:Size;net?:string}
+  | {kind:'board';importParts:boolean;frame:boolean;holes:typeof holes;keep:string[];size?:Size}
   | {kind:'place';moves:Move[]}
   | {kind:'locate';refs:string[]}
 export type Result = {raw:RawBoard;violations?:Violation[];files?:string[];url?:string;path?:string}
@@ -162,7 +165,8 @@ async function restore(now,want){
 }
 `
 const polygon=`
-const poly=m=>eda.pcb_MathPolygon.createPolygon([m,-m,'L',${W}-m,-m,${W}-m,-${H}+m,m,-${H}+m,m,-m])
+const {width:W,height:H}=op.size ?? {width:${W},height:${H}}
+const poly=m=>eda.pcb_MathPolygon.createPolygon([m,-m,'L',W-m,-m,W-m,-H+m,m,-H+m,m,-m])
 `
 const edits={
   board:`
@@ -171,7 +175,7 @@ const edits={
       await ensure()
     }
     if(op.frame) await eda.pcb_PrimitivePolyline.create('',11,poly(0),10,false)
-    for(const {x,y} of op.holes) await eda.pcb_PrimitivePad.create(12,'',x,y,0,['ELLIPSE',87,87],'',['ROUND',87],0,0,0,false)
+    for(const {x,y,d} of op.holes) await eda.pcb_PrimitivePad.create(12,'',x,y,0,['ELLIPSE',d,d],'',['ROUND',d],0,0,0,false)
   `,
   place:`
     const {layer,size,width,align,rot}=${JSON.stringify(silk)}
@@ -189,16 +193,17 @@ const edits={
     }
   `,
   pour:`
+    const net=op.net ?? 'GND'
     for(const layer of [1,2]){
       await ensure()
-      if(raw.pours.some(p=>p.layer===layer && p.net==='GND')) continue
-      const pour=await eda.pcb_PrimitivePour.create('GND',layer,poly(20),'solid',false,'GND'+layer,0,10,false)
+      if(raw.pours.some(p=>p.layer===layer && p.net===net)) continue
+      const pour=await eda.pcb_PrimitivePour.create(net,layer,poly(20),'solid',false,net+layer,0,10,false)
       await pour.rebuildCopperRegion()
     }
   `,
   route:`
     const {jobId}=await D.startAutoRouting({optimization:2,engineConfig:{classes:[
-      {name:'power',nets:['3V3','GND'],widths:[20,12,10],priority:5},{name:'sig',nets:['*'],width:10}]}})
+      {name:'power',nets:op.power ?? ['3V3','GND'],widths:op.widths ?? [20,12,10],priority:5},{name:'sig',nets:['*'],width:10}]}})
     if(!jobId) throw Error('没有启动自动布线')
     return {jobId,groupId}
   `

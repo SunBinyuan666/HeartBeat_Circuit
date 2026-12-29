@@ -1,0 +1,188 @@
+import {rotate,type Move,type Point,type RawBoard,type RawPart} from '../pcb/board.ts'
+import type {Design} from './model.ts'
+
+type Box=[number,number,number,number]
+type Spot={x:number;y:number;rot:number}
+type Pad=Point & {net:string}
+type Item={
+  part:RawPart; block:number; edge:boolean
+  // 四个方向的外框和焊盘，都以元件原点为准，提前算好。
+  boxes:Box[]; pads:Pad[][]; face:Point[]; plug:boolean
+}
+export type Layout={width:number;height:number;holes:(Point & {d:number})[];groups:{block:string;moves:Move[]}[]}
+const gap=28,rim=30,corner=250,letter=44
+
+// 同一份设计每次都得到同样的摆法，讲解、撤销和复查才对得上。
+function random(seed:number) {
+  return ()=>{
+    seed=(seed+0x6d2b79f5)|0
+    let t=Math.imul(seed^seed>>>15,1|seed)
+    t=t+Math.imul(t^t>>>7,61|t)^t
+    return ((t^t>>>14)>>>0)/4294967296
+  }
+}
+const at=([l,b,r,t]:Box,s:Spot):Box=>[l+s.x,b+s.y,r+s.x,t+s.y]
+const apart=(a:Box,b:Box)=>Math.max(a[0]-b[2],b[0]-a[2],a[1]-b[3],b[1]-a[3])
+const center=([l,b,r,t]:Box)=>({x:(l+r)/2,y:(b+t)/2})
+const area=([l,b,r,t]:Box)=>(r-l)*(t-b)
+
+function item(d:Design,part:RawPart):Item {
+  const boxes:Box[]=[],pads:Pad[][]=[],face:Point[]=[]
+  for (const rot of [0,90,180,270]) {
+    const turn=(x:number,y:number)=>rotate(x-part.x,y-part.y,rot-part.rot)
+    const [l,b,r,t]=part.box
+    const points=[turn(l,b),turn(l,t),turn(r,b),turn(r,t)]
+    const xs=points.map(p=>p.x),ys=points.map(p=>p.y)
+    const box:Box=[Math.min(...xs),Math.min(...ys),Math.max(...xs),Math.max(...ys)]
+    const list=part.pads.map(p=>({...turn(p.x,p.y),net:p.net??''}))
+    // 接口的外壳往哪边多伸出一截，插口通常就朝哪边。
+    const body=center(box),mid={x:list.reduce((s,p)=>s+p.x,0)/list.length,y:list.reduce((s,p)=>s+p.y,0)/list.length}
+    boxes.push(box); pads.push(list); face.push({x:body.x-mid.x,y:body.y-mid.y})
+  }
+  const own=d.parts.find(p=>p.ref===part.ref)
+  return {part,boxes,pads,face,block:d.blocks.findIndex(b=>b.refs.includes(part.ref)),
+    plug:own?.kind==='connector',edge:own?.kind==='connector' || d.layout.edge.some(e=>e.ref===part.ref)}
+}
+
+function solve(d:Design,items:Item[],width:number,height:number,holes:Layout['holes'],seed:number,rounds:number) {
+  const next=random(seed),index=new Map(items.map((q,i)=>[q.part.ref,i]))
+  const pair=(a:string,b:string)=>[index.get(a),index.get(b)] as const
+  const near=d.layout.near.map(n=>pair(n.ref,n.to)).filter((p):p is readonly [number,number]=>p.every(i=>i!==undefined))
+  const away=d.layout.apart.map(n=>pair(n.ref,n.from)).filter((p):p is readonly [number,number]=>p.every(i=>i!==undefined))
+  const diagonal=Math.hypot(width,height)
+  // 地靠铺铜连，不必拉近；带负载的线要短而粗。
+  const nets=d.nets.filter(n=>n.kind!=='ground').map(n=>{
+    const on=items.flatMap((q,i)=>q.pads[0]!.flatMap((p,j)=>p.net===n.name?[{i,j}]:[]))
+    return {on,weight:n.kind==='load'?1.6:n.kind==='power'?0.6:1}
+  }).filter(n=>n.on.length>1)
+  const blocked=holes.map((h):Box=>[h.x-h.d/2-40,h.y-h.d/2-40,h.x+h.d/2+40,h.y+h.d/2+40])
+  const spots:Spot[]=items.map(()=>({x:width*(0.2+0.6*next()),y:-height*(0.2+0.6*next()),rot:Math.floor(next()*4)}))
+  const boxOf=(i:number)=>at(items[i]!.boxes[spots[i]!.rot]!,spots[i]!)
+  const padOf=(i:number,j:number)=>{const p=items[i]!.pads[spots[i]!.rot]![j]!;return {x:p.x+spots[i]!.x,y:p.y+spots[i]!.y,net:p.net}}
+  function clash() {
+    let bad=0
+    const boxes=items.map((_,i)=>boxOf(i))
+    for (const [i,a] of boxes.entries()) {
+      bad+=Math.max(0,rim-a[0])+Math.max(0,a[2]-width+rim)+Math.max(0,a[3]+rim)+Math.max(0,rim-height-a[1])
+      for (const b of blocked) bad+=Math.max(0,-apart(a,b))
+      for (let j=0;j<i;j++) bad+=Math.max(0,gap-apart(a,boxes[j]!))
+    }
+    return bad
+  }
+  function cost(penalty:number) {
+    let sum=clash()*penalty
+    for (const {on,weight} of nets) {
+      let l=Infinity,r=-Infinity,b=Infinity,t=-Infinity
+      for (const {i,j} of on) {const p=padOf(i,j);l=Math.min(l,p.x);r=Math.max(r,p.x);b=Math.min(b,p.y);t=Math.max(t,p.y)}
+      sum+=(r-l+t-b)*weight
+    }
+    const boxes=items.map((_,i)=>boxOf(i))
+    for (const [i,j] of near) sum+=close(i,j)*3
+    for (const [i,j] of away) sum+=Math.max(0,diagonal*0.45-Math.max(0,apart(boxes[i]!,boxes[j]!)))*4
+    for (const [i,q] of items.entries()) if (q.edge) {
+      const [l,b,r,t]=boxes[i]!
+      const sides=[[l,-1,0],[width-r,1,0],[-t,0,1],[height+b,0,-1]] as const
+      const f=q.face[spots[i]!.rot]!,size=Math.hypot(f.x,f.y),pads=q.pads[spots[i]!.rot]!
+      const span=(key:'x'|'y')=>Math.max(...pads.map(p=>p[key]))-Math.min(...pads.map(p=>p[key]))
+      const along=span('x')-span('y')
+      // 插口朝板外，一排脚顺着板边，线才插得进去。摆错方向比离边远一点更糟。
+      sum+=Math.min(...sides.map(([gap,x,y])=>Math.max(0,gap-rim)*5+
+        (q.plug && size>12?(1-(f.x*x+f.y*y)/size)*250:0)+(q.plug && (x?along:-along)>1?900:0)))
+    }
+    // 同一功能的元件聚在一起，讲解时能一眼看清是哪一块。
+    for (const [b] of d.blocks.entries()) {
+      const mine=items.flatMap((q,i)=>q.block===b?[center(boxes[i]!)]:[])
+      if (mine.length<2) continue
+      const x=mine.reduce((s,p)=>s+p.x,0)/mine.length,y=mine.reduce((s,p)=>s+p.y,0)/mine.length
+      for (const p of mine) sum+=(Math.abs(p.x-x)+Math.abs(p.y-y))*0.25
+    }
+    return sum
+  }
+  function close(i:number,j:number) {
+    let best=Infinity
+    const a=items[i]!.pads[0]!,b=items[j]!.pads[0]!
+    for (const signal of [true,false]) {
+      for (const [m,p] of a.entries()) for (const [n,q] of b.entries()) {
+        if (!p.net || p.net!==q.net || signal && d.nets.find(n=>n.name===p.net)?.kind==='ground') continue
+        const u=padOf(i,m),v=padOf(j,n)
+        best=Math.min(best,Math.hypot(u.x-v.x,u.y-v.y))
+      }
+      if (best<Infinity) return best
+    }
+    return Math.max(0,apart(boxOf(i),boxOf(j)))
+  }
+  const snap=(v:number)=>Math.round(v/10)*10
+  let now=cost(1),best=Infinity,kept:Spot[]=[]
+  for (let k=0;k<rounds;k++) {
+    const heat=1-k/rounds,temperature=600*heat**2+0.5,penalty=1+30*(1-heat)
+    if (k%400===0) now=cost(penalty)
+    const i=Math.floor(next()*items.length),old={...spots[i]!}
+    const pick=next()
+    let j=-1
+    if (pick<0.15 && items.length>1) {
+      j=(i+1+Math.floor(next()*(items.length-1)))%items.length
+      const other={...spots[j]!}
+      Object.assign(spots[j]!,{x:old.x,y:old.y}); Object.assign(spots[i]!,{x:other.x,y:other.y})
+    } else if (pick<0.35) spots[i]!.rot=Math.floor(next()*4)
+    else {
+      const reach=20+heat*width*0.5
+      spots[i]!.x=snap(old.x+(next()*2-1)*reach); spots[i]!.y=snap(old.y+(next()*2-1)*reach)
+    }
+    const then=cost(penalty)
+    if (then<=now || next()<Math.exp((now-then)/temperature)) now=then
+    else {
+      if (j>=0) Object.assign(spots[j]!,{x:spots[i]!.x,y:spots[i]!.y})
+      Object.assign(spots[i]!,old)
+    }
+    if (heat<0.4 && now<best && clash()===0) {best=now;kept=spots.map(s=>({...s}))}
+  }
+  return kept.length?{spots:kept,cost:best}:undefined
+}
+
+function labels(items:Item[],spots:Spot[],width:number,height:number,holes:Layout['holes']) {
+  const taken:Box[]=[...items.map((q,i)=>at(q.boxes[spots[i]!.rot]!,spots[i]!)),
+    ...holes.map((h):Box=>[h.x-h.d/2,h.y-h.d/2,h.x+h.d/2,h.y+h.d/2])]
+  return items.map((q,i)=>{
+    const [l,b,r,t]=taken[i]!,w=q.part.ref.length*letter/2,h=30,x=(l+r)/2,y=(b+t)/2
+    const options:Point[]=[]
+    for (const far of [8,30,60]) for (const shift of [0,-0.35,0.35]) {
+      const dx=shift*(r-l),dy=shift*(t-b)
+      options.push({x:x+dx,y:t+h+far},{x:x+dx,y:b-h-far},{x:l-w-far,y:y+dy},{x:r+w+far,y:y+dy})
+    }
+    const boxOf=(p:Point):Box=>[p.x-w,p.y-h,p.x+w,p.y+h]
+    const inside=([l,b,r,t]:Box)=>l>10 && r<width-10 && t<-10 && b>10-height
+    const free=options.find(p=>inside(boxOf(p)) && taken.every(o=>apart(o,boxOf(p))>4))
+    // 实在没空位就放在元件中间，焊好后会被挡住，但不会压到焊盘以外的字。
+    const label=free ?? {x,y}
+    taken.push(boxOf(label))
+    return label
+  })
+}
+
+// 按用途摆元件：接口靠边、去耦电容贴芯片、怕光怕热的离远。放不下就把板子放大一点再来。
+export function layout(d:Design,raw:RawBoard):Layout {
+  const items=raw.parts.map(p=>item(d,p))
+  if (items.length!==d.parts.length || items.some(q=>q.block<0)) throw Error('电路板上的元件和设计不一致，请重新导入。')
+  // 先放大的，结果更稳。
+  items.sort((a,b)=>area(b.boxes[0]!)-area(a.boxes[0]!))
+  const need=items.reduce((s,q)=>{const [l,b,r,t]=q.boxes[0]!;return s+(r-l+gap+40)*(t-b+gap+40)},0)
+  const longest=Math.max(...items.map(q=>{const [l,b,r,t]=q.boxes[0]!;return Math.max(r-l,t-b)}))
+  const rounds=Math.min(24000,4000+items.length*900)
+  let scale=1.9
+  for (let i=0;i<6;i++,scale*=1.2) {
+    const h=Math.sqrt((need*scale+4*corner*corner*0.4)/1.3)
+    const width=Math.ceil(Math.max(h*1.3,longest+2*corner,1000)/50)*50
+    const height=Math.ceil(Math.max(h,800)/50)*50
+    const holes=[130,width-130].flatMap(x=>[-130,130-height].map(y=>({x,y,d:126})))
+    const tries=[1,2,3].map(seed=>solve(d,items,width,height,holes,seed,rounds)).filter(r=>r!==undefined)
+    const best=tries.sort((a,b)=>a.cost-b.cost)[0]
+    if (!best) continue
+    const text=labels(items,best.spots,width,height,holes)
+    const moves=items.map((q,n):Move=>{
+      const {x,y,rot}=best.spots[n]!
+      return {id:q.part.id,ref:q.part.ref,x,y,rotation:rot*90,label:text[n]!}
+    })
+    return {width,height,holes,groups:d.blocks.map(b=>({block:b.id,moves:moves.filter(m=>b.refs.includes(m.ref))}))}
+  }
+  throw Error('元件太多，自动摆放没有找到放得下的位置，请手工摆放。')
+}

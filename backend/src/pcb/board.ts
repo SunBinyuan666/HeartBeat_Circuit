@@ -64,12 +64,11 @@ export function bounds(raw:RawBoard) {
   const width=points.length?Math.max(...xs)-left:W,height=points.length?top-Math.min(...ys):H
   return {left,top,width,height}
 }
-export function boardView(raw:RawBoard,c:Circuit):BoardView {
+export function boardView(raw:RawBoard,role:Map<string,Role>=new Map()):BoardView {
   const {left,top,width,height}=bounds(raw)
   const x=(v:number)=>mm(v-left),y=(v:number)=>mm(top-v)
   const at=(p:Point)=>({x:x(p.x),y:y(p.y)})
   const segment=(p:BoardView['rats'][number])=>({net:p.net,x1:x(p.x1),y1:y(p.y1),x2:x(p.x2),y2:y(p.y2)})
-  const role=roles(c)
   return {
     outline:raw.outlines.length>0 && width>0 && height>0,width:mm(width),height:mm(height),
     parts:raw.parts.map(p=>{
