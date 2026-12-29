@@ -122,8 +122,12 @@ test('DeepSeek 逐字节分片，跨中文、表情、CRLF、注释、空行和�
   assert.deepEqual(rest, { model: 'deepseek-flash', stream: true, max_tokens: 2000,
     response_format: { type: 'json_object' }, thinking: { type: 'disabled' } })
   assert.equal(messages[0].role, 'system')
-  assert.match(messages[0].content, /^小芯.*json.*示例.*"reply".*"required"/s)
+  assert.match(messages[0].content, /^小芯.*json.*reply 放在第一位.*"required"/s)
   assert.deepEqual(messages[1], { role: 'user', content: input.user })
+  // 示例里有 action，只给真的要 action 的课堂对话看，免得定制整板的回答照抄多余字段。
+  assert.doesNotMatch(messages[0].content, /示例/)
+  await createProvider('deepseek', 'fake')({ ...input, schema: z.strictObject({ reply: z.string(), emotion: z.string(), action: z.string() }) })
+  assert.match(JSON.parse(String(fetch.mock.calls[1]!.arguments[1]!.body)).messages[0].content, /示例：\{"reply".*"action":"none"/)
 })
 
 test('DeepSeek 区分截断、拒答、无效输出、断流和 HTTP 错误', async t => {

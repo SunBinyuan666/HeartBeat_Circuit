@@ -24,7 +24,7 @@ function openAICompatible(baseUrl: string, model: string) {
     const stop = signal ? AbortSignal.any([signal, timeout]) : timeout
     const json = z.toJSONSchema(schema)
     const chat = json.required?.includes('reply')
-    const format = '\n仅输出符合以下 schema 的 json' + (chat ? '，reply 放在第一位。示例：'
+    const format = '\n仅输出符合以下 schema 的 json' + (chat ? '，reply 放在第一位。' : '') + (json.required?.includes('action') ? '示例：'
       + '{"reply":"先看看这条线吧！","emotion":"think","action":"none"}' : '') + '\n' + JSON.stringify(json)
     try {
       const response = await fetch(baseUrl + '/chat/completions', {

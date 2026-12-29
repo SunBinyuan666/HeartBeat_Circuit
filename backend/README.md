@@ -24,6 +24,16 @@
 
 `npm run m0:8` 默认使用 Codex，可追加 `-- --provider claude` 或 `-- --provider deepseek`。两次回复字段都合法才通过，结果写入 `evidence/m0/` 下对应的 `m0-8*.json`。
 
+## 定制整块板
+
+`src/design/` 把一句话变成板子：`agent.ts` 依次问 AI 要方案、选料、连线，`verify.ts` 逐脚检查，`draw.ts` 画原理图并回读网表，`layout.ts` 和 `board.ts` 摆放、布线、铺铜、查规则，`talk.ts` 负责讲解和随时提问。`content/shelf.json` 是核对过引脚和封装的常用元件，AI 点名编号就直接用，加新元件前要在真实器件库里核对脚号和焊盘。
+
+下面的探针都在隐藏的临时工程里运行，不弹窗，不碰用户的工程：
+
+- `node probes/n1-design.ts codex "<需求>"`：只做到原理图。
+- 在 `app` 目录运行 `node ../backend/probes/n2-board.ts codex "<需求>"`：一直做到电路板检查通过，结果写入 `app/.artifacts/n2/`。把 `codex` 换成存下来的 `.design.json`，不带需求就照原样重画，带需求就按它修改。
+- `node probes/n3-talk.ts codex <design.json>`：只试讲解和提问，不连嘉立创。
+
 ## 真机验证
 
 1 至 7 先启动嘉立创并确保命令行能找到 `lceda-pro`。运行 `npm run m0:1` 至 `npm run m0:7` 中的对应命令。每次覆盖 `evidence/m0/m0-编号.json`，失败退出码为 1。
