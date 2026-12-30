@@ -78,6 +78,7 @@ test('主进程校验来源，移动只跟随一次，拖出暂停，腾位置�
       isPackaged: true,
       requestSingleInstanceLock: () => true,
       whenReady: async () => {},
+      getVersion: () => '0.0.0',
       getPath: () => '.',
     }),
     BrowserWindow: function BrowserWindow() {

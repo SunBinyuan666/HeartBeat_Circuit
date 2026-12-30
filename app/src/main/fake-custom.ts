@@ -181,13 +181,35 @@ export function fakeCustom(env: NodeJS.ProcessEnv): {
     if (label) p.label = { id: 't', ...label, ...silk, visible: true }
     if (!raw.tracks.length) raw.rats = links()
   }
-  const make: typeof designBoard = async (text, { signal, onEvent }) => {
+  // XINDONG_FAKE_STUCK 让选料停下来一次，XINDONG_FAKE_CONFIRM 留一处要用户看的地方。
+  const make = async (
+    text: string,
+    { signal, onEvent }: Parameters<typeof designBoard>[1],
+    answer?: string,
+  ): ReturnType<typeof designBoard> => {
     raw = empty()
     design = sample(text, env.XINDONG_FAKE_CHANGE)
+    if (answer) design.changes = ['U1 换成同样引脚的 LM393，原来那只商城没有。']
+    if (env.XINDONG_FAKE_CONFIRM === '1')
+      design.confirm = [
+        {
+          ref: 'C4',
+          message: '的资料没写哪只脚是正极。现在 1 脚接 VCC，2 脚接 GND，请对照数据手册看方向对不对',
+        },
+      ]
     if (/220|市电/.test(text)) {
       await wait(signal)
       const message = '220V 市电会有触电危险，这个我不画。建议改成 5V 直流供电的低压版本。'
-      return { ok: false, reason: 'unsupported', message, problems: [], doubts: [], design: undefined }
+      return {
+        ok: false,
+        reason: 'unsupported',
+        message,
+        problems: [],
+        doubts: [],
+        design: undefined,
+        stuck: [],
+        resume: undefined,
+      }
     }
     const refs = design.parts.map((p) => p.ref)
     const { title, summary, assumptions, blocks, parts } = design
@@ -202,6 +224,26 @@ export function fakeCustom(env: NodeJS.ProcessEnv): {
     await wait(signal)
     onEvent?.({ stage: 'search', message: '在嘉立创器件库里找元件', refs, plan })
     await wait(signal)
+    if (env.XINDONG_FAKE_STUCK === '1' && !answer) {
+      const notes: string[] = []
+      return {
+        ok: false,
+        reason: 'selection',
+        message: '没有选到 U1',
+        problems: [],
+        doubts: [],
+        design: undefined,
+        stuck: [{ ref: 'U1', role: '比较光线强弱' }],
+        resume: {
+          picks: [],
+          tried: [['U1', ['LM393X']]],
+          problems: [],
+          doubts: [],
+          notes,
+          answers: notes,
+        } as never,
+      }
+    }
     for (const { refs } of design.blocks) {
       onEvent?.({ stage: 'pins', message: '核对器件真实引脚', refs })
       await wait(signal)
@@ -250,6 +292,8 @@ export function fakeCustom(env: NodeJS.ProcessEnv): {
     },
     engine: {
       designBoard: make,
+      proceed: (_, text, answer, options) => make(text, options, answer || '接着做'),
+      learn: () => [],
       revise: (from, text, options) => make(`${from.request}\n${text}`, options),
       async exchange(from, ref, lcsc, { signal }) {
         await wait(signal)
@@ -264,12 +308,14 @@ export function fakeCustom(env: NodeJS.ProcessEnv): {
           design,
           problems: [],
           doubts: [],
+          confirm: [],
           diff: { parts: [], nets: [] } as never,
           undo: [],
         }
       },
       draw: async () => [],
-      makeBoard: (d, id, execute, options) => makeBoard(d, id, execute, { ...options, pause: 200 }),
+      makeBoard: (d, id, execute, options) =>
+        makeBoard(d, id, execute, { ...options, pause: Number(env.XINDONG_FAKE_PAUSE_MS ?? 200) }),
       tell: async (d) =>
         Object.fromEntries(
           d.blocks.map((b) => [

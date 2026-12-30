@@ -134,7 +134,7 @@ function start() {
   let retired: Client[] = []
   const model = board && fakeCustom(process.env)
   const custom = customBoard(
-    customStorage(app.getPath('userData')),
+    customStorage(app.getPath('userData'), app.getVersion()),
     model?.ports ?? {
       provider: client,
       async create(signal) {
@@ -159,6 +159,10 @@ function start() {
       },
       open: (url) => shell.openExternal(url),
       reveal: (path) => shell.showItemInFolder(path),
+      about() {
+        const { ai } = state.settings
+        return ai === 'off' ? '' : `${ai} ${JSON.stringify(tuning(ai, 'design'))}`
+      },
     },
     send,
     model?.engine,

@@ -96,6 +96,12 @@ export type CustomState = {
   plate: Plate
   nets: (Pick<Design['nets'][number], 'name' | 'kind' | 'voltage'> & { refs: string[] })[]
   doubts: string[]
+  // 和最初方案不同的地方：换了什么型号或做法，为什么。
+  notes: string[]
+  // 程序认不准、要用户看过才能导出的地方。
+  confirm: { ref: string; message: string; ok: boolean }[]
+  // 停下来等用户拿主意。asks 为空表示只是中断，可以直接接着做。
+  stuck: { asks: { ref: string; role: string }[] } | null
   story: Story
   focus: { block: string | null; refs: string[] }
   board: BoardView | null
@@ -122,6 +128,8 @@ export type CustomAction =
   | { type: 'say'; text: string }
   | { type: 'swap'; ref: string; lcsc: string }
   | { type: 'make'; make: Prefs['make'] }
+  | { type: 'confirm'; ref: string; ok: boolean }
+  | { type: 'choose'; how: 'again' | 'other' | 'drop' }
   | { type: 'plate'; plate: Plate }
   | { type: 'print'; step: 'preview' | 'put'; wish: Wish }
   | { type: 'print'; step: 'cancel' | 'wipe' }
@@ -129,6 +137,7 @@ export type CustomAction =
       type:
         | 'stop'
         | 'retry'
+        | 'redraw'
         | 'check'
         | 'export'
         | 'folder'

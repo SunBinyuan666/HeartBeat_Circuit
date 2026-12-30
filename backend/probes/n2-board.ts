@@ -61,6 +61,7 @@ try{
     }
     if(!r.ok){
       log('原理图没通过',r.reason,r.message,JSON.stringify(r.problems),JSON.stringify(r.doubts))
+      if(r.resume) log('停下来问',JSON.stringify(r.stuck),'试过',JSON.stringify(r.resume.tried.filter(([ref])=>r.stuck.some(x=>x.ref===ref))),'说明',JSON.stringify(r.resume.notes))
       process.exitCode=1
     }
   }else{
@@ -76,6 +77,7 @@ try{
   }
   if(design&&!process.exitCode){
     log('原理图通过',design.title,design.parts.length+' 件',JSON.stringify(design.doubts))
+    log('和最初方案不同',JSON.stringify(design.changes),'要确认',JSON.stringify(design.confirm))
     let last=''
     const r=await makeBoard(design,project.uuid,new EdaAdapter(id).pcb,{pause:0,onEvent:e=>{if(e.stage!==last) log(last=e.stage)}})
     await writeFile(join(out,name+'.board.json'),JSON.stringify(r.raw))

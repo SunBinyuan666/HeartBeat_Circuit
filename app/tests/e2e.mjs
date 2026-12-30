@@ -492,6 +492,40 @@ const flows = {
     await t.close()
   },
 
+  // 选不到元件不算失败：停下来问，选了做法接着做；认不准的地方看过才能导出。
+  async rescue(data) {
+    const t = await open(data, {
+      XINDONG_CUSTOM: '1',
+      XINDONG_FAKE_STUCK: '1',
+      XINDONG_FAKE_CONFIRM: '1',
+    })
+    const { page, button, click, text } = t
+    const custom = async () => (await t.read()).custom
+    const until = (check, message) => t.until(async (s) => check(s.custom), message, 20000)
+    await t.save({ ai: 'codex' })
+    await page.getByLabel('想做什么板').fill('光敏电阻自动路灯')
+    await click('开始画')
+    await until((c) => c.stuck, '没有停下来问')
+    await text('没有合适的 U1（比较光线强弱）')
+    await text('其他元件都选好了')
+    await button('去掉这部分功能').waitFor()
+    await page.getByPlaceholder('用哪个型号，或者想怎么改').waitFor()
+    await t.both('custom-stuck')
+    await click('换个做法')
+    await until((c) => c.status === 'done', '没有接着做完')
+    await text('U1 换成同样引脚的 LM393')
+    await text('有 1 处要你看一眼')
+    assert.ok(await button('先确认上面 1 处').isDisabled(), '没确认也能导出')
+    await t.both('custom-confirm')
+    await page.getByLabel(/^C4 的资料没写/).click()
+    await text('都看过了')
+    await t.look('custom-confirmed-dark')
+    await click('导出生产文件')
+    await until((c) => c.files, '确认后没有导出')
+    assert.equal((await custom()).confirm[0].ok, true)
+    await t.close()
+  },
+
   // 一起画：题目可跳过，视野跟着讲解走，三种方式随时切换，断线重连不丢进度。
   async together(data) {
     const t = await open(data)

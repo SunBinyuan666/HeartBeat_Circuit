@@ -1,7 +1,16 @@
 import { readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { History, Provider } from '../../../backend/src/ai/provider.ts'
-import { designBoard, type Event, exchange, revise } from '../../../backend/src/design/agent.ts'
+import {
+  designBoard,
+  type Event,
+  exchange,
+  type Learned,
+  learn,
+  proceed,
+  type Resume,
+  revise,
+} from '../../../backend/src/design/agent.ts'
 import { inspectBoard, makeBoard } from '../../../backend/src/design/board.ts'
 import { estimate, type Prefs, priceOf } from '../../../backend/src/design/cost.ts'
 import { draw } from '../../../backend/src/design/draw.ts'
@@ -31,6 +40,8 @@ type Ports = {
   // 每次都画进新建的练习工程，绝不碰用户自己的图。
   create: (signal: AbortSignal) => Promise<Made>
   current: () => Link | null
+  // 正在用哪家的哪个型号，只写进本机的失败记录。
+  about?: () => string
   open: (url: string) => Promise<void>
   reveal: (path: string) => void
   // 模拟环境换成假的打包和核对。
@@ -46,11 +57,30 @@ type Saved = {
   // 旧版存下的没有这一项，那时小电阻电容都用 0603。
   prefs?: Prefs
   plate?: Plate
+  // 用户看过、确认没问题的位号。
+  confirmed?: string[]
   // 印在板上的字和图案，ids 是它们在嘉立创里的编号，先字后图。
   print?: { wish: Wish; print: Print; ids: string[] }
 }
 type Swap = { ref: string; lcsc: string }
-const engine = { designBoard, revise, exchange, draw, makeBoard, tell, answer }
+// 停下的原因，除了给用户看的那句，其余写进失败记录。
+class Failure extends Error {
+  constructor(
+    message: string,
+    readonly detail: { reason: string; asks: { ref: string; role: string }[]; [key: string]: unknown },
+  ) {
+    super(message)
+  }
+}
+// 停在半路的设计，选好的元件和接线都在里面。
+type Pending = { from: Design | null; text: string; made: Made; resume: Resume; printed?: Wish }
+type Go = Pending & { answer: string }
+const answers = {
+  again: '',
+  other: '同意换个做法，功能尽量不变',
+  drop: '同意去掉这部分功能，其余照旧',
+}
+const engine = { designBoard, revise, proceed, learn, exchange, draw, makeBoard, tell, answer }
 const stages: Record<Event['stage'], CustomStage | null> = {
   plan: 'plan',
   search: 'parts',
@@ -88,9 +118,38 @@ function readWish(input: unknown): Wish | null {
   return { text, side, picture: { w, h, rows } }
 }
 
-export function customStorage(dir: string) {
+// parts.json 是现搜到并核对过的元件，failures.json 是最近的失败，都只存在本机。
+export function customStorage(dir: string, version = '') {
   const file = join(dir, 'custom.json')
+  function list<T>(name: string): T[] {
+    try {
+      const data = JSON.parse(readFileSync(join(dir, name), 'utf8'))
+      return Array.isArray(data) ? data : []
+    } catch {
+      return []
+    }
+  }
+  // 记不下来不影响画板。
+  function keep(name: string, rows: unknown[]) {
+    try {
+      const path = join(dir, name)
+      writeFileSync(`${path}.tmp`, JSON.stringify(rows, null, 1))
+      renameSync(`${path}.tmp`, path)
+    } catch {}
+  }
   return {
+    learned: () =>
+      list<Learned>('parts.json').filter((p) =>
+        [p?.lcsc, p?.kind, p?.name, p?.use].every((v) => typeof v === 'string'),
+      ),
+    learn(parts: Learned[]) {
+      const now = new Map([...this.learned(), ...parts].map((p) => [p.lcsc, p]))
+      if (parts.length) keep('parts.json', [...now.values()].slice(-100))
+    },
+    failed(row: object) {
+      const rows = [...list('failures.json'), { at: new Date().toISOString(), version, ...row }]
+      keep('failures.json', rows.slice(-50))
+    },
     load(): Saved | null {
       try {
         const data = JSON.parse(readFileSync(file, 'utf8'))
@@ -107,10 +166,20 @@ export function customStorage(dir: string) {
 }
 
 export function customBoard(
-  store: Pick<ReturnType<typeof customStorage>, 'load' | 'save'>,
+  store: ReturnType<typeof customStorage>,
   ports: Ports,
   publish: () => void,
-  { designBoard, revise, exchange, draw, makeBoard, tell, answer }: typeof engine = engine,
+  {
+    designBoard,
+    revise,
+    proceed,
+    learn,
+    exchange,
+    draw,
+    makeBoard,
+    tell,
+    answer,
+  }: typeof engine = engine,
 ) {
   const files = ports.files ?? { produce, verify: verifyFiles }
   let saved = store.load()
@@ -118,6 +187,7 @@ export function customBoard(
   let raw: RawBoard | null = null
   let job: AbortController | null = null
   let talking: AbortController | null = null
+  let pending: Pending | null = null
   let serial = 0
   let prefs: Prefs = saved?.prefs ?? { make: 'hand', size: '0805' }
   let plate = isPlate(saved?.plate) ? saved.plate : plain
@@ -140,6 +210,9 @@ export function customBoard(
       plan: null,
       nets: [],
       doubts: [],
+      notes: [],
+      confirm: [],
+      stuck: null,
       prefs,
       plate,
       cost: null,
@@ -198,6 +271,9 @@ export function customBoard(
       refs: [...new Set(pins.map((p) => p.split('.')[0]))],
     }))
     state.doubts = d.doubts
+    state.notes = d.changes
+    const seen = saved?.design === d ? (saved.confirmed ?? []) : []
+    state.confirm = d.confirm.map((c) => ({ ...c, ok: seen.includes(c.ref) }))
   }
   function price(d: Design) {
     state.cost = estimate(d, prefs.make, state.board, plate)
@@ -234,6 +310,9 @@ export function customBoard(
   function persist() {
     if (saved) store.save(saved)
   }
+  function record(message: string, detail: object | null) {
+    store.failed({ request: state.request, about: ports.about?.() ?? '', message, ...detail })
+  }
   async function work(run: (signal: AbortSignal) => Promise<void>) {
     const mine = new AbortController()
     job = mine
@@ -243,7 +322,14 @@ export function customBoard(
     } catch (e) {
       if (job !== mine) return
       const message = mine.signal.aborted ? stopped : e instanceof Error ? e.message : String(e)
-      update({ status: mine.signal.aborted ? 'stopped' : 'failed', message, stage: null })
+      const detail = e instanceof Failure ? e.detail : null
+      if (!mine.signal.aborted) record(message, detail)
+      update({
+        status: mine.signal.aborted ? 'stopped' : 'failed',
+        message,
+        stage: null,
+        stuck: pending && { asks: detail?.asks ?? [] },
+      })
     } finally {
       if (job === mine) {
         job = null
@@ -254,14 +340,24 @@ export function customBoard(
   const alive = (signal: AbortSignal) => !signal.aborted && job?.signal === signal
 
   // 从一句话或一条修改意见做到检查通过。改板子也另建工程，旧的那版原样留着。
-  async function build(text: string, from: Design | null, signal: AbortSignal, swap?: Swap) {
+  async function build(
+    text: string,
+    from: Design | null,
+    signal: AbortSignal,
+    swap?: Swap | 'same',
+    go?: Go,
+  ) {
     const provider = ports.provider('design')
     if (!provider) throw Error('还没选 AI。请先在设置里选 Codex，或填自己的 API 密钥。')
     // 改板子沿用那块板当时的丝印和选择。
-    const wasPrinted = from ? saved?.print?.wish : undefined
+    const wasPrinted = go ? go.printed : from ? saved?.print?.wish : undefined
+    // 同一份电路重画，看过的地方不用再看一遍。
+    const redo = swap === 'same' ? saved?.confirmed : undefined
     const wish = from ? (saved?.prefs ?? { ...prefs, size: '0603' as const }) : prefs
     update({ stage: 'plan', message: '正在新建练习工程' })
-    const made = await ports.create(signal)
+    // 上次停下时图还没画，那个空工程还开着就接着用。
+    const open = go && ports.current()?.projectId === go.made.projectId
+    const made = open ? go.made : await ports.create(signal)
     signal.throwIfAborted()
     link = made
     let settled: Saved | null = null
@@ -276,6 +372,7 @@ export function customBoard(
         hashes: [],
         prefs: wish,
         plate,
+        ...(redo && { confirmed: redo }),
       }
       saved = settled = mine
       show(design)
@@ -313,23 +410,40 @@ export function customBoard(
         focus: { block: blockOf(e.refs), refs: e.refs },
       })
     }
-    const options = { provider, eda: made.eda, prefs: wish, signal, onEvent }
-    if (swap) update({ stage: 'parts', message: `核对 ${swap.ref} 要换上的元件` })
+    const options = { provider, eda: made.eda, prefs: wish, signal, onEvent, learned: store.learned() }
+    // 设计已经通过检查，只是没画成，原样重画就行，不用再问 AI。
+    const one = swap === 'same' ? null : swap
+    if (one) update({ stage: 'parts', message: `核对 ${one.ref} 要换上的元件` })
     // 只换大小的，程序自己换；引脚不同的才请 AI 重新接线。
     const result =
-      (from && swap && (await exchange(from, swap.ref, swap.lcsc, options))) ||
+      (go && (await proceed(go.resume, text, go.answer, options, from ?? undefined))) ||
+      (from && swap === 'same' && ({ ok: true, design: from } as const)) ||
+      (from && one && (await exchange(from, one.ref, one.lcsc, options))) ||
       (from ? await revise(from, text, options) : await designBoard(text, options))
+    if (!result.ok) {
+      const { reason, stuck: asks = [], resume, problems, message } = result
+      pending = resume ? { from, text, made, resume, printed: wasPrinted } : null
+      signal.throwIfAborted()
+      const mind = reason === 'selection' || reason === 'verification'
+      throw new Failure(sorry(result), {
+        reason,
+        asks: mind ? asks : [],
+        problems,
+        detail: message,
+        tried: resume?.tried.filter(([ref]) => asks.some((a) => a.ref === ref)),
+      })
+    }
     signal.throwIfAborted()
-    if (!result.ok) throw Error(sorry(result))
     const { design } = result
     if (!settled) settle(design)
     if (from) {
-      update({ stage: 'draw', changes: summary(from, design) })
+      update({ stage: 'draw', ...(from !== design && { changes: summary(from, design) }) })
       await draw(design, made.eda, signal, (refs) => {
         if (alive(signal)) update({ focus: { block: blockOf(refs), refs } })
       })
     }
     await board(design, made, signal)
+    if (state.checked) store.learn(learn(design))
     // 新画的板上没有原来的字，照原样再印一次。印不下不影响这块板。
     if (wasPrinted && state.checked && raw) {
       const passed = same(raw)
@@ -413,20 +527,23 @@ export function customBoard(
     reason,
     message,
     problems,
+    stuck = [],
   }: Extract<Awaited<ReturnType<typeof designBoard>>, { ok: false }>) {
     const [first] = problems
     // 格式问题是给 AI 看的，用户看了也帮不上忙。
     if (reason === 'verification' && first?.code === 'schema')
-      return 'AI 写的接线表格式不对，改了三遍还是不行。我没有画，请重试。'
+      return 'AI 写的接线表格式一直不对，我还没有画。元件都选好了，也都留着。'
     if (reason === 'verification' && first) {
       const refs =
         first.refs.length && !first.message.includes(first.refs[0]) ? `${first.refs.join('、')} ` : ''
-      return `AI 改了三遍，检查还是没过：${refs}${first.message}。我没有画，免得画出一块坏板。可以重试，或者把需求说得更具体一点。`
+      const more = problems.length > 1 ? `等 ${problems.length} 处` : ''
+      return `电路还有错没改好：${refs}${first.message}${more}。照这样做出来是坏板，所以先不画。选好的元件和接线都留着，你想怎么办？`
     }
-    if (reason === 'selection')
-      return `在立创商城里没找到合适的 ${message.replace(/^.*未选到 /, '')}。可以重试，或者换个做法。`
-    if (reason === 'invalid_output' || reason === 'invalid_pick' || reason === 'plan')
-      return 'AI 这次的回答不完整，请重试。'
+    if (reason === 'selection') {
+      const names = stuck.map((s) => (s.role ? `${s.ref}（${s.role}）` : s.ref)).join('、')
+      return `换了几种型号，立创商城里还是没有合适的 ${names}。其他元件都选好了，也都留着，你想怎么办？`
+    }
+    if (reason === 'invalid_output') return 'AI 这次的回答不完整。前面做好的都留着，可以接着做。'
     return reasons[reason] ?? message
   }
   // 引擎的事件写给开发者看，这里换成用户听得懂的话。
@@ -444,7 +561,7 @@ export function customBoard(
       case 'verify':
         return '逐脚检查接线、极性和电流'
       case 'repair':
-        return '检查出了问题，正在改'
+        return '还有没理顺的地方，正在改'
       case 'review':
         return '电路检查通过，开始画原理图'
       case 'draw':
@@ -498,6 +615,7 @@ export function customBoard(
         issues: result.issues,
         message: `还有 ${result.issues.length} 处要处理。`,
       })
+      record('电路板没通过', { reason: 'board', issues: result.issues })
     }
   }
   function summary(from: Design, to: Design) {
@@ -557,6 +675,8 @@ export function customBoard(
   ) {
     const to = target()
     if (!saved || !to || !raw || !state.checked || !state.board) throw Error('请先通过检查。')
+    if (action !== 'folder' && state.confirm.some((c) => !c.ok))
+      throw Error('黄色标出的地方还没确认，看过没问题再继续。')
     if (action === 'export') {
       update({ message: '正在生成生产文件' })
       const result = await to.pcb(to.projectId, { kind: 'export' }, raw, signal)
@@ -640,12 +760,21 @@ export function customBoard(
     put({ status: 'done', reply, emotion, refs })
     if (change && !job && saved?.design === design) begin(change, design)
   }
-  function begin(text: string, from: Design | null, swap?: Swap) {
+  function begin(text: string, from: Design | null, swap?: Swap | 'same') {
     const { chat, revision } = state
     state = { ...blank(from ? chat : [], revision), request: from ? from.request : text }
     if (from) show(from)
     raw = null
+    pending = null
     void work((signal) => build(text, from, signal, swap))
+  }
+  // 从停下的地方接着做，方案和选好的元件都不重来。
+  function carryOn(answer: string) {
+    if (!pending || job) return
+    const go = { ...pending, answer }
+    pending = null
+    state.stuck = null
+    void work((signal) => build(go.text, go.from, signal, undefined, go))
   }
 
   return {
@@ -715,8 +844,34 @@ export function customBoard(
           return
         }
         case 'say':
-          if (text && text.length <= 300) void say(text)
+          if (!text || text.length > 300) return
+          // 正等着拿主意时，说的话就是答复。
+          if (pending && !job && state.stuck?.asks.length) carryOn(text)
+          else void say(text)
           return
+        case 'choose':
+          if (Object.hasOwn(answers, action.how) && state.stuck) {
+            const asks = state.stuck.asks.map((a) => `${a.ref}（${a.role}）`).join('、')
+            const say = answers[action.how]
+            carryOn(say && `${asks}：${say}`)
+          }
+          return
+        case 'redraw':
+          if (!job && saved && state.nets.length) {
+            const { design } = saved
+            begin('', design, 'same')
+          }
+          return
+        case 'confirm': {
+          const item = state.confirm.find((c) => c.ref === action.ref)
+          if (job || !saved || !item || typeof action.ok !== 'boolean') return
+          saved.confirmed = [...(saved.confirmed ?? []).filter((r) => r !== action.ref)]
+          if (action.ok) saved.confirmed.push(action.ref)
+          persist()
+          const confirm = state.confirm.map((c) => (c.ref === action.ref ? { ...c, ok: action.ok } : c))
+          update({ confirm, ...(!action.ok && { files: null, ordered: null }) })
+          return
+        }
         case 'stop':
           job?.abort()
           talking?.abort()
@@ -736,6 +891,7 @@ export function customBoard(
           return
         case 'reset':
           if (!job) {
+            pending = null
             state = blank([], state.revision)
             update()
           }

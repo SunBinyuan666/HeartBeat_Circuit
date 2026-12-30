@@ -94,7 +94,8 @@ async function run(text:string,options:Options,previous?:Design,again?:{from:Res
   let problems:Problem[]=from?.problems??[],doubts:string[]=from?.doubts??[],design:Design|undefined
   let plan:Plan|undefined=from&&structuredClone(from.plan),last=from?.last
   const selected=new Map<string,Candidate>(from?.picks),tried=new Map<string,string[]>(structuredClone(from?.tried))
-  const answers=again?[...from!.answers,again.answer]:[],notes=[...from?.notes??[]]
+  // 空的答复只是接着做，不改要求。
+  const answers=again?[...from!.answers,again.answer].filter(Boolean):[],notes=[...from?.notes??[]]
   // 停下来时把做好的都带上，用户拿了主意就从这里接着做。
   const resume=():Resume|undefined=>plan&&{plan,picks:[...selected],tried:[...tried],last,problems,doubts,notes,answers}
   const fail=(reason:string,message:string,stuck:string[]=[...new Set(problems.flatMap(p=>p.refs))])=>{
@@ -294,10 +295,12 @@ async function run(text:string,options:Options,previous?:Design,again?:{from:Res
     await inspect()
     let stop=await pick()
     if(stop) return stop
+    // 元件和接线都在、也没有要改的，就从画图接着做，不再问一遍。
+    const reuse=ready&&!problems.length&&!again?.answer
     let good:Design|undefined,asked=false,best=Infinity,stale=0,extra=0
-    for(let i=ready&&problems.length?1:0;;i++){
+    for(let i=ready&&!reuse?1:0;;i++){
       let w:Wiring
-      if(!i) w=await wire()
+      if(!i) w=reuse?last!:await wire()
       else{
         event('repair','第 '+i+' 次修正检查结果',problems.flatMap(p=>p.refs))
         const all=parts()
@@ -319,7 +322,8 @@ async function run(text:string,options:Options,previous?:Design,again?:{from:Res
           outline('方案有调整','select',r.parts.map(p=>p.ref))
           w=await wire()
         }else if(r.wiring) w=r.wiring
-        else break
+        else if(good) break
+        else w=last!
       }
       w=tidyNets(w,previous)
       last=w
@@ -355,7 +359,7 @@ async function run(text:string,options:Options,previous?:Design,again?:{from:Res
       best=Math.min(best,problems.length)
       if(stale>2||i>=6) break
     }
-    if(!good) return fail('verification','改了几遍仍未通过 '+problems[0]?.message)
+    if(!good) return fail('verification','改了几遍仍未通过 '+problems[0]!.message)
     design=good
     problems=[]
     const refs=design.parts.map(p=>p.ref)

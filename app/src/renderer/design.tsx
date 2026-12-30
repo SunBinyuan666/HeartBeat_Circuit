@@ -270,6 +270,33 @@ function Parts({ plan, swap }: { plan: Plan; swap: (ref: string, lcsc: string) =
   )
 }
 
+// 程序认不准的地方，照样画出来，看过才能下单。
+function Check({
+  list,
+  set,
+}: {
+  list: CustomState['confirm']
+  set: (ref: string, ok: boolean) => void
+}) {
+  const left = list.filter((c) => !c.ok).length
+  return (
+    <section className="look-over" aria-label="要你确认的地方">
+      <strong>{left ? `有 ${left} 处要你看一眼` : '都看过了'}</strong>
+      {left > 0 && (
+        <small>这几处资料不全，我判断不了对错，不代表一定有问题。看过没问题，才能导出和下单。</small>
+      )}
+      {list.map((c) => (
+        <label key={c.ref + c.message}>
+          <input type="checkbox" checked={c.ok} onChange={(e) => set(c.ref, e.target.checked)} />
+          <span>
+            {c.ref} {c.message}。
+          </span>
+        </label>
+      ))}
+    </section>
+  )
+}
+
 function Costs({
   cost,
   make,
@@ -412,6 +439,8 @@ export function Design({
   const [prefs, setPrefs] = useState(c.prefs)
   const [buy, setBuy] = useState<Buy>()
   const online = state.settings.ai !== 'off'
+  const unseen = c.confirm.filter((x) => !x.ok).length
+  const asks = c.stuck?.asks ?? []
 
   // 画到哪一块就讲哪一块。用户自己点开别的块时，等下一块开始再跟上。
   useEffect(() => {
@@ -615,7 +644,31 @@ export function Design({
               <p role="status" className={status === 'failed' ? 'caution' : 'task'}>
                 {c.message}
               </p>
+              {asks.length > 0 && (
+                <div className="choices">
+                  <button type="button" onClick={() => act({ type: 'choose', how: 'drop' })}>
+                    去掉这部分功能
+                  </button>
+                  <button type="button" onClick={() => act({ type: 'choose', how: 'again' })}>
+                    照原样再试一次
+                  </button>
+                  <small>也可以在下面直接告诉我用哪个型号，或者想怎么改。</small>
+                </div>
+              )}
               {c.changes && <p className="muted">这次改动：{c.changes}</p>}
+              {!running && !c.files && c.notes.length > 0 && (
+                <div className="muted">
+                  和最初方案不同的地方：
+                  <ul className="notes">
+                    {c.notes.map((n) => (
+                      <li key={n}>{n}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {!running && !c.files && c.confirm.length > 0 && (
+                <Check list={c.confirm} set={(ref, ok) => act({ type: 'confirm', ref, ok })} />
+              )}
               {plan && !block && (running || status === 'done') && !c.files && (
                 <Bubble emotion={status === 'done' ? 'celebrate' : 'happy'}>
                   {plan.summary}
@@ -697,7 +750,7 @@ export function Design({
               {list === 'cost' && c.cost && !running && (
                 <Costs
                   cost={c.cost}
-                  ready={c.checked}
+                  ready={c.checked && !unseen}
                   make={(make) => act({ type: 'make', make })}
                   shop={() => act({ type: 'shop' })}
                 />
@@ -761,17 +814,43 @@ export function Design({
                 ) : c.files ? (
                   <Routes choose={setBuy} disabled={false} />
                 ) : c.checked ? (
-                  <button type="button" className="primary" onClick={() => act({ type: 'export' })}>
-                    导出生产文件
+                  <button
+                    type="button"
+                    className="primary"
+                    disabled={unseen > 0}
+                    onClick={() => act({ type: 'export' })}
+                  >
+                    {unseen ? `先确认上面 ${unseen} 处` : '导出生产文件'}
                   </button>
                 ) : board ? (
                   <button type="button" className="primary" onClick={() => act({ type: 'check' })}>
                     重新检查
                   </button>
                 ) : (
-                  <button type="button" className="primary" onClick={() => act({ type: 'retry' })}>
-                    重新画一遍
-                  </button>
+                  <>
+                    <button type="button" className="quiet" onClick={() => act({ type: 'retry' })}>
+                      从头重做
+                    </button>
+                    {c.stuck ? (
+                      <button
+                        type="button"
+                        className="primary"
+                        onClick={() => act({ type: 'choose', how: asks.length ? 'other' : 'again' })}
+                      >
+                        {asks.length ? '换个做法' : '接着做'}
+                      </button>
+                    ) : (
+                      c.nets.length > 0 && (
+                        <button
+                          type="button"
+                          className="primary"
+                          onClick={() => act({ type: 'redraw' })}
+                        >
+                          再画一次
+                        </button>
+                      )
+                    )}
+                  </>
                 )}
               </div>
             )
@@ -779,7 +858,13 @@ export function Design({
           {!buy && (
             <Ask
               label="问小芯，或者说想改什么"
-              placeholder={running ? '边画边问我…' : '问问题，或者说想改什么'}
+              placeholder={
+                running
+                  ? '边画边问我…'
+                  : asks.length
+                    ? '用哪个型号，或者想怎么改'
+                    : '问问题，或者说想改什么'
+              }
               text={text}
               setText={setText}
               submit={(t) => act({ type: 'say', text: t })}

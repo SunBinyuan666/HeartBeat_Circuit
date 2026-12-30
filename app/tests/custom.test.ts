@@ -1,11 +1,11 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, test, vi } from 'vitest'
 import { type customBoard as Board, customBoard, customStorage } from '../src/main/custom'
 import { fakeCustom } from '../src/main/fake-custom'
 
-const env = { XINDONG_FAKE_DESIGN_MS: '1', XINDONG_FAKE_PCB_MS: '1' }
+const env = { XINDONG_FAKE_DESIGN_MS: '1', XINDONG_FAKE_PCB_MS: '1', XINDONG_FAKE_PAUSE_MS: '1' }
 let dirs: string[] = []
 afterEach(() => {
   for (const d of dirs) rmSync(d, { recursive: true, force: true })
@@ -14,9 +14,9 @@ afterEach(() => {
 function setup(extra: NodeJS.ProcessEnv = {}, patch: { ports?: object; engine?: object } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'heartbeat-custom-'))
   dirs.push(dir)
-  const store = customStorage(dir)
+  const store = customStorage(dir, '9.9.9')
   const fake = fakeCustom({ ...env, ...extra })
-  const ports = { ...fake.ports, ...patch.ports }
+  const ports: typeof fake.ports = { ...fake.ports, ...patch.ports }
   const engine = {
     ...fake.engine,
     makeBoard: ((d, id, run, o) => fake.engine.makeBoard(d, id, run, o)) as typeof fake.engine.makeBoard,
@@ -340,18 +340,18 @@ test('市电给出低压建议，没选 AI 和停下都说清楚', async () => {
 
 test.each([
   ['balance', 'AI 请求失败 balance', [], '余额不足'],
-  ['selection', '5 轮仍未选到 R3、D1', [], '没找到合适的 R3、D1'],
+  ['selection', '没有选到 R3', [], '还是没有合适的 R3（限流）。其他元件都选好了'],
   [
     'verification',
     '修正 3 轮仍未通过',
     [{ code: 'led_limit', message: 'LED 缺少串联电阻', refs: ['LED1'] }],
-    'LED1 LED 缺少串联电阻。我没有画',
+    'LED1 LED 缺少串联电阻。照这样做出来是坏板',
   ],
   [
     'verification',
     '修正 3 轮仍未通过',
     [{ code: 'schema', message: '格式不对 nets.3.pins.0 "U1" Invalid string', refs: [] }],
-    '接线表格式不对，改了三遍还是不行。我没有画，请重试',
+    '接线表格式一直不对，我还没有画',
   ],
   ['invalid_output', 'AI 输出格式错误', [], '不完整'],
 ])('AI 出错换成用户听得懂的话 %s', async (reason, message, problems, said) => {
@@ -362,11 +362,180 @@ test.each([
     problems,
     doubts: [],
     design: undefined,
+    stuck: reason === 'selection' ? [{ ref: 'R3', role: '限流' }] : [],
+    resume: undefined,
   })
   const { board, until } = setup({}, { engine: { designBoard } })
   board.act({ type: 'start', text })
   await until((s) => s.status === 'failed')
   expect(board.snapshot().message).toContain(said)
+})
+
+const resume = {
+  plan: {},
+  picks: [],
+  tried: [['U1', ['LM393X']]],
+  problems: [],
+  doubts: [],
+  notes: [],
+  answers: [],
+}
+
+test('缺元件时停下来问，选了做法从原处接着做，还用原来的工程，失败记在本机', async () => {
+  const got: unknown[] = []
+  const { board, until, ports, store, fake } = setup(
+    { XINDONG_FAKE_STUCK: '1' },
+    {
+      engine: {
+        proceed: (...a: Parameters<typeof fake.engine.proceed>) => {
+          got.push(a)
+          return fake.engine.proceed(...a)
+        },
+      },
+    },
+  )
+  let made = 0
+  const create = ports.create
+  let project = ''
+  ports.create = async (signal) => {
+    made++
+    const m = await create(signal)
+    project = m.projectId
+    return m
+  }
+  ports.current = () => ({ projectId: project, pcb: (async () => ({ raw: null })) as never })
+  ports.about = () => 'codex 型号'
+  board.act({ type: 'start', text })
+  await until((s) => s.status === 'failed')
+  const s = board.snapshot()
+  expect(s.stuck).toEqual({ asks: [{ ref: 'U1', role: '比较光线强弱' }] })
+  expect(s.plan?.parts.length).toBeGreaterThan(5)
+  const [row] = JSON.parse(readFileSync(join(dirs[0], 'failures.json'), 'utf8'))
+  expect(row).toMatchObject({
+    version: '9.9.9',
+    about: 'codex 型号',
+    request: text,
+    reason: 'selection',
+    asks: [{ ref: 'U1' }],
+    tried: [['U1', ['LM393X']]],
+  })
+  board.act({ type: 'choose', how: 'toString' as never })
+  expect(board.busy()).toBe(false)
+  board.act({ type: 'choose', how: 'other' })
+  expect(board.snapshot().stuck).toBe(null)
+  await until((x) => x.status === 'done')
+  expect(got).toHaveLength(1)
+  expect((got[0] as string[])[2]).toMatch(/^U1（比较光线强弱）：同意换个做法/)
+  expect(made).toBe(1)
+  expect(board.snapshot().notes[0]).toContain('U1 换成')
+  expect(store.load()?.design.changes).toHaveLength(1)
+}, 20000)
+
+test('等着拿主意时，直接说的话就是答复；只是中断的话照常聊天，也能接着做', async () => {
+  const said: string[] = []
+  let reason = 'selection'
+  const fail = async () => ({
+    ok: false as const,
+    reason,
+    message: '',
+    problems: [],
+    doubts: [],
+    design: undefined,
+    stuck: [{ ref: 'U1', role: '比较' }],
+    resume,
+  })
+  const proceed = async (_: unknown, __: string, answer: string) => {
+    said.push(answer)
+    return fail()
+  }
+  const { board, until } = setup({}, { engine: { designBoard: fail, proceed } })
+  board.act({ type: 'start', text })
+  await until((s) => s.status === 'failed')
+  reason = 'timeout'
+  board.act({ type: 'say', text: '用 LM358' })
+  await until((s) => s.status === 'failed')
+  expect(said).toEqual(['用 LM358'])
+  expect(board.snapshot().stuck).toEqual({ asks: [] })
+  expect(board.snapshot().message).toContain('想得太久')
+  board.act({ type: 'say', text: '这是什么' })
+  expect(said).toHaveLength(1)
+  board.act({ type: 'choose', how: 'again' })
+  await until((s) => s.status === 'failed')
+  expect(said).toEqual(['用 LM358', ''])
+  // 从头重做就不再留着旧进度。
+  board.act({ type: 'reset' })
+  board.act({ type: 'choose', how: 'again' })
+  expect(board.busy()).toBe(false)
+}, 20000)
+
+test('程序认不准的地方确认过才能导出，重开还记得，反悔就要重新导出', async () => {
+  const { board, until, store, ports, engine } = setup({ XINDONG_FAKE_CONFIRM: '1' })
+  board.act({ type: 'start', text })
+  await until((s) => s.status === 'done')
+  expect(board.snapshot().confirm).toMatchObject([{ ref: 'C4', ok: false }])
+  for (const type of ['export', 'shop'] as const) {
+    board.act({ type })
+    await until((s) => !board.busy() && s.message.includes('还没确认'))
+    expect(board.snapshot().checked).toBe(true)
+  }
+  board.act({ type: 'confirm', ref: 'X9', ok: true })
+  board.act({ type: 'confirm', ref: 'C4', ok: true })
+  expect(board.snapshot().confirm[0].ok).toBe(true)
+  board.act({ type: 'export' })
+  await until((s) => !!s.files)
+  const again = customBoard(store, ports, () => {}, engine as never)
+  expect(again.snapshot().confirm).toMatchObject([{ ref: 'C4', ok: true }])
+  board.act({ type: 'confirm', ref: 'C4', ok: false })
+  expect(board.snapshot().files).toBe(null)
+}, 20000)
+
+test('电路通过了但没画成，原样再画一次，不再问 AI', async () => {
+  let broken = true
+  let asked = 0
+  const { designBoard, makeBoard } = setup().engine
+  const drawn: unknown[] = []
+  const { board, until } = setup(
+    {},
+    {
+      engine: {
+        designBoard: (...a: Parameters<typeof designBoard>) => {
+          asked++
+          return designBoard(...a)
+        },
+        draw: async (d: unknown) => {
+          drawn.push(d)
+          return []
+        },
+        makeBoard: (...a: Parameters<typeof makeBoard>) => {
+          if (broken) throw Error('嘉立创没有反应')
+          return makeBoard(...a)
+        },
+      },
+    },
+  )
+  board.act({ type: 'start', text })
+  await until((s) => s.status === 'failed')
+  expect(board.snapshot()).toMatchObject({ stuck: null, message: '嘉立创没有反应' })
+  broken = false
+  board.act({ type: 'redraw' })
+  await until((s) => s.status === 'done')
+  expect([asked, drawn.length]).toEqual([1, 1])
+  expect(board.snapshot().changes).toBe(null)
+}, 20000)
+
+test('记下的元件去重、最多 100 种，文件坏了当没有', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'heartbeat-custom-'))
+  dirs.push(dir)
+  const store = customStorage(dir)
+  const one = (i: number) => ({ lcsc: `C${i}`, kind: 'ic', name: `N${i}`, use: 'x' })
+  store.learn(Array.from({ length: 101 }, (_, i) => one(i)))
+  store.learn([{ ...one(100), name: '新名字' }])
+  expect(store.learned()).toHaveLength(100)
+  expect(store.learned().at(-1)?.name).toBe('新名字')
+  for (const bad of ['{', '{}', '[null,{"lcsc":1}]']) {
+    writeFileSync(join(dir, 'parts.json'), bad)
+    expect(store.learned()).toEqual([])
+  }
 })
 
 test('在嘉立创里拖动元件后，画面跟着动，检查作废，再查一遍才能导出', async () => {

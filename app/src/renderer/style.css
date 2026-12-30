@@ -1894,6 +1894,43 @@ main:not([data-motion="off"]) .pcb {
   margin: auto;
 }
 
+/* 程序认不准、要用户看过的地方，和停下来时的几个选择 */
+.look-over {
+  display: grid;
+  gap: var(--s2);
+  padding: var(--s3);
+  border: 1px solid var(--warn);
+  border-radius: 12px;
+}
+.look-over > strong {
+  color: var(--warn);
+}
+.look-over label {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s2);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.look-over input {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin-top: 1px;
+  accent-color: var(--warn);
+}
+.choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+.choices small {
+  flex-basis: 100%;
+}
+.notes {
+  padding-left: 1.2em;
+}
+
 /* 电路板的问题、检查结果和下单 */
 .actions > .wide {
   flex: 1;
