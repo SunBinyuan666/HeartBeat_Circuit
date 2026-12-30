@@ -3,8 +3,9 @@ import type {z} from 'zod'
 import type {Provider} from '../ai/provider.ts'
 import {designSchema,type Design,type Device,type Problem} from './model.ts'
 import {rules,planPrompt,planSchema,selectPrompt,selectSchema,wirePrompt,wiringSchema} from './prompts.ts'
-import {known,normalize,search,readDevice,type Candidate,type Eda} from './library.ts'
-import {misfit,verify} from './verify.ts'
+import {known,normalize,search,readDevice,shelfFor,type Candidate,type Eda} from './library.ts'
+import type {Prefs} from './cost.ts'
+import {misfit,polarity,verify} from './verify.ts'
 import {draw} from './draw.ts'
 
 type Plan=z.infer<typeof planSchema>
@@ -13,7 +14,11 @@ export type Event={stage:'plan'|'search'|'select'|'pins'|'wire'|'verify'|'repair
   message:string;refs:string[];design?:Design;plan?:Outline}
 // 选料前就能给用户看的方案。
 type Outline=Pick<Design,'title'|'summary'|'assumptions'|'blocks'> & {parts:Pick<Design['parts'][number],'ref'|'kind'|'role'|'why'>[]}
-export type Options={provider:Provider;eda:Eda;signal?:AbortSignal;onEvent?:(event:Event)=>void}
+export type Options={provider:Provider;eda:Eda;prefs?:Prefs;signal?:AbortSignal;onEvent?:(event:Event)=>void}
+// 开工前的两个选择，由程序写进要求里。用户在原话里点名的封装优先。
+const wish=({make,size}:Prefs)=>`\n小电阻、小电容和 LED 用 ${size} 封装。`
+  +(make==='hand'?'用户自己手工焊，同样功能选引脚间距大的封装，不选 QFN、BGA。':'由工厂贴片，同样功能优先选贴片件，少用插件。')
+  +'用户原话点名了别的封装或型号就照原话。'
 const suggestion='建议改成 5V 直流供电、低速有线控制的 LED 演示板，使用成品低压电源，控制在 40 件以内。'
 
 function diff(old:Design,next:Design){
@@ -72,7 +77,12 @@ function checkRevision(previous:Design,d:Design,plan:Plan,problems:Problem[]){
 }
 
 async function run(text:string,options:Options,previous?:Design){
-  const {provider,eda,signal,onEvent}=options
+  const {provider,eda,signal,onEvent,prefs:chosen={make:'hand',size:'0805'}}=options
+  // 用户在原话里只点了一种大小，就按原话。
+  const named=(['0805','0603'] as const).filter(s=>text.includes(s))
+  const prefs:Prefs={...chosen,...(named.length===1&&{size:named[0]!})}
+  // 改板子时只动用户点到的地方，不顺手换封装。
+  const hint=previous?'':wish(prefs)
   let problems:Problem[]=[],doubts:string[]=[],design:Design|undefined
   const fail=(reason:string,message:string)=>{
     onEvent?.({stage:'failed',message,refs:[...new Set(problems.flatMap(p=>p.refs))]})
@@ -111,8 +121,8 @@ async function run(text:string,options:Options,previous?:Design){
   try{
     event('plan',previous?'确定需要修改的器件和连线':'理解需求并拟定低压方案')
     const context={request:text,previous}
-    const shelf=[...known.values()].map(({lcsc,kind,name,use})=>[lcsc,kind,name,use].join(' '))
-    let plan=await ask(planSchema,planPrompt,{...context,shelf})
+    const shelf=shelfFor(prefs.size).map(({lcsc,kind,name,use})=>[lcsc,kind,name,use].join(' '))
+    let plan=await ask(planSchema,planPrompt+hint,{...context,shelf})
     const selected=new Map<string,Candidate>(),tried=new Map<string,string[]>()
     const cache=new Map<string,Candidate[]>()
     const devices=new Map<string,Device>(),banned=new Set<string>(),rejected:Problem[]=[]
@@ -177,7 +187,7 @@ async function run(text:string,options:Options,previous?:Design){
         .flatMap(k=>cache.get(k)??[]).filter(c=>!banned.has(idOf(c))).map(c=>[c.uuid,c]))]))
       const candidates=Object.fromEntries([...pools].map(([r,m])=>[r,[...m.values()].map(compact)]))
       event('select','第 '+round+' 轮核对规格并选料',rest)
-      const choice=await ask(selectSchema,selectPrompt,{...context,shelf,plan,rejected:rejected.map(p=>p.message),candidates,tried:Object.fromEntries(tried),
+      const choice=await ask(selectSchema,selectPrompt+hint,{...context,shelf,plan,rejected:rejected.map(p=>p.message),candidates,tried:Object.fromEntries(tried),
         selected:Object.fromEntries([...selected].map(([ref,c])=>[ref,compact(c)]))})
       if(choice.change){
         const old=plan
@@ -256,6 +266,31 @@ export function designBoard(text:string,options:Options){
 
 export function revise(design:Design,text:string,options:Options){
   return run(text,options,design)
+}
+
+// 同一种元件只换大小时不用问 AI，换完照样逐项检查。引脚对不上就返回空，交给 revise 重新接线。
+export async function exchange(design:Design,ref:string,lcsc:string,{eda,signal}:Pick<Options,'eda'|'signal'>) {
+  const part=design.parts.find(p=>p.ref===ref),own=known.get(lcsc)
+  if(!part||!own||part.kind!==own.kind||known.get(part.device.lcsc)?.name!==own.name) return
+  const found=(await search(eda,[lcsc],signal)).get(normalize(lcsc))?.[0]
+  if(!found) return
+  const device=await readDevice(eda,found)
+  signal?.throwIfAborted()
+  // 有正负极的按正负极对应，两种封装的脚号顺序可能相反；其余要求脚号脚名都一样。
+  const from=polarity(part),to=polarity({device}),pins=(d:Device)=>d.pins.map(p=>p.number+' '+p.name).sort()
+  const poles=device.pins.length===2&&part.device.pins.length===2&&from.plus&&from.minus&&to.plus&&to.minus
+  if(!poles&&!isDeepStrictEqual(pins(device),pins(part.device))) return
+  const next=structuredClone(design),mine=next.parts.find(p=>p.ref===ref)!
+  if(poles){
+    const turn=(id:string)=>id===ref+'.'+from.plus?ref+'.'+to.plus:id===ref+'.'+from.minus?ref+'.'+to.minus:id
+    for(const n of next.nets) n.pins=n.pins.map(turn)
+    next.nc=next.nc.map(turn)
+  }
+  Object.assign(mine,{device,spec:own.name+' '+own.use})
+  const report=verify(next)
+  if(report.problems.length) return
+  next.doubts=report.doubts
+  return {ok:true as const,design:next,...report,diff:diff(design,next),undo:[]}
 }
 
 export function createDesigner(options:Options){

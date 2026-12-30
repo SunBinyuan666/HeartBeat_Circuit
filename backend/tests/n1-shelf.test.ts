@@ -51,7 +51,7 @@ test('点名常用件时不再问 AI 选料，方案和选料都能看到常用�
   const run=f.eda.run
   f.eda.run=(code,args,ms)=>run('eda.lib_Device.getByLcscIds=()=>eda.lib_Device.search('+JSON.stringify(name)+').slice(2,3)\n'+code,args,ms)
   const events:Event[]=[]
-  const r=await designBoard('路灯',{...f,onEvent:e=>events.push(e)})
+  const r=await designBoard('路灯，电阻用 0603',{...f,onEvent:e=>events.push(e)})
   assert.ok(r.ok,JSON.stringify(r).slice(0,300))
   assert.equal(r.design.parts.find(p=>p.ref==='R1')!.device.lcsc,'C25804')
   const [first,choose]=f.requests.map(q=>JSON.parse(q.user))

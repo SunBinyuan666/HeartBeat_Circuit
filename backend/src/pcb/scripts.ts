@@ -7,7 +7,7 @@ import type {Violation} from './check.ts'
 type Size={width:number;height:number}
 export type Operation =
   | {kind:'undo';target:RawBoard}
-  | {kind:'read'|'drc'|'export'|'orderCn'}
+  | {kind:'read'|'drc'|'export'|'orderCn'|'shop'}
   | {kind:'route';power?:string[];widths?:number[];config?:object}
   | {kind:'ground';net:string;vias:Point[];stubs:Stub[]}
   | {kind:'pour';size?:Size;net?:string}
@@ -216,7 +216,7 @@ const edits={
 }
 export function script(op:Operation,before?:RawBoard) {
   // 大板的快照可能超过 Windows 命令行长度，随代码通过 stdin 传入。
-  const writes=!['read','locate','drc','orderCn','export'].includes(op.kind)
+  const writes=!['read','locate','drc','orderCn','shop','export'].includes(op.kind)
   const start=open+read+`const geometry=${same}
 `+(writes?restore:'')+`
 const raw=await read()
@@ -234,6 +234,7 @@ if(${['orderCn','export','drc'].includes(op.kind)} && raw.rats.length) throw Err
       const violations=pass===true?[]:result?.violations?.length?result.violations:[{ruleName:'DRC 没有通过或结果不完整'}]
       return {raw:await read(),violations}`
     case 'orderCn':return start+'return {raw,url:await eda.pcb_ManufactureData.getPcbOrderUrl()}'
+    case 'shop':return start+'return {raw,url:await eda.pcb_ManufactureData.getComponentsOrderUrl()}'
     case 'export':return start+`
       const M=eda.pcb_ManufactureData
       async function encode(f){

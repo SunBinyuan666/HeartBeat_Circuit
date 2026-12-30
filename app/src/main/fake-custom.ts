@@ -1,6 +1,7 @@
 import { setTimeout as delay } from 'node:timers/promises'
 import type { designBoard } from '../../../backend/src/design/agent.ts'
 import { makeBoard } from '../../../backend/src/design/board.ts'
+import { known } from '../../../backend/src/design/library.ts'
 import { type Design, designSchema } from '../../../backend/src/design/model.ts'
 import { answer } from '../../../backend/src/design/talk.ts'
 import { type RawBoard, rotate, silk } from '../../../backend/src/pcb/board.ts'
@@ -140,6 +141,7 @@ export function fakeCustom(env: NodeJS.ProcessEnv): {
     if (op.kind === 'drc') return { raw, violations: JSON.parse(env.XINDONG_FAKE_PCB_DRC || '[]') }
     if (op.kind === 'export') return { raw, files: ['a', 'b', 'c'], path: 'fake' }
     if (op.kind === 'orderCn') return { raw, url: 'https://www.jlc.com/order' }
+    if (op.kind === 'shop') return { raw, url: 'https://www.szlcsc.com/order' }
     return { raw }
   }
   function place(id: string, x: number, y: number, rotation: number, label?: { x: number; y: number }) {
@@ -232,6 +234,23 @@ export function fakeCustom(env: NodeJS.ProcessEnv): {
     engine: {
       designBoard: make,
       revise: (from, text, options) => make(`${from.request}\n${text}`, options),
+      async exchange(from, ref, lcsc, { signal }) {
+        await wait(signal)
+        raw = empty()
+        design = structuredClone(from)
+        const part = design.parts.find((p) => p.ref === ref)
+        const to = known.get(lcsc)
+        if (!part || !to) return
+        Object.assign(part.device, { lcsc, name: `${to.name} ${to.use.slice(0, 4)}` })
+        return {
+          ok: true,
+          design,
+          problems: [],
+          doubts: [],
+          diff: { parts: [], nets: [] } as never,
+          undo: [],
+        }
+      },
       draw: async () => [],
       makeBoard: (d, id, execute, options) => makeBoard(d, id, execute, { ...options, pause: 200 }),
       tell: async (d) =>

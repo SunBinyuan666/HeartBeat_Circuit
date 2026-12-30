@@ -1,6 +1,6 @@
 import { AnimatePresence, motion } from 'motion/react'
 import { type CSSProperties, type ReactNode, useEffect, useRef, useState } from 'react'
-import type { CustomStage, CustomState, State } from '../shared/types'
+import type { Cost, CustomStage, CustomState, Prefs, State } from '../shared/types'
 import { Icon } from './icons'
 import { enter, type Level } from './motion'
 import {
@@ -209,16 +209,155 @@ function Progress({ stage }: { stage: CustomStage | null }) {
   )
 }
 
-function Parts({ plan }: { plan: Plan }) {
+const money = (v: number) => `¥${v.toFixed(2)}`
+const makers = { hand: '自己焊', factory: '工厂贴片' }
+const sizes = { '0805': '好焊（0805）', '0603': '小巧（0603）' }
+
+function Toggle<T extends string>({
+  title,
+  names,
+  value,
+  set,
+}: {
+  title: string
+  names: Record<T, string>
+  value: T
+  set: (value: T) => void
+}) {
+  return (
+    <fieldset className="toggle" aria-label={title}>
+      <legend>{title}</legend>
+      {(Object.keys(names) as T[]).map((k) => (
+        <button key={k} type="button" aria-pressed={k === value} onClick={() => set(k)}>
+          {names[k]}
+        </button>
+      ))}
+    </fieldset>
+  )
+}
+
+// 点开一个元件，看它是什么、为什么选它，也能换。
+function Parts({ plan, swap }: { plan: Plan; swap: (ref: string, lcsc: string) => void }) {
+  const [open, setOpen] = useState<string>()
   return (
     <ul className="bom" aria-label="器件清单">
-      {plan.parts.map(({ ref, name, role, why, lcsc }) => (
-        <li key={ref} title={`${why}${lcsc ? `\n立创编号 ${lcsc}` : ''}`}>
-          <small>{ref}</small>
-          <span>{name || role}</span>
+      {plan.parts.map((p) => (
+        <li key={p.ref} className={open === p.ref ? 'open' : undefined}>
+          <button
+            type="button"
+            aria-expanded={open === p.ref}
+            onClick={() => setOpen(open === p.ref ? undefined : p.ref)}
+          >
+            <small>{p.ref}</small>
+            <span>{p.label || p.name || p.role}</span>
+          </button>
+          {open === p.ref && (
+            <div className="detail" ref={(e) => e?.scrollIntoView({ block: 'nearest' })}>
+              <p>
+                {p.role}。{p.why}
+              </p>
+              <small>
+                {p.spec}
+                <br />
+                型号 {p.name}，封装 {p.footprint || '未知'}，立创编号 {p.lcsc}
+              </small>
+              {p.options.length ? (
+                p.options.map((o) => (
+                  <div className="option" key={o.lcsc}>
+                    <span>
+                      {o.name}
+                      <small>
+                        {o.use}，5 块板约 {o.price === null ? '未知' : money(o.price)}
+                      </small>
+                    </span>
+                    <button
+                      type="button"
+                      aria-label={`${p.ref} 换成 ${o.lcsc}`}
+                      onClick={() => swap(p.ref, o.lcsc)}
+                    >
+                      换成这个
+                    </button>
+                  </div>
+                ))
+              ) : (
+                <small>没有核对过的替换件。想换可以直接在下面告诉小芯。</small>
+              )}
+              {p.options.length > 0 && <small>换完会另建一个工程重新画、重新检查。</small>}
+            </div>
+          )}
         </li>
       ))}
     </ul>
+  )
+}
+
+function Costs({
+  cost,
+  make,
+  shop,
+  ready,
+}: {
+  cost: Cost
+  make: (make: Prefs['make']) => void
+  shop: () => void
+  ready: boolean
+}) {
+  const partial = cost.unknown.length > 0 || cost.board === null || cost.assembly === null
+  const rows = cost.rows.toSorted((a, b) => (b.cost ?? Infinity) - (a.cost ?? Infinity))
+  return (
+    <div className="costs">
+      <Toggle title={`做 ${cost.boards} 块，谁来焊？`} names={makers} value={cost.make} set={make} />
+      <dl>
+        <dt>元件</dt>
+        <dd>{money(cost.parts)}</dd>
+        <dt>打板</dt>
+        <dd>{cost.board === null ? '未知' : `约 ${money(cost.board)}`}</dd>
+        <dt>贴片</dt>
+        <dd>
+          {cost.make === 'hand'
+            ? '不用'
+            : cost.assembly === null
+              ? '未知'
+              : `约 ${money(cost.assembly)}`}
+        </dd>
+        <dt>合计</dt>
+        <dd>
+          <strong>
+            {partial ? '至少' : '约'} {money(cost.total)}
+          </strong>
+        </dd>
+      </dl>
+      {partial && (
+        <p className="caution">
+          {cost.unknown.length > 0 && `${cost.unknown.join('、')} 查不到价格，`}
+          写「未知」的没有算进合计。
+        </p>
+      )}
+      <small>
+        {cost.at} 查的参考价，不含运费和税
+        {cost.make === 'hand' ? '，小元件按最少一包算' : ''}。
+        {cost.global > 0 && `有 ${cost.global} 种是立创国际站的价格，通常比国内贵。`}
+        打板{cost.make === 'factory' && '和贴片'}按嘉立创国际站的起步价算，国内站可能更便宜。
+      </small>
+      <details>
+        <summary>每种元件多少钱</summary>
+        <ul>
+          {rows.map((r) => (
+            <li key={r.lcsc}>
+              <span>
+                {r.name} <small>{r.refs.join('、')}</small>
+              </span>
+              <small>{r.buy} 个</small>
+              <span>{r.cost === null ? '未知' : money(r.cost)}</span>
+            </li>
+          ))}
+        </ul>
+      </details>
+      <button type="button" disabled={!ready} onClick={shop}>
+        到立创商城看准确价格
+      </button>
+      <small>会把元件清单交给立创商城，打开它的下单页。买不买由你在网页上决定。</small>
+    </div>
   )
 }
 
@@ -290,7 +429,8 @@ export function Design({
   const [picked, setPicked] = useState<string>()
   const [view, setView] = useState<'plan' | 'board'>('board')
   const [layer, setLayer] = useState<Layer>('both')
-  const [list, setList] = useState(false)
+  const [list, setList] = useState<'parts' | 'cost'>()
+  const [prefs, setPrefs] = useState(c.prefs)
   const [buy, setBuy] = useState<Buy>()
   const online = state.settings.ai !== 'off'
 
@@ -318,10 +458,17 @@ export function Design({
     !running && last?.status === 'done' && last.refs.length ? last.refs : (block?.refs ?? [])
 
   const feed = useRef<HTMLDivElement>(null)
-  const scene = `${last?.id}-${last?.status}`
+  // 只在对话有新内容时滚到底，别的状态更新不打断正在看的地方。
+  const scene = last && `${last.id}-${last.status}`
   useEffect(() => {
-    if (last && scene) feed.current?.scrollTo({ top: feed.current.scrollHeight })
-  }, [last, scene])
+    if (scene) feed.current?.scrollTo({ top: feed.current.scrollHeight })
+  }, [scene])
+  useEffect(() => {
+    const box = feed.current
+    const target = list && box?.querySelector('.bom, .costs')
+    if (box && target)
+      box.scrollBy({ top: target.getBoundingClientRect().top - box.getBoundingClientRect().top })
+  }, [list])
 
   if (status === 'idle' || (!plan && !running)) {
     return (
@@ -337,7 +484,7 @@ export function Design({
             onSubmit={(e) => {
               e.preventDefault()
               if (!text.trim()) return
-              act({ type: 'start', text: text.trim() })
+              act({ type: 'start', text: text.trim(), prefs })
               setText('')
             }}
           >
@@ -357,6 +504,20 @@ export function Design({
                     {e}
                   </button>
                 ))}
+              </div>
+              <div className="wishes">
+                <Toggle
+                  title="谁来焊？"
+                  names={makers}
+                  value={prefs.make}
+                  set={(make) => setPrefs({ ...prefs, make })}
+                />
+                <Toggle
+                  title="小元件要多大？"
+                  names={sizes}
+                  value={prefs.size}
+                  set={(size) => setPrefs({ ...prefs, size })}
+                />
               </div>
               <small>
                 会新建一个练习工程，不动你自己的图。目前做 24V
@@ -501,14 +662,36 @@ export function Design({
                   <button
                     type="button"
                     className="quiet"
-                    aria-expanded={list}
-                    onClick={() => setList(!list)}
+                    aria-expanded={list === 'parts'}
+                    onClick={() => setList(list === 'parts' ? undefined : 'parts')}
                   >
-                    {list ? '收起清单' : `${plan.parts.length} 个元件`}
+                    {list === 'parts' ? '收起清单' : `${plan.parts.length} 个元件`}
                   </button>
+                  {c.cost && (
+                    <button
+                      type="button"
+                      className="quiet"
+                      aria-expanded={list === 'cost'}
+                      onClick={() => setList(list === 'cost' ? undefined : 'cost')}
+                    >
+                      {list === 'cost'
+                        ? '收起价格'
+                        : `大概 ¥${Math.ceil(c.cost.total)}${c.cost.unknown.length ? ' 起' : ''}`}
+                    </button>
+                  )}
                 </div>
               )}
-              {list && plan && !running && <Parts plan={plan} />}
+              {list === 'parts' && plan && !running && (
+                <Parts plan={plan} swap={(ref, lcsc) => act({ type: 'swap', ref, lcsc })} />
+              )}
+              {list === 'cost' && c.cost && !running && (
+                <Costs
+                  cost={c.cost}
+                  ready={c.checked}
+                  make={(make) => act({ type: 'make', make })}
+                  shop={() => act({ type: 'shop' })}
+                />
+              )}
               {c.chat.map((m) => (
                 <div className="exchange" key={m.id}>
                   <div className="bubble student">{m.said}</div>

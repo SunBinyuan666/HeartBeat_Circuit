@@ -1,7 +1,18 @@
 import { expect, test } from 'vitest'
 import { circuit } from '../src/renderer/design'
 
-const part = (ref: string) => ({ ref, kind: 'resistor' as const, role: '', why: '', name: '', lcsc: '' })
+const part = (ref: string) => ({
+  ref,
+  kind: 'resistor' as const,
+  role: '',
+  why: '',
+  name: '',
+  lcsc: '',
+  label: '',
+  spec: '',
+  footprint: '',
+  options: [],
+})
 const net = (
   name: string,
   kind: 'power' | 'ground' | 'signal',

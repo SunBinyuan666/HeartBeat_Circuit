@@ -1,10 +1,11 @@
 import { readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { History, Provider } from '../../../backend/src/ai/provider.ts'
-import { designBoard, type Event, revise } from '../../../backend/src/design/agent.ts'
+import { designBoard, type Event, exchange, revise } from '../../../backend/src/design/agent.ts'
 import { inspectBoard, makeBoard } from '../../../backend/src/design/board.ts'
+import { estimate, type Prefs, priceOf } from '../../../backend/src/design/cost.ts'
 import { draw } from '../../../backend/src/design/draw.ts'
-import type { Eda } from '../../../backend/src/design/library.ts'
+import { alternatives, type Eda, known } from '../../../backend/src/design/library.ts'
 import { type Design, designSchema } from '../../../backend/src/design/model.ts'
 import { answer, type Story, tell } from '../../../backend/src/design/talk.ts'
 import { boardView, type RawBoard, same } from '../../../backend/src/pcb/board.ts'
@@ -32,8 +33,11 @@ type Saved = {
   design: Design
   story: Story
   hashes: string[]
+  // 旧版存下的没有这一项，那时小电阻电容都用 0603。
+  prefs?: Prefs
 }
-const engine = { designBoard, revise, draw, makeBoard, tell, answer }
+type Swap = { ref: string; lcsc: string }
+const engine = { designBoard, revise, exchange, draw, makeBoard, tell, answer }
 const stages: Record<Event['stage'], CustomStage | null> = {
   plan: 'plan',
   search: 'parts',
@@ -81,7 +85,7 @@ export function customBoard(
   store: Pick<ReturnType<typeof customStorage>, 'load' | 'save'>,
   ports: Ports,
   publish: () => void,
-  { designBoard, revise, draw, makeBoard, tell, answer }: typeof engine = engine,
+  { designBoard, revise, exchange, draw, makeBoard, tell, answer }: typeof engine = engine,
 ) {
   const files = ports.files ?? { produce, verify: verifyFiles }
   let saved = store.load()
@@ -90,6 +94,7 @@ export function customBoard(
   let job: AbortController | null = null
   let talking: AbortController | null = null
   let serial = 0
+  let prefs: Prefs = saved?.prefs ?? { make: 'hand', size: '0805' }
   let state: CustomState = blank()
   if (saved) {
     show(saved.design)
@@ -109,6 +114,8 @@ export function customBoard(
       plan: null,
       nets: [],
       doubts: [],
+      prefs,
+      cost: null,
       story: {},
       focus: { block: null, refs: [] },
       board: null,
@@ -131,15 +138,30 @@ export function customBoard(
       summary,
       assumptions,
       blocks,
-      parts: d.parts.map(({ ref, kind, role, why, device }) => ({
-        ref,
-        kind,
-        role,
-        why,
-        name: device.name,
-        lcsc: device.lcsc,
-      })),
+      parts: d.parts.map(({ ref, kind, role, why, spec, device }) => {
+        const { lcsc, name, footprint } = device
+        const use = known.get(lcsc)
+        const count = d.parts.filter((p) => p.device.lcsc === lcsc).length * 5
+        return {
+          ref,
+          kind,
+          role,
+          why,
+          name,
+          lcsc,
+          footprint,
+          label: use?.name ?? '',
+          spec: use ? `${use.name}，${use.use}` : spec,
+          options: alternatives(lcsc).map((o) => ({
+            lcsc: o.lcsc,
+            name: o.name,
+            use: o.use,
+            price: priceOf(o.lcsc, count, prefs.make),
+          })),
+        }
+      }),
     }
+    price(d)
     state.nets = d.nets.map(({ name, kind, voltage, pins }) => ({
       name,
       kind,
@@ -148,9 +170,13 @@ export function customBoard(
     }))
     state.doubts = d.doubts
   }
+  function price(d: Design) {
+    state.cost = estimate(d, prefs.make, state.board)
+  }
   function see(next: RawBoard) {
     raw = next
     state.board = next.parts.length ? boardView(next) : null
+    if (saved) price(saved.design)
   }
   function target() {
     const now = ports.current()
@@ -181,9 +207,11 @@ export function customBoard(
   const alive = (signal: AbortSignal) => !signal.aborted && job?.signal === signal
 
   // 从一句话或一条修改意见做到检查通过。改板子也另建工程，旧的那版原样留着。
-  async function build(text: string, from: Design | null, signal: AbortSignal) {
+  async function build(text: string, from: Design | null, signal: AbortSignal, swap?: Swap) {
     const provider = ports.provider('design')
     if (!provider) throw Error('还没选 AI。请先在设置里选 Codex，或填自己的 API 密钥。')
+    // 改板子沿用那块板当时的选择。
+    const wish = from ? (saved?.prefs ?? { ...prefs, size: '0603' as const }) : prefs
     update({ stage: 'plan', message: '正在新建练习工程' })
     const made = await ports.create(signal)
     signal.throwIfAborted()
@@ -198,6 +226,7 @@ export function customBoard(
         design,
         story: {},
         hashes: [],
+        prefs: wish,
       }
       saved = settled = mine
       show(design)
@@ -218,7 +247,15 @@ export function customBoard(
       if (e.plan)
         state.plan = {
           ...e.plan,
-          parts: e.plan.parts.map((p) => ({ ...p, name: '', lcsc: '' })),
+          parts: e.plan.parts.map((p) => ({
+            ...p,
+            name: '',
+            lcsc: '',
+            label: '',
+            spec: '',
+            footprint: '',
+            options: [],
+          })),
         }
       if (e.design) settle(e.design)
       update({
@@ -227,8 +264,12 @@ export function customBoard(
         focus: { block: blockOf(e.refs), refs: e.refs },
       })
     }
-    const options = { provider, eda: made.eda, signal, onEvent }
-    const result = from ? await revise(from, text, options) : await designBoard(text, options)
+    const options = { provider, eda: made.eda, prefs: wish, signal, onEvent }
+    if (swap) update({ stage: 'parts', message: `核对 ${swap.ref} 要换上的元件` })
+    // 只换大小的，程序自己换；引脚不同的才请 AI 重新接线。
+    const result =
+      (from && swap && (await exchange(from, swap.ref, swap.lcsc, options))) ||
+      (from ? await revise(from, text, options) : await designBoard(text, options))
     signal.throwIfAborted()
     if (!result.ok) throw Error(sorry(result))
     const { design } = result
@@ -384,7 +425,7 @@ export function customBoard(
     })
   }
   async function manufacture(
-    action: 'export' | 'folder' | 'orderCn' | 'orderGlobal',
+    action: 'export' | 'folder' | 'orderCn' | 'orderGlobal' | 'shop',
     signal: AbortSignal,
   ) {
     const to = target()
@@ -398,6 +439,18 @@ export function customBoard(
       saved.hashes = made.hashes
       persist()
       return update({ status: 'done', files: made.files, ordered: null, message: '生产文件已生成。' })
+    }
+    if (action === 'shop') {
+      update({ message: '正在把元件清单交给立创商城' })
+      const { url } = await to.pcb(to.projectId, { kind: 'shop' }, raw, signal)
+      signal.throwIfAborted()
+      if (!url)
+        return update({
+          status: 'done',
+          message: '嘉立创没有给出元件下单页，可能还没登录。也可以把导出的 BOM.csv 上传到立创商城配单。',
+        })
+      await ports.open(orderUrl(url))
+      return update({ status: 'done', message: '已打开立创商城的元件下单页，以那里的价格为准。' })
     }
     const dir = state.files?.dir
     if (!dir || !files.verify(dir, saved.hashes)) throw Error('请先重新生成生产文件。')
@@ -453,12 +506,12 @@ export function customBoard(
     put({ status: 'done', reply, emotion, refs })
     if (change && !job && saved?.design === design) begin(change, design)
   }
-  function begin(text: string, from: Design | null) {
+  function begin(text: string, from: Design | null, swap?: Swap) {
     const { chat, revision } = state
     state = { ...blank(from ? chat : [], revision), request: from ? from.request : text }
     if (from) show(from)
     raw = null
-    void work((signal) => build(text, from, signal))
+    void work((signal) => build(text, from, signal, swap))
   }
 
   return {
@@ -470,7 +523,31 @@ export function customBoard(
       const text = 'text' in action && typeof action.text === 'string' ? action.text.trim() : ''
       switch (action.type) {
         case 'start':
-          if (!job && text && text.length <= 300) begin(text, null)
+          if (job || !text || text.length > 300) return
+          if (
+            action.prefs &&
+            ['hand', 'factory'].includes(action.prefs.make) &&
+            ['0805', '0603'].includes(action.prefs.size)
+          )
+            prefs = { make: action.prefs.make, size: action.prefs.size }
+          begin(text, null)
+          return
+        case 'swap': {
+          const part = saved?.design.parts.find((p) => p.ref === action.ref)
+          const to = part && alternatives(part.device.lcsc).find((p) => p.lcsc === action.lcsc)
+          if (job || !saved || !part || !to) return
+          const said = `把 ${part.ref} 换成 ${to.lcsc}（${to.name}，${to.use.slice(0, 40)}），其余都不变`
+          begin(said, saved.design, { ref: part.ref, lcsc: to.lcsc })
+          return
+        }
+        case 'make':
+          if (job || !saved || !['hand', 'factory'].includes(action.make)) return
+          prefs = { ...prefs, make: action.make }
+          saved.prefs = { ...(saved.prefs ?? { size: '0603' }), make: action.make }
+          persist()
+          state.prefs = prefs
+          show(saved.design)
+          update()
           return
         case 'say':
           if (text && text.length <= 300) void say(text)
@@ -486,6 +563,7 @@ export function customBoard(
           if (!job && saved) void work(check)
           return
         case 'export':
+        case 'shop':
         case 'folder':
         case 'orderCn':
         case 'orderGlobal':

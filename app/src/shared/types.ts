@@ -1,6 +1,7 @@
 import type { Model } from '../../../backend/src/ai/models.ts'
 import type { Reason, Vendor } from '../../../backend/src/ai/provider.ts'
 import type { Kind, Reply, testXiaoxin } from '../../../backend/src/ai/xiaoxin.ts'
+import type { Cost, Prefs } from '../../../backend/src/design/cost.ts'
 import type { Design } from '../../../backend/src/design/model.ts'
 import type { Story } from '../../../backend/src/design/talk.ts'
 import type { Command } from '../../../backend/src/lesson/protocol.ts'
@@ -8,6 +9,7 @@ import type { BoardView, PcbAction, PcbIssue, PcbState } from '../../../backend/
 import type { controller } from '../main/lesson'
 
 export * from '../../../backend/src/pcb/types.ts'
+export type { Cost, Prefs }
 
 export type EdaStatus =
   | { kind: 'disconnected'; reason: 'not_running' | 'not_installed' | 'version' | 'error' }
@@ -78,8 +80,16 @@ export type CustomState = {
     parts: (Pick<Design['parts'][number], 'ref' | 'kind' | 'role' | 'why'> & {
       name: string
       lcsc: string
+      // 常用件用「10kΩ」这样的叫法，别的只有型号。
+      label: string
+      spec: string
+      footprint: string
+      // 核对过引脚、可以直接换上去的型号，price 是买够这块板用量的参考价。
+      options: { lcsc: string; name: string; use: string; price: number | null }[]
     })[]
   } | null
+  prefs: Prefs
+  cost: Cost | null
   nets: (Pick<Design['nets'][number], 'name' | 'kind' | 'voltage'> & { refs: string[] })[]
   doubts: string[]
   story: Story
@@ -100,9 +110,21 @@ export type CustomState = {
   }[]
 }
 export type CustomAction =
-  | { type: 'start' | 'say'; text: string }
+  | { type: 'start'; text: string; prefs?: Prefs }
+  | { type: 'say'; text: string }
+  | { type: 'swap'; ref: string; lcsc: string }
+  | { type: 'make'; make: Prefs['make'] }
   | {
-      type: 'stop' | 'retry' | 'check' | 'export' | 'folder' | 'orderCn' | 'orderGlobal' | 'reset'
+      type:
+        | 'stop'
+        | 'retry'
+        | 'check'
+        | 'export'
+        | 'folder'
+        | 'orderCn'
+        | 'orderGlobal'
+        | 'shop'
+        | 'reset'
     }
 export type Panel = {
   custom: (action: CustomAction) => void

@@ -347,7 +347,26 @@ const flows = {
     await page.locator('.block').nth(3).waitFor()
     await click('19 个元件').catch(() => page.getByRole('button', { name: /个元件$/ }).click())
     await page.locator('.bom').waitFor()
+    await page.getByRole('button', { name: /^J2 / }).click()
+    await text('立创编号')
+    await t.both('custom-part')
     await click('收起清单')
+
+    // 成本：自己焊和工厂贴片分开算，点了才打开商城。
+    await page.getByRole('button', { name: /^大概 ¥/ }).click()
+    await text('合计')
+    const hand = (await custom()).cost
+    assert.equal(hand.assembly, 0)
+    await t.both('custom-cost')
+    await click('工厂贴片')
+    await until((c) => c.cost.make === 'factory' && c.cost.assembly > 0, '没有改算贴片费')
+    await click('自己焊')
+    assert.equal(await get('XINDONG_FAKE_EXTERNAL'), '', '没点就打开了商城')
+    await click('到立创商城看准确价格')
+    await until((c) => /下单页/.test(c.message), '没有打开立创商城')
+    assert.match(await get('XINDONG_FAKE_EXTERNAL'), /szlcsc\.com/)
+    await env({ XINDONG_FAKE_EXTERNAL: '' })
+    await click('收起价格')
     await click('看电路板')
 
     // 用户在嘉立创里拖了元件，面板跟着动，检查作废。
@@ -369,6 +388,16 @@ const flows = {
     await click('打开下单网页')
     await until((c) => c.ordered === 'global', '没有打开下单网页')
     assert.match(await get('XINDONG_FAKE_EXTERNAL'), /^https:\/\/cart\.jlcpcb\.com/)
+
+    // 点一下换成另一种接口，另建工程重画，检查照样要过。
+    await page.getByRole('button', { name: /个元件$/ }).click()
+    await page.getByRole('button', { name: /^J1 / }).click()
+    const old = (await custom()).plan.parts.find((p) => p.ref === 'J1')
+    await page.getByRole('button', { name: `J1 换成 ${old.options[0].lcsc}` }).click()
+    await until((c) => c.status === 'running', '没有开始换')
+    await until((c) => c.status === 'done', '没有换完')
+    assert.equal((await custom()).plan.parts.find((p) => p.ref === 'J1').lcsc, old.options[0].lcsc)
+    assert.match((await custom()).changes, /换料 J1/)
 
     // 说一句就能改，改完重新检查。旧的那版留在原来的工程里。
     await env({ XINDONG_FAKE_CHANGE: '供电改成 12V', XINDONG_FAKE_SAY: '可以，稳压要换一下。' })

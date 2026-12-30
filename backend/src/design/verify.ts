@@ -21,7 +21,7 @@ function resistance(d:Device) {
   return Number(m[1]+(m[3]?'.'+m[3]:''))*(m[2]==='M'?1e6:m[2]==='m'?0.001:/k/i.test(m[2]!)?1000:1)
 }
 
-function polarity(p:Part) {
+export function polarity(p:Pick<Part,'device'>) {
   const named=(re:RegExp)=>p.device.pins.find(q=>re.test(q.name.trim()))?.number
   return {plus:named(/^(A|ANODE|POS|\+|正极|阳极)$/i),minus:named(/^(C|K|CATHODE|NEG|-|负极|阴极)$/i)}
 }

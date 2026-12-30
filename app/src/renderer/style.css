@@ -664,6 +664,94 @@ header > button[aria-pressed="true"] {
 }
 .bom li {
   display: grid;
+  align-content: start;
+}
+.bom li > button {
+  display: grid;
+  justify-content: start;
+  justify-items: start;
+  min-height: 0;
+  padding: 4px var(--s2);
+  margin-left: calc(-1 * var(--s2));
+  font-weight: 400;
+  line-height: 1.4;
+  text-align: left;
+  overflow-wrap: anywhere;
+  background: transparent;
+}
+.bom li > button:hover {
+  background: var(--raised);
+}
+.bom li.open {
+  grid-column: 1 / -1;
+}
+.detail {
+  display: grid;
+  gap: var(--s2);
+  padding: var(--s2) var(--s3);
+  background: var(--raised);
+  border-radius: var(--r2);
+}
+.option {
+  display: flex;
+  gap: var(--s2);
+  align-items: center;
+  justify-content: space-between;
+}
+.option span {
+  display: grid;
+}
+.option button {
+  flex: none;
+  background: var(--surface);
+}
+.wishes {
+  display: grid;
+  gap: 6px;
+}
+.wishes .toggle {
+  flex-wrap: nowrap;
+  padding-left: var(--s2);
+  align-items: center;
+}
+.wishes legend {
+  float: none;
+  display: contents;
+}
+.wishes .toggle button {
+  min-height: 34px;
+  padding: 0 4px;
+  font-size: 13px;
+}
+.costs {
+  display: grid;
+  gap: var(--s2);
+}
+.costs dl {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 2px var(--s3);
+}
+.costs dd {
+  margin: 0;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.costs ul {
+  display: grid;
+  gap: 4px;
+  padding: var(--s2) 0 0;
+  font-size: 13px;
+  list-style: none;
+}
+.costs li {
+  display: grid;
+  grid-template-columns: 1fr auto 64px;
+  gap: var(--s2);
+}
+.costs li > :last-child {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
 }
 .needs {
   display: grid;

@@ -39,6 +39,19 @@ return rows
 `
 // 核对过引脚和封装的常用件。库里有些条目没写参数，以这里的为准。
 export const known=new Map(shelf.map(p=>[p.lcsc,p]))
+type Known=typeof shelf[number]
+const sizeOf=(p:Known)=>p.use.match(/^0[68]0[35]/)?.[0]
+const twin=(p:Known)=>sizeOf(p)?shelf.find(q=>q!==p && q.kind===p.kind && q.name===p.name && sizeOf(q)):undefined
+// 同一阻值有大小两种封装时，只把用户选的那种给 AI 看。
+export const shelfFor=(size:string)=>shelf.filter(p=>!twin(p) || sizeOf(p)===size)
+// 功能相同、只是外形不同的几组，换的时候由 AI 重新接线。
+const swaps=[['C330432','C209779'],['C2480','C8678'],['C2146','C20526'],['C474881','C20079','C492401']]
+export function alternatives(lcsc:string):Known[] {
+  const p=known.get(lcsc)
+  if (!p) return []
+  const other=twin(p)
+  return other?[other]:swaps.find(g=>g.includes(lcsc))?.filter(id=>id!==lcsc).map(id=>known.get(id)!) ?? []
+}
 export const normalize=(s:string)=>s.trim().replace(/\s+/g,' ').toLowerCase()
 
 export async function search(eda:Eda,words:string[],signal?:AbortSignal) {

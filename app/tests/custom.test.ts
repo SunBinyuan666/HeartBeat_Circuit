@@ -94,6 +94,88 @@ test('说清楚就地改：另建工程，旧板原样留着', async () => {
   expect(board.snapshot().changes).toBeTruthy()
 }, 30000)
 
+test('开工前的选择交给引擎，成本跟着算；换谁来焊立刻重算，重开还在', async () => {
+  const given: unknown[] = []
+  const base = fakeCustom(env).engine.designBoard
+  const { board, until, store } = setup(
+    {},
+    {
+      engine: {
+        designBoard: ((t, o) => {
+          given.push(o.prefs)
+          return base(t, o)
+        }) as typeof base,
+      },
+    },
+  )
+  expect(board.snapshot().prefs).toEqual({ make: 'hand', size: '0805' })
+  board.act({ type: 'start', text, prefs: { make: 'factory', size: '0603' } })
+  await until((s) => s.cost !== null)
+  expect(board.snapshot().cost?.assembly).toBeNull()
+  await until((s) => s.status !== 'running')
+  expect(given).toEqual([{ make: 'factory', size: '0603' }])
+  board.act({ type: 'make', make: 'hand' })
+  expect(board.snapshot().cost).toMatchObject({ make: 'hand', assembly: 0 })
+  expect(store.load()?.prefs).toEqual({ make: 'hand', size: '0603' })
+  board.act({ type: 'make', make: '乱写' as 'hand' })
+  expect(board.snapshot().prefs.make).toBe('hand')
+}, 20000)
+
+test('换元件只换点到的那个，另建工程；表外的型号不收', async () => {
+  const { board, store, until } = setup()
+  board.act({ type: 'start', text })
+  await until((s) => s.status === 'done')
+  const old = store.load()?.projectId
+  const part = board.snapshot().plan?.parts.find((p) => p.ref === 'J1')
+  const to = part?.options[0]?.lcsc ?? ''
+  expect(to).toMatch(/^C\d+$/)
+  board.act({ type: 'swap', ref: 'J1', lcsc: 'C1' })
+  expect(board.busy()).toBe(false)
+  board.act({ type: 'swap', ref: 'J1', lcsc: to })
+  expect(board.busy()).toBe(true)
+  await until((s) => s.status === 'done')
+  const s = board.snapshot()
+  expect(s.plan?.parts.find((p) => p.ref === 'J1')?.lcsc).toBe(to)
+  expect(s.changes).toMatch(/^换料 J1（[^、]*）$/)
+  expect(s.checked).toBe(true)
+  expect(store.load()?.projectId).not.toBe(old)
+}, 30000)
+
+test('脚位对不上时请 AI 重新接线', async () => {
+  const asked: string[] = []
+  const base = fakeCustom(env).engine
+  const { board, until } = setup(
+    {},
+    {
+      engine: {
+        exchange: async () => undefined,
+        revise: ((d, t) => {
+          asked.push(t)
+          return base.designBoard(d.request, { onEvent: undefined } as never)
+        }) as typeof base.revise,
+      },
+    },
+  )
+  board.act({ type: 'start', text })
+  await until((s) => s.status === 'done')
+  const part = board.snapshot().plan?.parts.find((p) => p.ref === 'J1')
+  board.act({ type: 'swap', ref: 'J1', lcsc: part?.options[0]?.lcsc ?? '' })
+  await until((s) => s.status !== 'running')
+  expect(asked[0]).toMatch(/^把 J1 换成 C\d+.*其余都不变$/)
+}, 30000)
+
+test('点了才打开立创商城，没登录时说清楚怎么办', async () => {
+  const opened: string[] = []
+  const { board, until } = setup({}, { ports: { open: async (u: string) => void opened.push(u) } })
+  board.act({ type: 'shop' })
+  board.act({ type: 'start', text })
+  await until((s) => s.status === 'done')
+  expect(opened).toEqual([])
+  board.act({ type: 'shop' })
+  await until((s) => s.message.includes('下单页'))
+  expect(opened[0]).toContain('szlcsc.com')
+}, 20000)
+
 test('市电给出低压建议，没选 AI 和停下都说清楚', async () => {
   const mains = setup()
   mains.board.act({ type: 'start', text: '220V 台灯' })
