@@ -6,6 +6,7 @@ import {designBoard,exchange} from '../src/design/agent.ts'
 import {estimate,priceOf} from '../src/design/cost.ts'
 import {alternatives,shelfFor} from '../src/design/library.ts'
 import {planSchema} from '../src/design/prompts.ts'
+import {plain} from '../src/pcb/plate.ts'
 import type {BoardView} from '../src/pcb/types.ts'
 import {fake} from './n1-fake.ts'
 
@@ -36,20 +37,27 @@ test('自己买按整包算，工厂贴片按用量算',()=>{
 })
 
 test('查不到的价格写未知，不编数字，也不算进合计',()=>{
-  const c=estimate({parts:[part('R1','C25804'),part('U1','C1')]} as any,'hand',board(5000,[]))
+  const c=estimate({parts:[part('R1','C25804'),part('U1','C1')]} as any,'hand',board(120,[]))
   assert.equal(priceOf('C1',5),null)
   assert.deepEqual(c.unknown,['U1'])
   assert.equal(c.board,null)
   assert.equal(c.total,c.parts)
 })
 
+test('打板按选的工艺和数量算，元件跟着块数买',()=>{
+  const d={parts:[part('U1','C8734')]} as any
+  const one=estimate(d,'factory',board(50,[])),more=estimate(d,'factory',board(50,[]),{...plain,count:20,finish:'gold'})
+  assert.deepEqual([one.boards,one.rows[0]!.buy,more.boards,more.rows[0]!.buy],[5,5,20,20])
+  assert.ok(one.board!>15&&one.board!<30&&more.board!>150,JSON.stringify([one.board,more.board]))
+})
+
 test('工厂贴片另算开机、钢网、换料和焊点，没画板前写未知',()=>{
   const d={parts:[part('R1','C25804')]} as any
   assert.equal(estimate(d,'factory').assembly,null)
-  const smd=estimate(d,'factory',board(2000,[{hole:null},{hole:null}]))
-  const holes=estimate(d,'factory',board(2000,[{hole:null},{hole:40}]))
+  const smd=estimate(d,'factory',board(50,[{hole:null},{hole:null}]))
+  const holes=estimate(d,'factory',board(50,[{hole:null},{hole:40}]))
   assert.ok(smd.assembly!>60&&holes.assembly!>smd.assembly!)
-  assert.equal(estimate(d,'hand',board(2000,[])).assembly,0)
+  assert.equal(estimate(d,'hand',board(50,[])).assembly,0)
   assert.equal(smd.total,Math.round((smd.parts+smd.board!+smd.assembly!)*100)/100)
 })
 

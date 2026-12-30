@@ -17,6 +17,7 @@ import {
 } from './pcb'
 import { PrintForm } from './print'
 import { PartSymbol, type SymbolName } from './symbols'
+import { Toggle } from './toggle'
 import { Bubble } from './xiaoxin'
 
 type Plan = NonNullable<CustomState['plan']>
@@ -214,29 +215,6 @@ const money = (v: number) => `¥${v.toFixed(2)}`
 const makers = { hand: '自己焊', factory: '工厂贴片' }
 const sizes = { '0805': '好焊（0805）', '0603': '小巧（0603）' }
 
-function Toggle<T extends string>({
-  title,
-  names,
-  value,
-  set,
-}: {
-  title: string
-  names: Record<T, string>
-  value: T
-  set: (value: T) => void
-}) {
-  return (
-    <fieldset className="toggle" aria-label={title}>
-      <legend>{title}</legend>
-      {(Object.keys(names) as T[]).map((k) => (
-        <button key={k} type="button" aria-pressed={k === value} onClick={() => set(k)}>
-          {names[k]}
-        </button>
-      ))}
-    </fieldset>
-  )
-}
-
 // 点开一个元件，看它是什么、为什么选它，也能换。
 function Parts({ plan, swap }: { plan: Plan; swap: (ref: string, lcsc: string) => void }) {
   const [open, setOpen] = useState<string>()
@@ -338,7 +316,7 @@ function Costs({
         {cost.at} 查的参考价，不含运费和税
         {cost.make === 'hand' ? '，小元件按最少一包算' : ''}。
         {cost.global > 0 && `有 ${cost.global} 种是立创国际站的价格，通常比国内贵。`}
-        打板{cost.make === 'factory' && '和贴片'}按嘉立创国际站的起步价算，国内站可能更便宜。
+        打板{cost.make === 'factory' && '和贴片'}按嘉立创国际站的价格算，国内站可能更便宜。
       </small>
       <details>
         <summary>每种元件多少钱</summary>
@@ -588,6 +566,7 @@ export function Design({
                 marks={markIssues(c.issues)}
                 layer={layer}
                 print={c.print}
+                color={c.files ? c.plate.color : undefined}
               />
             ) : plan && block && c.nets.length ? (
               <motion.div
@@ -655,7 +634,16 @@ export function Design({
                 </Bubble>
               )}
               {c.issues.length > 0 && <Issues issues={c.issues} disabled />}
-              {c.files && <Order pcb={c} review={review} solder={solder} />}
+              {c.files && (
+                <Order
+                  pcb={c}
+                  review={review}
+                  solder={solder}
+                  plate={c.plate}
+                  setPlate={(plate) => act({ type: 'plate', plate })}
+                  smt={c.prefs.make === 'factory'}
+                />
+              )}
               {plan && !running && (
                 <div className="links">
                   {next && (

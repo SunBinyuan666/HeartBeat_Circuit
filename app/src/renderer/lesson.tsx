@@ -3,6 +3,7 @@ import { type ReactNode, useEffect, useRef, useState } from 'react'
 import content from '../../../backend/content/lesson1.json'
 import type { Command } from '../../../backend/src/lesson/protocol.ts'
 import type { Goal } from '../../../backend/src/lesson/sketch.ts'
+import { plain } from '../../../backend/src/pcb/plate.ts'
 import type { DemoAction, PcbAction, State } from '../shared/types'
 import { Badge, Completion, useCelebration } from './badges'
 import { Board, findMarks } from './board'
@@ -267,6 +268,7 @@ export function Lesson({
   const [layer, setLayer] = useState<Layer>('both')
   const [told, setTold] = useState<string>()
   const [buy, setBuy] = useState<Buy>()
+  const [plate, setPlate] = useState(plain)
   const making = busy?.kind === 'pcb' || asking?.kind === 'pcb' || asking?.kind === 'store'
   const begun =
     !!pcb &&
@@ -641,7 +643,7 @@ export function Lesson({
       speech = ordered
         ? orderTexts.buy[ordered].opened
         : pcb.message || (files ? orderTexts.ready : text.speech)
-      body = <Order pcb={pcb} />
+      body = <Order pcb={pcb} plate={plate} setPlate={setPlate} />
       actions = (
         <>
           {pcbUndo}
@@ -963,6 +965,7 @@ export function Lesson({
               active={working?.refs}
               marks={markIssues(pcb.issues)}
               layer={layer}
+              color={pcbStep === 'order' && pcb.files ? plate.color : undefined}
               locate={locked ? undefined : (ref) => window.panel.locate(`pcb:${ref}`)}
             />
           ) : (

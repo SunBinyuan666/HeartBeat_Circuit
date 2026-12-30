@@ -1,7 +1,8 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import content from '../../../backend/content/lesson1-pcb.json'
-import type { BoardView, PcbState, PcbStep, PrintView } from '../shared/types'
+import type { BoardView, PcbState, PcbStep, Plate, PrintView } from '../shared/types'
 import { Icon } from './icons'
+import { Checklist, PlateForm } from './plate'
 import { Prints } from './print'
 
 export const { steps: pcbTexts, groups: pcbGroups } = content
@@ -146,6 +147,7 @@ export function PcbBoard({
   marks,
   layer = 'both',
   print,
+  color,
   locate,
 }: {
   board: BoardView
@@ -154,6 +156,8 @@ export function PcbBoard({
   marks?: Map<string, number>
   layer?: Layer
   print?: { view: PrintView | null; draft: boolean } | null
+  // 下单前按选的颜色显示。
+  color?: Plate['color']
   locate?: (ref: string) => void
 }) {
   const mask = useId()
@@ -189,6 +193,7 @@ export function PcbBoard({
   return (
     <svg
       className={`pcb show-${layer}`}
+      data-color={color}
       viewBox={`0 0 ${view.w} ${view.h}`}
       role="img"
       aria-label={`你的电路板，${board.parts.length} 个元件，${board.rats.length ? `还有 ${board.rats.length} 处没连` : '全部连好了'}`}
@@ -672,10 +677,16 @@ export function Order({
   pcb,
   review = content.review,
   solder = content.solder,
+  plate,
+  setPlate,
+  smt,
 }: {
   pcb: Pick<PcbState, 'files' | 'board' | 'ordered'>
   review?: string[]
   solder?: string
+  plate: Plate
+  setPlate: (plate: Plate) => void
+  smt?: boolean
 }) {
   const { files, board, ordered } = pcb
   return (
@@ -705,19 +716,9 @@ export function Order({
       )}
       {files && (
         <>
-          <section className="fill">
-            <h2>下单网页上这样填</h2>
-            <dl>
-              <dt>尺寸</dt>
-              <dd>{board ? `${board.width.toFixed(1)} × ${board.height.toFixed(1)} mm` : '还没读到'}</dd>
-              <dt>层数</dt>
-              <dd>2 层</dd>
-              <dt>板厚</dt>
-              <dd>1.6 mm</dd>
-              <dt>数量</dt>
-              <dd>5 片</dd>
-            </dl>
-          </section>
+          {ordered && <Checklist key={ordered} plate={plate} board={board} to={ordered} smt={smt} />}
+          {ordered && content.buy[ordered].tip && <small>{content.buy[ordered].tip}</small>}
+          <PlateForm plate={plate} set={setPlate} />
           <details>
             <summary>下单前再看一遍</summary>
             <ol>
@@ -726,7 +727,6 @@ export function Order({
               ))}
             </ol>
           </details>
-          {ordered && content.buy[ordered].tip && <small>{content.buy[ordered].tip}</small>}
           <small>{solder}</small>
         </>
       )}

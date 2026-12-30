@@ -1633,6 +1633,20 @@ main:not([data-motion="full"]) .packet:nth-of-type(3) {
   --board: color-mix(in srgb, var(--ok) 10%, var(--surface));
   --hole: var(--surface);
 }
+.pcb[data-color] .pour > rect {
+  fill: var(--ink);
+  opacity: 0.1;
+}
+/* 下单前按选的颜色显示，字跟着换成看得清的一种 */
+.pcb[data-color] {
+  --board: var(--mask);
+  --ink: #fff;
+  --muted: #dfe5e1;
+}
+.pcb:is([data-color="white"], [data-color="yellow"]) {
+  --ink: #1b211e;
+  --muted: #47504b;
+}
 .pcb :is(.substrate, .shell, .hole, .rat) {
   vector-effect: non-scaling-stroke;
 }
@@ -1967,6 +1981,111 @@ main:not([data-motion="off"]) .pcb {
 .ready .icon {
   color: var(--ok);
 }
+.plate {
+  padding: var(--s2) var(--s3);
+  background: var(--raised);
+  border-radius: var(--r2);
+}
+.order .plate summary {
+  display: grid;
+  min-height: 0;
+  line-height: inherit;
+}
+.plate summary strong {
+  color: var(--ink);
+}
+.plate summary::after {
+  content: "想改就点开";
+  font-size: 12px;
+  color: var(--muted);
+}
+.plate[open] summary::after {
+  content: "点一下收起";
+}
+.plate fieldset {
+  margin-top: var(--s2);
+  background: var(--surface);
+}
+.plate > small {
+  display: block;
+  padding: var(--s1) var(--s2) 0;
+}
+.swatches {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: var(--s1);
+  padding: 2px var(--s2) var(--s2);
+  border-radius: var(--r2);
+}
+.swatches legend {
+  float: left;
+  grid-column: 1 / -1;
+  font-size: 13px;
+}
+.swatches button,
+.swatches button:hover {
+  min-width: 0;
+  min-height: 32px;
+  padding: 0;
+  background: var(--mask);
+  border: 1px solid var(--line);
+}
+.swatches button[aria-pressed="true"] {
+  outline: 2px solid var(--copper);
+  outline-offset: 1px;
+}
+[data-color="green"] {
+  --mask: #1f6b45;
+}
+[data-color="blue"] {
+  --mask: #1f4f9c;
+}
+[data-color="red"] {
+  --mask: #a3282b;
+}
+[data-color="black"] {
+  --mask: #22262a;
+}
+[data-color="white"] {
+  --mask: #f1f2ee;
+}
+[data-color="yellow"] {
+  --mask: #d9ae22;
+}
+[data-color="purple"] {
+  --mask: #5b2f86;
+}
+.fill ul {
+  margin: var(--s1) 0;
+}
+.fill h2 {
+  display: flex;
+  justify-content: space-between;
+}
+.order .fill li {
+  display: block;
+  border-bottom: 1px solid var(--line);
+}
+.fill label {
+  display: grid;
+  grid-template-columns: 20px 1fr auto;
+  gap: var(--s2);
+  align-items: center;
+  min-height: 34px;
+  cursor: pointer;
+}
+.fill label input {
+  width: 16px;
+  min-height: 16px;
+  margin: 0;
+  accent-color: var(--copper);
+}
+.fill label small {
+  margin-left: var(--s1);
+}
+.fill label:has(:checked) > :not(input) {
+  opacity: 0.5;
+}
 .fill {
   padding: var(--s2) var(--s3);
   background: var(--raised);
@@ -1974,9 +2093,6 @@ main:not([data-motion="off"]) .pcb {
 }
 .fill h2 {
   font-size: 13px;
-}
-.fill dl {
-  grid-template-columns: auto 1fr auto auto;
 }
 .order ol {
   padding-left: 1.4em;

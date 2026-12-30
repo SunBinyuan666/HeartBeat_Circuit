@@ -20,6 +20,7 @@ import { answer, type Story, tell } from '../../../backend/src/design/talk.ts'
 import { boardView, type RawBoard, same } from '../../../backend/src/pcb/board.ts'
 import { drcIssues } from '../../../backend/src/pcb/check.ts'
 import { orderUrl, produce, quote, verifyFiles } from '../../../backend/src/pcb/files.ts'
+import { isPlate, type Plate, plain } from '../../../backend/src/pcb/plate.ts'
 import type { Execute } from '../../../backend/src/pcb/scripts.ts'
 import type { CustomAction, CustomStage, CustomState } from '../shared/types'
 
@@ -44,6 +45,7 @@ type Saved = {
   hashes: string[]
   // 旧版存下的没有这一项，那时小电阻电容都用 0603。
   prefs?: Prefs
+  plate?: Plate
   // 印在板上的字和图案，ids 是它们在嘉立创里的编号，先字后图。
   print?: { wish: Wish; print: Print; ids: string[] }
 }
@@ -118,6 +120,7 @@ export function customBoard(
   let talking: AbortController | null = null
   let serial = 0
   let prefs: Prefs = saved?.prefs ?? { make: 'hand', size: '0805' }
+  let plate = isPlate(saved?.plate) ? saved.plate : plain
   let state: CustomState = blank()
   if (saved) {
     show(saved.design)
@@ -138,6 +141,7 @@ export function customBoard(
       nets: [],
       doubts: [],
       prefs,
+      plate,
       cost: null,
       story: {},
       focus: { block: null, refs: [] },
@@ -166,7 +170,7 @@ export function customBoard(
       parts: d.parts.map(({ ref, kind, role, why, spec, device }) => {
         const { lcsc, name, footprint } = device
         const use = known.get(lcsc)
-        const count = d.parts.filter((p) => p.device.lcsc === lcsc).length * 5
+        const count = d.parts.filter((p) => p.device.lcsc === lcsc).length * plate.count
         return {
           ref,
           kind,
@@ -196,7 +200,7 @@ export function customBoard(
     state.doubts = d.doubts
   }
   function price(d: Design) {
-    state.cost = estimate(d, prefs.make, state.board)
+    state.cost = estimate(d, prefs.make, state.board, plate)
   }
   function see(next: RawBoard) {
     raw = next
@@ -271,6 +275,7 @@ export function customBoard(
         story: {},
         hashes: [],
         prefs: wish,
+        plate,
       }
       saved = settled = mine
       show(design)
@@ -678,6 +683,17 @@ export function customBoard(
           show(saved.design)
           update()
           return
+        case 'plate': {
+          if (job || !saved || !isPlate(action.plate)) return
+          const { color, finish, via, thickness, count } = action.plate
+          plate = { color, finish, via, thickness, count }
+          saved.plate = plate
+          persist()
+          state.plate = plate
+          show(saved.design)
+          update()
+          return
+        }
         case 'print': {
           if (job || !saved || !raw) return
           if (action.step === 'cancel') {

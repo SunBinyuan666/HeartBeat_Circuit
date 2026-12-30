@@ -2,6 +2,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, test } from 'vitest'
 import content from '../../backend/content/lesson1-pcb.json'
 import { initial, view } from '../../backend/src/lesson/engine.ts'
+import { plain } from '../../backend/src/pcb/plate.ts'
 import fixture from '../../backend/tests/fixtures/blink-circuit.json'
 import { controller } from '../src/main/lesson'
 import { Lesson } from '../src/renderer/lesson'
@@ -150,12 +151,24 @@ test('打开时已有的铜线直接显示，不播放动画', () => {
 })
 
 test('下单页写明尺寸、文件、缺编号的元件和要自己焊的下载口', () => {
-  const html = renderToStaticMarkup(<Order pcb={ready} />)
+  const order = (pcb: Partial<typeof ready>, plate = plain, smt = false) =>
+    renderToStaticMarkup(
+      <Order pcb={{ ...ready, ...pcb }} plate={plate} setPlate={() => {}} smt={smt} />,
+    )
+  const html = order({})
   expect(html).toContain('D1 没有立创编号')
-  expect(html).toContain('30.0 × 20.0 mm')
+  expect(html).toContain('绿色，1.6 mm，无铅喷锡，盖油，5 块')
+  expect(html).not.toContain('照着点')
   expect(html).toContain('J2 是插件')
   for (const name of Object.keys(content.files)) expect(html).toContain(name)
-  expect(renderToStaticMarkup(<Order pcb={{ ...ready, files: null }} />)).not.toContain('30.0')
+  expect(order({ files: null })).not.toContain('板子做成什么样')
+  // 打开哪个网页就用哪个网页的叫法。
+  const cn = order({ ordered: 'cn' }, { ...plain, color: 'black' })
+  for (const word of ['3.00 × 2.00 CM', '哑黑色', '过孔盖油', '无铅喷锡', '0/10'])
+    expect(cn).toContain(word)
+  const global = order({ ordered: 'global' }, { ...plain, finish: 'gold' }, true)
+  for (const word of ['30.0 * 20.0 mm', 'Tented', 'ENIG', 'PCB Assembly', '打开'])
+    expect(global).toContain(word)
 })
 
 test('国内和海外两条路一样重，确认页说清谁上传、谁付款', () => {

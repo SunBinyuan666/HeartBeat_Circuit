@@ -6,11 +6,12 @@ import type { Design } from '../../../backend/src/design/model.ts'
 import type { Picture, PrintView, Wish } from '../../../backend/src/design/print.ts'
 import type { Story } from '../../../backend/src/design/talk.ts'
 import type { Command } from '../../../backend/src/lesson/protocol.ts'
+import type { Plate } from '../../../backend/src/pcb/plate.ts'
 import type { BoardView, PcbAction, PcbIssue, PcbState } from '../../../backend/src/pcb/types.ts'
 import type { controller } from '../main/lesson'
 
 export * from '../../../backend/src/pcb/types.ts'
-export type { Cost, Picture, Prefs, PrintView, Wish }
+export type { Cost, Picture, Plate, Prefs, PrintView, Wish }
 
 export type EdaStatus =
   | { kind: 'disconnected'; reason: 'not_running' | 'not_installed' | 'version' | 'error' }
@@ -91,6 +92,8 @@ export type CustomState = {
   } | null
   prefs: Prefs
   cost: Cost | null
+  // 板子做成什么样：颜色、板厚、表面、过孔、数量。
+  plate: Plate
   nets: (Pick<Design['nets'][number], 'name' | 'kind' | 'voltage'> & { refs: string[] })[]
   doubts: string[]
   story: Story
@@ -119,6 +122,7 @@ export type CustomAction =
   | { type: 'say'; text: string }
   | { type: 'swap'; ref: string; lcsc: string }
   | { type: 'make'; make: Prefs['make'] }
+  | { type: 'plate'; plate: Plate }
   | { type: 'print'; step: 'preview' | 'put'; wish: Wish }
   | { type: 'print'; step: 'cancel' | 'wipe' }
   | {

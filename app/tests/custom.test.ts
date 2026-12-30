@@ -282,6 +282,26 @@ test('改板子后重新印字半路出错，不能说检查通过', async () =>
   expect(board.snapshot().message).toMatch(/没有回应.*重新检查/)
 }, 20000)
 
+test('选板子做成什么样，成本跟着算，文件不用重做，重开还在', async () => {
+  const { board, until, store, ports, engine } = setup()
+  board.act({ type: 'start', text })
+  await until((s) => s.status === 'done')
+  board.act({ type: 'export' })
+  await until((s) => !!s.files)
+  const { plate, cost } = board.snapshot()
+  expect(plate).toEqual({ color: 'green', finish: 'hasl', via: 'tent', thickness: '1.6', count: 5 })
+  board.act({ type: 'plate', plate: { ...plate, color: 'blue', finish: 'gold', count: 20 } })
+  const now = board.snapshot()
+  expect(now).toMatchObject({ checked: true, plate: { color: 'blue', count: 20 }, cost: { boards: 20 } })
+  expect(now.files).not.toBeNull()
+  expect(now.cost?.board).toBeGreaterThan((cost?.board ?? 0) * 3)
+  expect(now.cost?.parts).toBeGreaterThan(cost?.parts ?? 0)
+  board.act({ type: 'plate', plate: { ...plate, count: 7 } as never })
+  board.act({ type: 'plate', plate: null as never })
+  expect(board.snapshot().plate.count).toBe(20)
+  expect(customBoard(store, ports, () => {}, engine).snapshot().plate).toMatchObject({ finish: 'gold' })
+}, 20000)
+
 test('坏图片和印不了的字不动板子', async () => {
   const { board, until } = setup()
   board.act({ type: 'start', text })

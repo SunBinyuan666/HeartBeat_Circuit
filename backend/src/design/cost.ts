@@ -1,4 +1,5 @@
 import prices from '../../content/prices.json' with {type:'json'}
+import {plain,plateCost,type Plate} from '../pcb/plate.ts'
 import type {BoardView} from '../pcb/types.ts'
 import type {Design} from './model.ts'
 import {known} from './library.ts'
@@ -15,8 +16,8 @@ export type Cost={
   board:number|null;assembly:number|null;total:number
 }
 const list=prices.parts as Record<string,Price>
-// 打板和贴片是嘉立创国际站公开的起步价（美元，2026-12-30 查），汇率取同一天商城页面上的。运费和税不算。
-const rate=6.66,fab=2
+// 打板和贴片是嘉立创国际站公开的价格（美元，2026-12-30 查），汇率取同一天商城页面上的。运费和税不算。
+const rate=6.66
 const smt={setup:8.18,stencil:1.53,feeder:3.07,joint:0.0016,hand:3.58,handJoint:0.0164}
 const cents=(v:number)=>Math.round(v*100)/100
 
@@ -31,7 +32,8 @@ export function priceOf(lcsc:string,count:number,make:Prefs['make']='hand') {
   return p?cents(buy(p,count,make).cost):null
 }
 
-export function estimate(d:Design,make:Prefs['make'],board?:BoardView|null,boards=5):Cost {
+export function estimate(d:Design,make:Prefs['make'],board?:BoardView|null,plate:Plate=plain):Cost {
+  const boards=plate.count
   const groups=Map.groupBy(d.parts,p=>p.device.lcsc)
   const rows=[...groups].map(([lcsc,parts])=>{
     const p=list[lcsc],count=parts.length*boards,own=known.get(lcsc)
@@ -39,7 +41,6 @@ export function estimate(d:Design,make:Prefs['make'],board?:BoardView|null,board
     return {lcsc,name:own?.name ?? parts[0]!.device.name,package:p?.footprint ?? parts[0]!.device.footprint,
       refs:parts.map(p=>p.ref),buy:amount,cost:cost===null?null:cents(cost)}
   })
-  const small=board && Math.max(board.width,board.height)<=100/0.0254
   let assembly:number|null=make==='hand'?0:null
   if (make==='factory' && board) {
     const pads=board.parts.flatMap(p=>p.pads),through=pads.filter(q=>q.hole!=null).length
@@ -49,7 +50,7 @@ export function estimate(d:Design,make:Prefs['make'],board?:BoardView|null,board
     assembly=cents(rate*(smt.setup+smt.stencil+special*smt.feeder+(pads.length-through)*boards*smt.joint
       +(through?smt.hand+through*boards*smt.handJoint:0)))
   }
-  const parts=cents(rows.reduce((s,r)=>s+(r.cost??0),0)),plate=small?cents(fab*rate):null
+  const parts=cents(rows.reduce((s,r)=>s+(r.cost??0),0)),made=board?plateCost(plate,board.width,board.height):null,fab=made===null?null:cents(made*rate)
   return {at:prices.at,boards,make,rows,parts,global:rows.filter(r=>list[r.lcsc]?.from==='global').length,unknown:rows.filter(r=>r.cost===null).flatMap(r=>r.refs),
-    board:plate,assembly,total:cents(parts+(plate??0)+(assembly??0))}
+    board:fab,assembly,total:cents(parts+(fab??0)+(assembly??0))}
 }
