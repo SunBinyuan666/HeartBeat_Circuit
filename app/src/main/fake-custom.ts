@@ -129,6 +129,7 @@ export function fakeCustom(env: NodeJS.ProcessEnv): {
       raw.holes = op.holes.map((h, i) => ({ ...h, id: String(i) }))
     }
     if (op.kind === 'place') for (const m of op.moves) place(m.id, m.x, m.y, m.rotation, m.label)
+    if (op.kind === 'undo') raw = structuredClone(op.target)
     if (op.kind === 'route') {
       if (env.XINDONG_FAKE_PCB_ROUTE_FAIL === '1') return { raw }
       raw.tracks = links().map((t, i) => ({ ...t, id: `t${i}`, layer: 1, width: 15 }))

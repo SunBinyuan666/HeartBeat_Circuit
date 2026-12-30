@@ -20,7 +20,7 @@ export type RawBoard = {
   outlines:(Item & {points:Point[]})[]
   holes:(Item & BoardView['holes'][number])[]
   tracks:(Item & BoardView['tracks'][number])[]
-  vias:(Item & BoardView['vias'][number])[]
+  vias:(Item & BoardView['vias'][number] & {d?:number})[]
   pours:(Item & BoardView['pours'][number])[]
   rats:BoardView['rats']
   extra:Item[]

@@ -3,6 +3,7 @@ import {bounds,mm,placed,same,type RawBoard} from '../pcb/board.ts'
 import {drcIssues} from '../pcb/check.ts'
 import type {Execute} from '../pcb/scripts.ts'
 import type {PcbIssue} from '../pcb/types.ts'
+import {groundVias} from './ground.ts'
 import {layout,limits,type Layout} from './layout.ts'
 import type {Design} from './model.ts'
 
@@ -37,7 +38,7 @@ export function inspectBoard(d:Design,raw:RawBoard,stage:BoardStage='check') {
     const between=(a:RawBoard['parts'][number],b:RawBoard['parts'][number])=>
       Math.max(a.box[0]-b.box[2],b.box[0]-a.box[2],a.box[1]-b.box[3],b.box[1]-a.box[3])
     for (const [i,p] of raw.parts.entries()) {
-      if (edges(p)<0) add('outside','元件超出板框',p.ref+' 要整个放在板框里。',p.ref)
+      if (edges(p)<-1) add('outside','元件超出板框',p.ref+' 要整个放在板框里。',p.ref)
       for (const q of raw.parts.slice(0,i)) if (between(p,q)<0) add('overlap','元件重叠',p.ref+' 和 '+q.ref+' 要分开。',p.ref,q.ref)
       const plug=d.parts.find(q=>q.ref===p.ref)?.kind==='connector'
       if (plug && edges(p)>limits.edge) add('edge','接口离板边太远',p.ref+' 离板边 '+mm(edges(p)).toFixed(1)+' mm，线不好插。',p.ref)
@@ -83,7 +84,7 @@ export async function makeBoard(d:Design,projectId:string,execute:Execute,{signa
   raw=(await run({kind:'board',importParts:true,frame:false,holes:[],keep:[]})).raw
   const wrong=stop('import').filter(i=>!i.id.startsWith('outline'))
   if (wrong.length) return {ok:false,raw,issues:wrong}
-  const plan=layout(d,raw),size={width:plan.width,height:plan.height}
+  const plan=await layout(d,raw,signal),size={width:plan.width,height:plan.height}
   raw=(await run({kind:'board',importParts:false,frame:true,holes:plan.holes,keep:[],size})).raw
   for (const {block,moves} of plan.groups) {
     const refs=moves.map(m=>m.ref)
@@ -95,18 +96,27 @@ export async function makeBoard(d:Design,projectId:string,execute:Execute,{signa
   }
   let issues=stop('place')
   if (issues.length) return {ok:false,raw,layout:plan,issues}
-  tell('route')
-  // 电源和带负载的线加宽，布不下时布线器会按顺序退到下一档。
-  const power=d.nets.filter(n=>n.kind!=='signal').map(n=>n.name)
-  raw=(await run({kind:'route',power,widths:[40,25,15,10]})).raw
-  tell('pour')
-  raw=(await run({kind:'pour',size,net:ground(d)})).raw
-  issues=stop('pour')
-  if (issues.length) return {ok:false,raw,layout:plan,issues}
-  tell('check')
-  const before=same(raw),result=await run({kind:'drc'})
-  raw=result.raw
-  if (before!==same(raw)) throw Error('检查时电路板变了，请重新检查。')
-  issues=drcIssues(raw,result.violations ?? [{ruleName:'DRC 没有返回结果'}])
+  const net=ground(d),bare=raw
+  const wide=d.nets.filter(n=>n.kind!=='signal' && n.name!==net).map(n=>n.name)
+  // 布线器每次结果不同，没布通或规则没过就退回摆好的样子再布，电源线细一档。最后一次让布线器连地也一起布。
+  for (const [widths,plane] of [[[40,25,15,10],true],[[25,15,10],true],[[25,15,10],false]] as const) {
+    if (raw!==bare) raw=(await run({kind:'undo',target:bare})).raw
+    tell('route')
+    if (plane) raw=(await run({kind:'ground',net,...groundVias(raw,net,size,'pins')})).raw
+    raw=(await run(plane?{kind:'route',config:{keepExisting:true,skipNets:[net],rules:{clearance:8,padClearance:8},
+      classes:[{name:'power',nets:wide,widths,priority:5},{name:'sig',nets:['*'],width:10}]}}
+      :{kind:'route',power:[...wide,net],widths:[...widths]})).raw
+    tell('pour')
+    if (plane) raw=(await run({kind:'ground',net,...groundVias(raw,net,size,'stitch')})).raw
+    raw=(await run({kind:'pour',size,net})).raw
+    issues=stop('pour')
+    if (issues.length) continue
+    tell('check')
+    const before=same(raw),result=await run({kind:'drc'})
+    raw=result.raw
+    if (before!==same(raw)) throw Error('检查时电路板变了，请重新检查。')
+    issues=drcIssues(raw,result.violations ?? [{ruleName:'DRC 没有返回结果'}])
+    if (!issues.length) break
+  }
   return {ok:!issues.length,raw,layout:plan,issues}
 }

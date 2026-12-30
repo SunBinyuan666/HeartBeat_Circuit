@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {inspectBoard,makeBoard,type BoardEvent} from '../src/design/board.ts'
+import {groundVias} from '../src/design/ground.ts'
 import {layout} from '../src/design/layout.ts'
 import {designSchema,type Design} from '../src/design/model.ts'
 import {rotate,silk,type RawBoard} from '../src/pcb/board.ts'
@@ -24,8 +25,8 @@ function imported(d:Design):RawBoard {
   return {...board(),parts:structuredClone(light.parts).map(p=>({...p,id:'id-'+p.ref,rot:0,layer:1,box:p.box as [number,number,number,number],
     pads:p.pads.map(q=>({...q,net:net.get(p.ref+'.'+q.number) ?? null}))}))}
 }
-function fake(d:Design,{raw=board(),rats=false}={}) {
-  const ops:string[]=[]
+function fake(d:Design,{raw=board(),rats=0}={}) {
+  const ops:string[]=[],widths:unknown[]=[]
   const execute:Execute=async(_,op,before)=>{
     ops.push(op.kind)
     if (before) assert.deepEqual(before,raw)
@@ -45,13 +46,22 @@ function fake(d:Design,{raw=board(),rats=false}={}) {
         box:[Math.min(a.x,b.x),Math.min(a.y,b.y),Math.max(a.x,b.x),Math.max(a.y,b.y)]})
     }
     if (op.kind==='route') {
-      assert.deepEqual(op.power,['VCC','GND','LAMP_NEG'])
-      if (rats) raw.rats=[{net:'CTRL',x1:0,y1:0,x2:1,y2:1}]
+      // 正常时布线器跳过地，最后一次才让它连地一起布。
+      const {skipNets,classes}=(op.config ?? {}) as {skipNets?:string[];classes?:{nets:string[];widths:number[]}[]}
+      if (op.config) assert.deepEqual([skipNets,classes![0]!.nets],[['GND'],['VCC','LAMP_NEG']])
+      else assert.deepEqual(op.power,['VCC','LAMP_NEG','GND'])
+      widths.push([op.config?'plane':'all',(classes?.[0]!.widths ?? op.widths)![0]])
+      if (rats-->0) raw.rats=[{net:'CTRL',x1:0,y1:0,x2:1,y2:1}]
+    }
+    if (op.kind==='undo') raw=structuredClone(op.target)
+    if (op.kind==='ground') {
+      raw.vias.push(...op.vias.map((v,i)=>({...v,id:'v'+raw.vias.length+i,net:op.net})))
+      raw.tracks.push(...op.stubs.map((t,i)=>({...t,layer:t.layer as 1|2,id:'t'+raw.tracks.length+i,net:op.net})))
     }
     if (op.kind==='pour') raw.pours=[1,2].map(layer=>({id:'p'+layer,net:op.net!,layer:layer as 1|2}))
     return {raw,...(op.kind==='drc'?{violations:[]}:{})}
   }
-  return {execute,ops,raw:()=>raw}
+  return {execute,ops,widths,raw:()=>raw}
 }
 
 test('按用途摆：不重叠不出界，接口和光敏靠边，去耦贴芯片，光敏避开灯，结果可重复',async()=>{
@@ -59,10 +69,10 @@ test('按用途摆：不重叠不出界，接口和光敏靠边，去耦贴芯�
   const r=await makeBoard(d,'p',execute,{onEvent:e=>events.push(e),pause:0})
   assert.deepEqual(r.issues,[])
   assert.equal(r.ok,true)
-  assert.deepEqual(ops,['read','board','board','place','place','place','place','route','pour','drc'])
+  assert.deepEqual(ops,['read','board','board','place','place','place','place','ground','route','ground','pour','drc'])
   assert.deepEqual([...new Set(events.flatMap(e=>e.block ?? []))],Object.keys(blocks))
   assert.ok(r.layout!.width<=2600 && r.layout!.height<=2000,'板子不能太大')
-  assert.deepEqual(layout(d,imported(d)),layout(d,imported(d)))
+  assert.deepEqual(await layout(d,imported(d)),await layout(d,imported(d)))
   const moves=r.layout!.groups.flatMap(g=>g.moves)
   assert.equal(new Set(moves.map(m=>m.label.x+','+m.label.y)).size,moves.length)
   // 接线端子的一排脚要顺着它靠的那条板边。
@@ -72,13 +82,13 @@ test('按用途摆：不重叠不出界，接口和光敏靠边，去耦贴芯�
     assert.equal(Math.abs(a.y-b.y)>Math.abs(a.x-b.x),side,ref)
   }
 })
-test('接口多、又都想靠近同一个元件时，每个接口仍然贴着板边',()=>{
+test('接口多、又都想靠近同一个元件时，每个接口仍然贴着板边',async()=>{
   const d=design()
   for (const ref of ['LDR1','RV1','C4','Q1']) {
     d.parts.find(p=>p.ref===ref)!.kind='connector'
     for (let i=0;i<2;i++) d.layout.near.push({ref,to:'U1',why:'信号线短'})
   }
-  const raw=imported(d),l=layout(d,raw)
+  const raw=imported(d),l=await layout(d,raw)
   for (const m of l.groups.flatMap(g=>g.moves)) {
     if (d.parts.find(p=>p.ref===m.ref)!.kind!=='connector') continue
     const p=raw.parts.find(p=>p.ref===m.ref)!
@@ -88,10 +98,10 @@ test('接口多、又都想靠近同一个元件时，每个接口仍然贴着�
     assert.ok(gap<=150,m.ref+' 离板边 '+gap)
   }
 })
-test('写明一排的元件真的排成一排：同一条线、间隔相等、朝向一致，板子不因此变大',()=>{
-  const d=design(),raw=imported(d),before=layout(d,raw)
+test('写明一排的元件真的排成一排：同一条线、间隔相等、朝向一致，板子不因此变大',async()=>{
+  const d=design(),raw=imported(d),before=await layout(d,raw)
   d.layout.rows=[{refs:['R4','R2','R3'],why:'一排'}]
-  const l=layout(d,raw),moves=new Map(l.groups.flatMap(g=>g.moves).map(m=>[m.ref,m]))
+  const l=await layout(d,raw),moves=new Map(l.groups.flatMap(g=>g.moves).map(m=>[m.ref,m]))
   const row=d.layout.rows[0]!.refs.map(r=>moves.get(r)!)
   const spread=(k:'x'|'y')=>Math.max(...row.map(m=>m[k]))-Math.min(...row.map(m=>m[k]))
   const [main,cross]=spread('x')>spread('y')?['x','y'] as const:['y','x'] as const
@@ -108,7 +118,7 @@ test('有内容的板子不动，接错网、没布通、离得不对都不算�
   used.outlines=[{id:'o',points:[]}]
   await assert.rejects(makeBoard(d,'p',fake(d,{raw:used}).execute),/已经有内容/)
 
-  const open=await makeBoard(d,'p',fake(d,{rats:true}).execute,{pause:0})
+  const open=await makeBoard(d,'p',fake(d,{rats:9}).execute,{pause:0})
   assert.equal(open.ok,false)
   assert.match(open.issues[0]!.message,/CTRL/)
 
@@ -122,6 +132,40 @@ test('有内容的板子不动，接错网、没布通、离得不对都不算�
   led.box=[ldr.box[2]+20,ldr.box[1],ldr.box[2]+60,ldr.box[3]]
   assert.ok(inspectBoard(d,good).some(i=>i.id==='apart:LDR1:LED1' && /避光/.test(i.message)))
 })
+test('没布通就退回摆好的样子再布，电源线细一档，最后才让布线器连地一起布',async()=>{
+  const d=design()
+  for (const [rats,want] of [[1,[['plane',40],['plane',25]]],[2,[['plane',40],['plane',25],['all',25]]]] as const) {
+    const {execute,ops,widths}=fake(d,{rats})
+    const r=await makeBoard(d,'p',execute,{pause:0})
+    assert.ok(r.ok)
+    assert.deepEqual(widths,want)
+    assert.equal(ops.filter(o=>o==='undo').length,rats)
+  }
+})
+test('每个贴片地脚旁都有地孔：不压焊盘、不碰别的线、不出板，再在空处补孔缝地',async()=>{
+  const d=design(),raw=imported(d),l=await layout(d,raw),size={width:l.width,height:l.height}
+  raw.parts=raw.parts.map(p=>{
+    const m=l.groups.flatMap(g=>g.moves).find(m=>m.ref===p.ref)!
+    return {...p,pads:p.pads.map(q=>{
+      const a=rotate(q.x-p.x,q.y-p.y,m.rotation-p.rot),turn=(m.rotation-p.rot)%180!==0
+      return {...q,x:a.x+m.x,y:a.y+m.y,w:turn?q.h:q.w,h:turn?q.w:q.h}
+    })}
+  })
+  const pads=raw.parts.flatMap(p=>p.pads),flat=pads.filter(q=>q.net==='GND' && q.hole==null)
+  const pins=groundVias(raw,'GND',size,'pins')
+  assert.ok(flat.length>1,String(flat.length))
+  assert.equal(pins.stubs.length,flat.length)
+  raw.tracks=[{id:'t',net:'VCC',layer:1,x1:100,y1:-l.height/2,x2:l.width-100,y2:-l.height/2,width:20}]
+  raw.vias=pins.vias.map((v,i)=>({...v,id:'v'+i,net:'GND'}))
+  const sew=groundVias(raw,'GND',size,'stitch')
+  assert.ok(sew.vias.length>3 && !sew.stubs.length)
+  for (const v of [...pins.vias,...sew.vias]) {
+    assert.ok(v.x>40 && v.x<l.width-40 && v.y<-40 && v.y>40-l.height)
+    for (const q of pads) assert.ok(Math.abs(v.x-q.x)-q.w/2>=12 || Math.abs(v.y-q.y)-q.h/2>=12 ||
+      Math.hypot(Math.max(0,Math.abs(v.x-q.x)-q.w/2),Math.max(0,Math.abs(v.y-q.y)-q.h/2))>=16)
+  }
+  for (const v of sew.vias) assert.ok(v.x<80 || v.x>l.width-80 || Math.abs(v.y+l.height/2)>=30)
+})
 test('中途停止后不再写入',async()=>{
   const d=design(),{execute,ops}=fake(d),c=new AbortController()
   await assert.rejects(makeBoard(d,'p',execute,{signal:c.signal,pause:0,onEvent:e=>{if(e.stage==='place') c.abort()}}))
@@ -130,4 +174,21 @@ test('中途停止后不再写入',async()=>{
 test('板框、铺铜和电源线宽按这块板来，第一课不传时照旧',()=>{
   assert.match(script({kind:'route'}),/op\.power \?\? \['3V3','GND'\]/)
   assert.match(script({kind:'pour'}),/width:1240,height:980/)
+})
+test('USB 座朝外的一面正好贴齐板边，位号不压在焊盘上',async()=>{
+  const d=design(),raw=imported(d),j=raw.parts.find(p=>d.parts.find(q=>q.ref===p.ref)!.kind==='connector')!
+  // 外壳往下多伸出 70 mil，和真实的 USB-C 座一样。
+  const xs=j.pads.map(q=>q.x),ys=j.pads.map(q=>q.y)
+  j.box=[Math.min(...xs)-40,Math.min(...ys)-110,Math.max(...xs)+40,Math.max(...ys)+40]
+  const l=await layout(d,raw),moves=new Map(l.groups.flatMap(g=>g.moves).map(m=>[m.ref,m]))
+  const place=(ref:string,x:number,y:number)=>{
+    const p=raw.parts.find(p=>p.ref===ref)!,m=moves.get(ref)!,a=rotate(x-p.x,y-p.y,m.rotation-p.rot)
+    return {x:a.x+m.x,y:a.y+m.y}
+  }
+  const a=place(j.ref,j.box[0],j.box[1]),b=place(j.ref,j.box[2],j.box[3])
+  const edge=Math.min(a.x,b.x,l.width-a.x,l.width-b.x,-a.y,-b.y,l.height+a.y,l.height+b.y)
+  assert.ok(Math.abs(edge)<0.01,String(edge))
+  const pads=raw.parts.flatMap(p=>p.pads.map(q=>place(p.ref,q.x,q.y)))
+  for (const m of moves.values()) for (const q of pads)
+    assert.ok(Math.abs(q.x-m.label.x)>m.ref.length*22 || Math.abs(q.y-m.label.y)>30,m.ref)
 })

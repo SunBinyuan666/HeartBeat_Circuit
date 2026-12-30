@@ -1,13 +1,15 @@
 import {region} from '../eda/scripts.ts'
 import {outline} from './outline.ts'
-import {W,H,holes,placed,same,silk,type Move,type RawBoard} from './board.ts'
+import {W,H,holes,placed,same,silk,type Move,type Point,type RawBoard} from './board.ts'
+import {via,type Stub} from '../design/ground.ts'
 import type {Violation} from './check.ts'
 
 type Size={width:number;height:number}
 export type Operation =
   | {kind:'undo';target:RawBoard}
   | {kind:'read'|'drc'|'export'|'orderCn'}
-  | {kind:'route';power?:string[];widths?:number[]}
+  | {kind:'route';power?:string[];widths?:number[];config?:object}
+  | {kind:'ground';net:string;vias:Point[];stubs:Stub[]}
   | {kind:'pour';size?:Size;net?:string}
   | {kind:'board';importParts:boolean;frame:boolean;holes:typeof holes;keep:string[];size?:Size}
   | {kind:'place';moves:Move[]}
@@ -192,6 +194,10 @@ const edits={
       }
     }
   `,
+  ground:`
+    for(const v of op.vias){await ensure();await eda.pcb_PrimitiveVia.create(op.net,v.x,v.y,${via.hole},${via.d})}
+    for(const s of op.stubs){await ensure();await eda.pcb_PrimitiveLine.create(op.net,s.layer,s.x1,s.y1,s.x2,s.y2,s.width)}
+  `,
   pour:`
     const net=op.net ?? 'GND'
     for(const layer of [1,2]){
@@ -202,7 +208,7 @@ const edits={
     }
   `,
   route:`
-    const {jobId}=await D.startAutoRouting({optimization:2,engineConfig:{classes:[
+    const {jobId}=await D.startAutoRouting({optimization:2,existingPrimitiveMode:op.config?'keep':undefined,engineConfig:op.config ?? {classes:[
       {name:'power',nets:op.power ?? ['3V3','GND'],widths:op.widths ?? [20,12,10],priority:5},{name:'sig',nets:['*'],width:10}]}})
     if(!jobId) throw Error('没有启动自动布线')
     return {jobId,groupId}

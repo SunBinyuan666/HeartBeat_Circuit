@@ -1,3 +1,4 @@
+import {setImmediate as breathe} from 'node:timers/promises'
 import {rotate,type Move,type Point,type RawBoard,type RawPart} from '../pcb/board.ts'
 import type {Design} from './model.ts'
 
@@ -8,6 +9,8 @@ type Item={
   part:RawPart; block:number; edge:boolean
   // 四个方向的外框和焊盘，都以元件原点为准，提前算好。
   boxes:Box[]; pads:Pad[][]; face:Point[]; plug:boolean
+  // 左右上下各要离板边多远。插口朝外的那边贴齐板边，插头才插得到底。
+  rims:Box[]
 }
 export type Layout={width:number;height:number;holes:(Point & {d:number})[];groups:{block:string;moves:Move[]}[]}
 const gap=28,rim=30,corner=250,letter=44
@@ -42,11 +45,13 @@ function item(d:Design,part:RawPart):Item {
     boxes.push(box); pads.push(list); face.push({x:body.x-mid.x,y:body.y-mid.y})
   }
   const own=d.parts.find(p=>p.ref===part.ref)
-  return {part,boxes,pads,face,block:d.blocks.findIndex(b=>b.refs.includes(part.ref)),
+  const rims=face.map(({x,y}):Box=>[[-x,y],[x,y],[y,x],[-y,x]].map(([out,side])=>
+    own?.kind==='connector' && out!>25 && out!>Math.abs(side!)*2?0:rim) as Box)
+  return {part,boxes,pads,face,rims,block:d.blocks.findIndex(b=>b.refs.includes(part.ref)),
     plug:own?.kind==='connector',edge:own?.kind==='connector' || d.layout.edge.some(e=>e.ref===part.ref)}
 }
 
-function solve(d:Design,items:Item[],width:number,height:number,holes:Layout['holes'],seed:number,rounds:number) {
+async function solve(d:Design,items:Item[],width:number,height:number,holes:Layout['holes'],seed:number,rounds:number) {
   const next=random(seed),index=new Map(items.map((q,i)=>[q.part.ref,i]))
   const pair=(a:string,b:string)=>[index.get(a),index.get(b)] as const
   const near=d.layout.near.map(n=>pair(n.ref,n.to)).filter((p):p is readonly [number,number]=>p.every(i=>i!==undefined))
@@ -67,7 +72,8 @@ function solve(d:Design,items:Item[],width:number,height:number,holes:Layout['ho
     let bad=0
     const over=(v:number)=>Math.max(0,v-slack),boxes=items.map((_,i)=>boxOf(i))
     for (const [i,a] of boxes.entries()) {
-      bad+=over(rim-a[0])+over(a[2]-width+rim)+over(a[3]+rim)+over(rim-height-a[1])
+      const [l,r,t,b]=items[i]!.rims[spots[i]!.rot]!
+      bad+=over(l-a[0])+over(a[2]-width+r)+over(a[3]+t)+over(b-height-a[1])
       for (const b of blocked) bad+=over(-apart(a,b))
       for (let j=0;j<i;j++) bad+=over(gap-apart(a,boxes[j]!))
     }
@@ -77,7 +83,7 @@ function solve(d:Design,items:Item[],width:number,height:number,holes:Layout['ho
   function missed() {
     const boxes=items.map((_,i)=>boxOf(i))
     return items.filter((q,i)=>{const [l,b,r,t]=boxes[i]!;return q.plug && Math.min(l,width-r,-t,height+b)>limits.edge-5}).length
-      +near.filter(([i,j])=>apart(boxes[i]!,boxes[j]!)>limits.near-5).length
+      +near.filter(([i,j])=>apart(boxes[i]!,boxes[j]!)>limits.near-15).length
       +away.filter(([i,j])=>apart(boxes[i]!,boxes[j]!)<diagonal*limits.apart+5).length
   }
   function cost(penalty:number) {
@@ -97,7 +103,8 @@ function solve(d:Design,items:Item[],width:number,height:number,holes:Layout['ho
       const span=(key:'x'|'y')=>Math.max(...pads.map(p=>p[key]))-Math.min(...pads.map(p=>p[key]))
       const along=span('x')-span('y')
       // 插口朝板外，一排脚顺着板边，线才插得进去。摆错方向比离边远一点更糟。
-      sum+=Math.min(...sides.map(([gap,x,y])=>Math.max(0,gap-rim)*5+
+      const rims=q.rims[spots[i]!.rot]!
+      sum+=Math.min(...sides.map(([gap,x,y],k)=>Math.max(0,gap-rims[k]!)*5+
         (q.plug && size>12?(1-(f.x*x+f.y*y)/size)*250:0)+(q.plug && (x?along:-along)>1?900:0)))
     }
     // 排成一排：同一条线上、间隔相等、朝向一致，横着竖着都行。
@@ -141,6 +148,8 @@ function solve(d:Design,items:Item[],width:number,height:number,holes:Layout['ho
   const snap=(v:number)=>Math.round(v/10)*10
   let now=cost(1),best=Infinity,wrong=Infinity,kept:Spot[]=[]
   for (let k=0;k<rounds;k++) {
+    // 大板要算好几秒，隔一会儿让面板喘口气，不然界面会卡住。
+    if (k%500===499) await breathe()
     const heat=1-k/rounds,temperature=600*heat**2+0.5,penalty=1+30*(1-heat)
     if (k%400===0) now=cost(penalty)
     const i=Math.floor(next()*items.length)
@@ -176,12 +185,27 @@ function solve(d:Design,items:Item[],width:number,height:number,holes:Layout['ho
       if (miss<wrong || miss===wrong && now<best) {best=now;wrong=miss;kept=spots.map(s=>({...s}))}
     }
   }
+  // 坐标取整后插口可能还差几 mil，或者伸出去一点，最后推到正好贴齐。
+  for (const [i,s] of kept.entries()) {
+    const q=items[i]!,[l,b,r,t]=at(q.boxes[s.rot]!,s),gaps=[l,width-r,-t,height+b]
+    const k=q.rims[s.rot]!.indexOf(0)
+    if (k<0 || Math.abs(gaps[k]!)>40) continue
+    if (k<2) s.x+=k?gaps[k]!:-gaps[k]!
+    else s.y+=k===2?gaps[k]!:-gaps[k]!
+  }
   return kept.length?{spots:kept,cost:best,wrong}:undefined
 }
 
 function labels(items:Item[],spots:Spot[],width:number,height:number,holes:Layout['holes']) {
   const taken:Box[]=[...items.map((q,i)=>at(q.boxes[spots[i]!.rot]!,spots[i]!)),
     ...holes.map((h):Box=>[h.x-h.d/2,h.y-h.d/2,h.x+h.d/2,h.y+h.d/2])]
+  const pads=items.flatMap((q,i)=>{
+    const s=spots[i]!,flat=(s.rot*90-q.part.rot)%180===0
+    return q.part.pads.map(({w,h},j):Box=>{
+      const p=q.pads[s.rot]![j]!,x=(flat?w:h)/2,y=(flat?h:w)/2
+      return [p.x+s.x-x,p.y+s.y-y,p.x+s.x+x,p.y+s.y+y]
+    })
+  })
   return items.map((q,i)=>{
     const [l,b,r,t]=taken[i]!,w=q.part.ref.length*letter/2,h=30,x=(l+r)/2,y=(b+t)/2
     const options:Point[]=[]
@@ -189,18 +213,24 @@ function labels(items:Item[],spots:Spot[],width:number,height:number,holes:Layou
       const dx=shift*(r-l),dy=shift*(t-b)
       options.push({x:x+dx,y:t+h+far},{x:x+dx,y:b-h-far},{x:l-w-far,y:y+dy},{x:r+w+far,y:y+dy})
     }
+    // 近处没空位就在四周一圈圈往外找，宁可离远一点也不压在焊盘上。
+    for (let far=20;far<=200;far+=20) for (let k=0;k<24;k++) {
+      const a=k*Math.PI/12
+      options.push({x:x+Math.cos(a)*((r-l)/2+w+far),y:y+Math.sin(a)*((t-b)/2+h+far)})
+    }
     const boxOf=(p:Point):Box=>[p.x-w,p.y-h,p.x+w,p.y+h]
     const inside=([l,b,r,t]:Box)=>l>10 && r<width-10 && t<-10 && b>10-height
     const free=options.find(p=>inside(boxOf(p)) && taken.every(o=>apart(o,boxOf(p))>4))
-    // 实在没空位就放在元件中间，焊好后会被挡住，但不会压到焊盘以外的字。
-    const label=free ?? {x,y}
+    // 实在没空位就印在元件身下，焊好后会被挡住，但不压焊盘，也不压别的字。
+    const label=free ?? [{x,y},...options].find(p=>inside(boxOf(p)) &&
+      [...pads,...taken.slice(items.length)].every(o=>apart(o,boxOf(p))>4)) ?? {x,y}
     taken.push(boxOf(label))
     return label
   })
 }
 
 // 按用途摆元件：接口靠边、去耦电容贴芯片、怕光怕热的离远。放不下就把板子放大一点再来。
-export function layout(d:Design,raw:RawBoard):Layout {
+export async function layout(d:Design,raw:RawBoard,signal?:AbortSignal):Promise<Layout> {
   const items=raw.parts.map(p=>item(d,p))
   if (items.length!==d.parts.length || items.some(q=>q.block<0)) throw Error('电路板上的元件和设计不一致，请重新导入。')
   // 先放大的，结果更稳。
@@ -214,10 +244,17 @@ export function layout(d:Design,raw:RawBoard):Layout {
     const width=Math.ceil(Math.max(h*1.3,longest+2*corner,1000)/50)*50
     const height=Math.ceil(Math.max(h,800)/50)*50
     const holes=[130,width-130].flatMap(x=>[-130,130-height].map(y=>({x,y,d:126})))
-    const attempt=(seeds:number[])=>seeds.map(seed=>solve(d,items,width,height,holes,seed,rounds)).filter(r=>r!==undefined)
-    let tries=attempt([1,2,3])
+    const attempt=async(seeds:number[])=>{
+      const done=[]
+      for (const seed of seeds) {
+        signal?.throwIfAborted()
+        done.push(await solve(d,items,width,height,holes,seed,rounds))
+      }
+      return done.filter(r=>r!==undefined)
+    }
+    let tries=await attempt([1,2,3])
     // 有要求没做到就多试几次，还不行再把板子放大。
-    if (!tries.some(r=>!r.wrong)) tries=[...tries,...attempt([4,5,6])]
+    if (!tries.some(r=>!r.wrong)) tries=[...tries,...await attempt([4,5,6])]
     const best=tries.sort((a,b)=>a.wrong-b.wrong || a.cost-b.cost)[0]
     if (!best || spare && best.wrong>=spare.wrong) continue
     const text=labels(items,best.spots,width,height,holes)

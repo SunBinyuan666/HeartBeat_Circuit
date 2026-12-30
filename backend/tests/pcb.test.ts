@@ -154,12 +154,12 @@ test('空焊盘、网络不一致和 DRC 原规则名',()=>{
 const AsyncFunction=Object.getPrototypeOf(async()=>{}).constructor
 test('脚本逐个可编译，订单调用隔离、无保存和清板，必须开页、等就绪、激活',async()=>{
   const ops:Operation[]=[{kind:'board',importParts:true,frame:true,holes,keep:[]},{kind:'read'},{kind:'route'},
-    {kind:'place',moves:[]},{kind:'pour'},{kind:'locate',refs:[]},{kind:'undo',target:sample().raw},{kind:'export'},{kind:'drc'},{kind:'orderCn'}]
+    {kind:'place',moves:[]},{kind:'ground',net:'GND',vias:[],stubs:[]},{kind:'pour'},{kind:'locate',refs:[]},{kind:'undo',target:sample().raw},{kind:'export'},{kind:'drc'},{kind:'orderCn'}]
   for(const op of ops){
     const code=script(op,sample().raw)
     new AsyncFunction('eda','__CLI__',code)
     assert.doesNotMatch(code,/\.save\(|clearRouting|undoLast|rollback/)
-    assert.equal(/\.delete\(/.test(code),['board','route','place','pour','undo'].includes(op.kind))
+    assert.equal(/\.delete\(/.test(code),['board','route','place','ground','pour','undo'].includes(op.kind))
     assert.match(code,/openDocument[^]*waitForDocumentReady[^]*activateDocument/)
     assert.equal(code.includes('getPcbOrderUrl'),op.kind==='orderCn')
   }
