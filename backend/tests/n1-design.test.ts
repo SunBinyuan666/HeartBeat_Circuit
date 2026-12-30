@@ -60,6 +60,27 @@ test('40 件自动换行，不覆盖已有图元，图框过小安全退出',asy
   assert.equal(tiny.parts.size+tiny.wires.size,0)
 })
 
+test('元件多时小元件叠在高芯片旁边，40 件里有几个芯片也放得下，引线互不相碰',async()=>{
+  const d=await lamp(),f=fake()
+  const pick=(ref:string)=>d.parts.find(p=>p.ref===ref)!
+  const [r,u]=[pick('R1'),pick('U1')]
+  // 只看怎么摆：芯片只接电源和地，其余脚空着。
+  const power=new Map(d.nets.filter(n=>n.kind==='power'||n.kind==='ground').flatMap(n=>
+    n.pins.filter(p=>p.startsWith('U1.')).map(p=>[p.slice(3),n.name] as const)))
+  d.parts=Array.from({length:40},(_,i)=>i%7===3?{...u,kind:'other',ref:'U'+(i+1)}:{...r,ref:'R'+(i+1)})
+  d.blocks=[{id:'b',name:'测试',purpose:'测试',refs:d.parts.map(p=>p.ref)}]
+  const [rs0,us]=[d.parts.filter(p=>p.ref[0]==='R'),d.parts.filter(p=>p.ref[0]==='U')]
+  d.nets=d.nets.filter(n=>n.kind==='power'||n.kind==='ground').slice(0,2).map((n,i)=>({...n,pins:[...rs0.map(p=>p.ref+'.'+(i+1)),
+    ...us.flatMap(p=>[...power].filter(([,name])=>name===n.name).map(([k])=>p.ref+'.'+k))]}))
+  d.nc=us.flatMap(p=>p.device.pins.filter(q=>!power.has(q.number)).map(q=>p.ref+'.'+q.number))
+  d.layout={edge:[],near:[],apart:[],rows:[]}
+  await draw(d,f.eda)
+  assert.equal(f.parts.size,40)
+  assert.equal(new Set([...f.parts.values()].map(p=>p.x+','+p.y)).size,40)
+  const ends=[...f.wires.values()].flatMap(({line})=>[line.slice(0,2)+'',line.slice(2)+''])
+  assert.equal(new Set(ends).size,ends.length)
+})
+
 test('所有 AI 输出对象均严格，字段必填',()=>{
   function visit(x:any){
     if(!x||typeof x!=='object') return

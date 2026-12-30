@@ -3,7 +3,8 @@ import {onPage,type Eda} from './library.ts'
 import {designSchema,type Design} from './model.ts'
 import {verify} from './verify.ts'
 
-type Cursor={x:number;top:number;height:number;block:string;left:number;right:number;bottom:number}
+// columns 是这一行里已经摆过的列，y 是列里下一个空位的上沿。
+type Cursor={columns:{x:number;w:number;y:number}[];x:number;top:number;height:number;block:string;left:number;right:number;bottom:number}
 type Batch={undo:Undo;cursor:Cursor}
 const edit=onPage+`
 const {parts,cursor,offset,wireCount}=__CLI__.args
@@ -42,27 +43,31 @@ try{
     // 先在未使用的下一格量尺寸，避免移动时牵动上一批导线。
     const sx=cursor.x+120<=cursor.right?cursor.x+60:cursor.left+60
     const sy=cursor.top-(sx<cursor.x?cursor.height+10:0)-55
-    if(sy<cursor.bottom) throw Error('图纸放不下 '+p.designator)
     const id=await put({...p,x:sx,y:sy,rotation:0,mirror:false},id=>added.add(id))
     const measured=await pinsOf(id)
     const box=await eda.sch_Primitive?.getPrimitivesBBox([id])
     const xs=measured.map(q=>q.x),ys=measured.map(q=>q.y)
-    const margin=__CLI__.args.dense?35:40
-    const left=Math.min(sx-10,box?.minX??sx,...xs)-margin,right=Math.max(sx+10,box?.maxX??sx,...xs)+margin
-    const top=Math.max(sy+10,box?.maxY??sy,...ys)+margin,bottom=Math.min(sy-10,box?.minY??sy,...ys)-margin
+    // 有引脚的一边要留引线的位置，元件多时没引脚的一边只留写字的位置。
+    const margin=a=>!__CLI__.args.dense?40:measured.some(q=>q.rotation===a)?35:20
+    const left=Math.min(sx-10,box?.minX??sx,...xs)-margin(180),right=Math.max(sx+10,box?.maxX??sx,...xs)+margin(0)
+    const top=Math.max(sy+10,box?.maxY??sy,...ys)+margin(90),bottom=Math.min(sy-10,box?.minY??sy,...ys)-margin(270)
     const w=right-left,h=top-bottom
-    if(cursor.block && cursor.block!==p.block){
+    // 元件多时，矮的往同一行高芯片旁边的空处叠，一张图纸才放得下。
+    const column=__CLI__.args.dense&&cursor.columns.find(c=>w<=c.w&&c.y-h>=cursor.top-cursor.height)
+    if(!column&&cursor.block && cursor.block!==p.block){
       cursor.x+=30
       if(cursor.x+w+120*(p.groupSize-1)>cursor.right && w+120*(p.groupSize-1)<=cursor.right-cursor.left &&
         !__CLI__.args.dense) cursor.x=cursor.right
     }
-    if(cursor.x+w>cursor.right){
+    if(!column&&cursor.x+w>cursor.right){
+      cursor.columns=[]
       cursor.x=cursor.left
       cursor.top-=cursor.height+10
       cursor.height=0
     }
-    if(cursor.x+w>cursor.right||cursor.top-h<cursor.bottom) throw Error('图纸放不下 '+p.designator)
-    const x=Math.round((cursor.x+sx-left)/5)*5,y=Math.round((cursor.top+sy-top)/5)*5
+    const at=column?{x:column.x,y:column.y}:{x:cursor.x,y:cursor.top}
+    if(at.x+w>cursor.right||at.y-h<cursor.bottom) throw Error('图纸放不下 '+p.designator)
+    const x=Math.round((at.x+sx-left)/5)*5,y=Math.round((at.y+sy-top)/5)*5
     if(!Number.isFinite(x+y)||!await components.modify(id,{x,y})) throw Error('移动失败 '+p.designator)
     const pins=await pinsOf(id)
     // 库里脚名只写了编号的（继电器、电解电容），设计里用的是核对过的名字，这里只能对编号。
@@ -75,13 +80,17 @@ try{
       const dir={0:[30,0],90:[0,30],180:[-30,0],270:[0,-30]}[q.rotation]
       if(!dir) throw Error(p.designator+' 引脚朝向未知')
       const ex=q.x+dir[0],ey=q.y+dir[1]
-      if(![q.x,q.y,ex,ey].every(Number.isFinite)||Math.min(q.x,ex)<cursor.x||Math.max(q.x,ex)>cursor.x+w||
-         Math.max(q.y,ey)>cursor.top||Math.min(q.y,ey)<cursor.top-h) throw Error(p.designator+' 引脚或导线越界')
+      if(![q.x,q.y,ex,ey].every(Number.isFinite)||Math.min(q.x,ex)<at.x||Math.max(q.x,ex)>at.x+w||
+         Math.max(q.y,ey)>at.y||Math.min(q.y,ey)<at.y-h) throw Error(p.designator+' 引脚或导线越界')
       await line([q.x,q.y,ex,ey],net,id=>drawn.add(id))
     }
     cursor.block=p.block
-    cursor.height=Math.max(cursor.height,h)
-    cursor.x+=w+10
+    if(column) column.y-=h+10
+    else{
+      cursor.columns.push({x:at.x,w,y:at.y-h-10})
+      cursor.height=Math.max(cursor.height,h)
+      cursor.x+=w+10
+    }
   }
   await ensure(pageId)
   const undo=await delta()
@@ -116,7 +125,7 @@ export async function draw(design:Design,eda:Eda,signal?:AbortSignal,onBatch?:(r
       pins:pins.map(q=>({...q,net:expected.get(designator+'.'+q.number)}))}
   }))
   const page={projectId:eda.projectId,pageId:eda.pageId}
-  let cursor:Cursor={x:50,left:50,right:1110,top:780,bottom:120,height:0,block:''}
+  let cursor:Cursor={columns:[],x:50,left:50,right:1110,top:780,bottom:120,height:0,block:''}
   const items:Undo[]=[]
   let reading=false
   try{
