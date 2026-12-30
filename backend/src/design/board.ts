@@ -8,7 +8,7 @@ import {layout,limits,type Layout} from './layout.ts'
 import type {Design} from './model.ts'
 
 export type BoardStage='import'|'place'|'route'|'pour'|'check'
-export type BoardEvent={stage:BoardStage;block?:string;refs:string[];raw:RawBoard}
+export type BoardEvent={stage:BoardStage;block?:string;refs:string[];raw:RawBoard;again?:boolean}
 export type BoardResult={ok:boolean;raw:RawBoard;layout?:Layout;issues:PcbIssue[]}
 const order:BoardStage[]=['import','place','route','pour','check']
 
@@ -101,7 +101,7 @@ export async function makeBoard(d:Design,projectId:string,execute:Execute,{signa
   // 布线器每次结果不同，没布通或规则没过就退回摆好的样子再布，电源线细一档。最后一次让布线器连地也一起布。
   for (const [widths,plane] of [[[40,25,15,10],true],[[25,15,10],true],[[25,15,10],false]] as const) {
     if (raw!==bare) raw=(await run({kind:'undo',target:bare})).raw
-    tell('route')
+    onEvent?.({stage:'route',refs:[],raw,again:widths[0]<40})
     if (plane) raw=(await run({kind:'ground',net,...groundVias(raw,net,size,'pins')})).raw
     raw=(await run(plane?{kind:'route',config:{keepExisting:true,skipNets:[net],rules:{clearance:8,padClearance:8},
       classes:[{name:'power',nets:wide,widths,priority:5},{name:'sig',nets:['*'],width:10}]}}

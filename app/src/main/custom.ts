@@ -295,7 +295,7 @@ export function customBoard(
     update({ stage: 'place', message: '正在转成电路板' })
     const result = await makeBoard(design, to.projectId, to.pcb, {
       signal,
-      onEvent({ stage, block, refs, raw }) {
+      onEvent({ stage, block, refs, raw, again }) {
         if (!alive(signal)) return
         see(raw)
         const name = design.blocks.find((b) => b.id === block)?.name
@@ -306,7 +306,7 @@ export function customBoard(
             : {
                 import: '正在转成电路板',
                 place: '',
-                route: '正在布线',
+                route: again ? '上次没布好，换细一点的线重新布' : '正在布线',
                 pour: '正在铺地铜',
                 check: '正在跑规则检查',
               }[stage],

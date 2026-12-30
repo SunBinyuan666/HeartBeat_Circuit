@@ -136,8 +136,10 @@ test('没布通就退回摆好的样子再布，电源线细一档，最后才�
   const d=design()
   for (const [rats,want] of [[1,[['plane',40],['plane',25]]],[2,[['plane',40],['plane',25],['all',25]]]] as const) {
     const {execute,ops,widths}=fake(d,{rats})
-    const r=await makeBoard(d,'p',execute,{pause:0})
+    const again:unknown[]=[]
+    const r=await makeBoard(d,'p',execute,{pause:0,onEvent:e=>{if(e.stage==='route') again.push(e.again)}})
     assert.ok(r.ok)
+    assert.deepEqual(again,[false,...Array(rats).fill(true)])
     assert.deepEqual(widths,want)
     assert.equal(ops.filter(o=>o==='undo').length,rats)
   }
