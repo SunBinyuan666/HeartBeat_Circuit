@@ -194,4 +194,11 @@ test('USB 座朝外的一面正好贴齐板边，位号不压在焊盘上',async
   const pads=raw.parts.flatMap(p=>p.pads.map(q=>place(p.ref,q.x,q.y)))
   for (const m of moves.values()) for (const q of pads)
     assert.ok(Math.abs(q.x-m.label.x)>m.ref.length*22 || Math.abs(q.y-m.label.y)>30,m.ref)
+  // 位号离自己的元件最近，读板子时才不会认错。太挤的地方允许个别例外。
+  const far=(m:{ref:string;label:{x:number;y:number}},ref:string)=>{
+    const p=raw.parts.find(p=>p.ref===ref)!,u=place(ref,p.box[0],p.box[1]),v=place(ref,p.box[2],p.box[3]),w=m.ref.length*22
+    return Math.max(Math.min(u.x,v.x)-m.label.x-w,m.label.x-w-Math.max(u.x,v.x),Math.min(u.y,v.y)-m.label.y-30,m.label.y-30-Math.max(u.y,v.y))
+  }
+  const wrong=[...moves.values()].filter(m=>raw.parts.some(p=>p.ref!==m.ref && far(m,p.ref)<far(m,m.ref)-1))
+  assert.ok(wrong.length<=1,wrong.map(m=>m.ref).join())
 })

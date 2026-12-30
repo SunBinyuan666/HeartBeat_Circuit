@@ -220,7 +220,9 @@ function labels(items:Item[],spots:Spot[],width:number,height:number,holes:Layou
     }
     const boxOf=(p:Point):Box=>[p.x-w,p.y-h,p.x+w,p.y+h]
     const inside=([l,b,r,t]:Box)=>l>10 && r<width-10 && t<-10 && b>10-height
-    const free=options.find(p=>inside(boxOf(p)) && taken.every(o=>apart(o,boxOf(p))>4))
+    const open=options.filter(p=>inside(boxOf(p)) && taken.every(o=>apart(o,boxOf(p))>4))
+    // 位号离自己的元件要比离别的元件近，不然会认错。
+    const free=open.find(p=>items.every((_,j)=>j===i || apart(taken[j]!,boxOf(p))>=apart(taken[i]!,boxOf(p)))) ?? open[0]
     // 实在没空位就印在元件身下，焊好后会被挡住，但不压焊盘，也不压别的字。
     const label=free ?? [{x,y},...options].find(p=>inside(boxOf(p)) &&
       [...pads,...taken.slice(items.length)].every(o=>apart(o,boxOf(p))>4)) ?? {x,y}
