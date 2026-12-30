@@ -126,7 +126,7 @@ test('符号或丝印有错的器件读到引脚就退回，换一个好的接�
   assert.deepEqual(misfit(p).map(x=>x.code),['duplicate_pin'])
 })
 
-test('夹在两个信号之间的二极管只提醒，极性电容照样拦下',async()=>{
+test('夹在两个信号之间的二极管只提醒，极性电容要用户确认',async()=>{
   const r=await designBoard('路灯',fake())
   assert.ok(r.ok)
   function between(kind:'diode'|'capacitor'){
@@ -139,8 +139,10 @@ test('夹在两个信号之间的二极管只提醒，极性电容照样拦下',
   }
   const diode=between('diode')
   assert.ok(diode.doubts.some(x=>x.startsWith('D9 ')&&x.includes('焊之前')))
-  assert.ok(!diode.problems.some(p=>p.code==='uncertain'))
-  assert.ok(between('capacitor').problems.some(p=>p.code==='uncertain'&&p.refs.includes('D9')))
+  assert.deepEqual(diode.confirm,[])
+  const [c]=between('capacitor').confirm
+  assert.equal(c!.ref,'D9')
+  assert.match(c!.message,/正极接 S1，负极接 S2/)
 })
 
 test('二极管看接法判断方向：并在蜂鸣器两端要反着，串在电源里装反要拦，跨在稳压芯片上的保护管放行',async()=>{

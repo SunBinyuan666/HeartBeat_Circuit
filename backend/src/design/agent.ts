@@ -2,19 +2,25 @@ import {isDeepStrictEqual} from 'node:util'
 import type {z} from 'zod'
 import type {Provider} from '../ai/provider.ts'
 import {designSchema,type Design,type Device,type Problem} from './model.ts'
-import {rules,planPrompt,planSchema,selectPrompt,selectSchema,wirePrompt,wiringSchema} from './prompts.ts'
+import {rules,planPrompt,planSchema,repairPrompt,repairSchema,selectPrompt,selectSchema,wirePrompt,wiringSchema} from './prompts.ts'
 import {known,normalize,search,readDevice,shelfFor,type Candidate,type Eda} from './library.ts'
 import type {Prefs} from './cost.ts'
 import {misfit,polarity,verify} from './verify.ts'
 import {draw} from './draw.ts'
+import {tidyLayout} from './tidy.ts'
 
 type Plan=z.infer<typeof planSchema>
 type Wiring=z.infer<typeof wiringSchema>
+type Repair=z.infer<typeof repairSchema>
 export type Event={stage:'plan'|'search'|'select'|'pins'|'wire'|'verify'|'repair'|'review'|'draw'|'readback'|'done'|'failed'
   message:string;refs:string[];design?:Design;plan?:Outline}
 // 选料前就能给用户看的方案。
 type Outline=Pick<Design,'title'|'summary'|'assumptions'|'blocks'> & {parts:Pick<Design['parts'][number],'ref'|'kind'|'role'|'why'>[]}
-export type Options={provider:Provider;eda:Eda;prefs?:Prefs;signal?:AbortSignal;onEvent?:(event:Event)=>void}
+export type Options={provider:Provider;eda:Eda;prefs?:Prefs;signal?:AbortSignal;learned?:Learned[];onEvent?:(event:Event)=>void}
+// 以前现搜到并核对过的元件，和常用件一样直接点名用。
+export type Learned={lcsc:string;kind:string;name:string;use:string}
+export type Resume={plan:Plan;picks:[string,Candidate][];tried:[string,string[]][];last?:Wiring
+  problems:Problem[];doubts:string[];notes:string[];answers:string[]}
 // 开工前的两个选择，由程序写进要求里。用户在原话里点名的封装优先。
 const wish=({make,size}:Prefs)=>`\n小电阻、小电容和 LED 用 ${size} 封装。`
   +(make==='hand'?'用户自己手工焊，同样功能选引脚间距大的封装，不选 QFN、BGA。':'由工厂贴片，同样功能优先选贴片件，少用插件。')
@@ -76,25 +82,37 @@ function checkRevision(previous:Design,d:Design,plan:Plan,problems:Problem[]){
   }
 }
 
-async function run(text:string,options:Options,previous?:Design){
-  const {provider,eda,signal,onEvent,prefs:chosen={make:'hand',size:'0805'}}=options
+const RETRY=2
+async function run(text:string,options:Options,previous?:Design,again?:{from:Resume;answer:string}){
+  const {provider,eda,signal,onEvent,learned=[],prefs:chosen={make:'hand',size:'0805'}}=options
   // 用户在原话里只点了一种大小，就按原话。
   const named=(['0805','0603'] as const).filter(s=>text.includes(s))
   const prefs:Prefs={...chosen,...(named.length===1&&{size:named[0]!})}
   // 改板子时只动用户点到的地方，不顺手换封装。
   const hint=previous?'':wish(prefs)
-  let problems:Problem[]=[],doubts:string[]=[],design:Design|undefined
-  const fail=(reason:string,message:string)=>{
-    onEvent?.({stage:'failed',message,refs:[...new Set(problems.flatMap(p=>p.refs))]})
-    return {ok:false as const,reason,message,problems,doubts,design}
+  const from=again?.from
+  let problems:Problem[]=from?.problems??[],doubts:string[]=from?.doubts??[],design:Design|undefined
+  let plan:Plan|undefined=from&&structuredClone(from.plan),last=from?.last
+  const selected=new Map<string,Candidate>(from?.picks),tried=new Map<string,string[]>(structuredClone(from?.tried))
+  const answers=again?[...from!.answers,again.answer]:[],notes=[...from?.notes??[]]
+  // 停下来时把做好的都带上，用户拿了主意就从这里接着做。
+  const resume=():Resume|undefined=>plan&&{plan,picks:[...selected],tried:[...tried],last,problems,doubts,notes,answers}
+  const fail=(reason:string,message:string,stuck:string[]=[...new Set(problems.flatMap(p=>p.refs))])=>{
+    onEvent?.({stage:'failed',message,refs:stuck})
+    return {ok:false as const,reason,message,problems,doubts,design,
+      stuck:stuck.map(ref=>({ref,role:plan?.parts.find(p=>p.ref===ref)?.role??previous?.parts.find(p=>p.ref===ref)?.role??''})),
+      resume:reason==='unsupported'?undefined:resume()}
   }
-  const unsupported=(message:string)=>fail('unsupported',message+' '+suggestion)
+  const unsupported=(message:string)=>fail('unsupported',message+' '+suggestion,[])
   function event(stage:Event['stage'],message:string,refs:string[]=[]){
     signal?.throwIfAborted()
     onEvent?.({stage,message,refs,design:stage==='review'?structuredClone(design):undefined})
     signal?.throwIfAborted()
   }
-  async function ask<T>(schema:z.ZodType<T>,prompt:string,data:object){
+  function note(s:string){
+    if(s.trim()&&!notes.includes(s.trim())) notes.push(s.trim())
+  }
+  async function ask<T>(schema:z.ZodType<T>,prompt:string,data:object,faulty?:(value:T)=>string[]){
     signal?.throwIfAborted()
     const stop=Promise.withResolvers<never>()
     const abort=()=>stop.reject(signal?.reason)
@@ -102,15 +120,16 @@ async function run(text:string,options:Options,previous?:Design){
     let input=data
     try{
       // DeepSeek 只保证是 JSON，不保证字段。格式错了把错处告诉它重写，不因为一个字段废掉整块板。
-      for(let left=2;;left--){
+      for(let left=RETRY;;left--){
         const result=await Promise.race([stop.promise,
           provider({system:rules+prompt,user:JSON.stringify(input),schema,signal,timeoutMs:480000})])
         signal?.throwIfAborted()
         if(!result.ok&&(result.reason!=='invalid_output'||!left))
           throw Object.assign(Error('AI 请求失败 '+result.reason),{reason:result.reason})
         const parsed=result.ok?schema.safeParse(result.value):undefined
-        if(parsed?.success) return parsed.data
-        const errors=parsed?.error.issues.slice(0,20).map(e=>e.path.join('.')+' '+e.message)??['不是完整的 JSON']
+        const errors=parsed?.success?faulty?.(parsed.data)??[]:
+          parsed?.error.issues.slice(0,20).map(e=>e.path.join('.')+' '+e.message)??['不是完整的 JSON']
+        if(parsed?.success&&!errors.length) return parsed.data
         if(!left) throw Object.assign(Error('AI 输出格式错误 '+errors.join('；')),{reason:'invalid_output'})
         input={...data,format:{note:'上次的回答格式不对，按 errors 改好，完整重写一份。',errors,answer:result.ok?result.value:undefined}}
       }
@@ -119,145 +138,250 @@ async function run(text:string,options:Options,previous?:Design){
     }
   }
   try{
-    event('plan',previous?'确定需要修改的器件和连线':'理解需求并拟定低压方案')
-    const context={request:text,previous}
-    const shelf=shelfFor(prefs.size).map(({lcsc,kind,name,use})=>[lcsc,kind,name,use].join(' '))
-    let plan=await ask(planSchema,planPrompt+hint,{...context,shelf})
-    const selected=new Map<string,Candidate>(),tried=new Map<string,string[]>()
+    const context={request:text,previous,...(answers.length&&{answers})}
+    const mine=learned.filter(p=>!known.has(p.lcsc)),direct=new Set([...known.keys(),...mine.map(p=>p.lcsc)])
+    const shelf=[...shelfFor(prefs.size),...mine].map(({lcsc,kind,name,use})=>[lcsc,kind,name,use].join(' '))
+    const original=previous?.parts??[]
+    const retained=(p=plan!)=>original.filter(q=>!p.remove.includes(q.ref)&&!p.parts.some(x=>x.ref===q.ref))
+    const count=(p:Plan)=>p.parts.length+retained(p).length
+    function faulty(p:Plan){
+      const refs=p.parts.map(x=>x.ref)
+      if(p.unsupported!==null||count(p)>40) return []
+      return refs.length+retained(p).length===0?['parts 不能为空']:refs.flatMap((r,i)=>!/^[A-Z]+\d+$/.test(r)?['位号格式不对 '+r]:
+        refs.indexOf(r)!==i?['位号重复 '+r]:p.remove.includes(r)?['位号同时在 parts 和 remove 里 '+r]:[])
+    }
+    function boundary(p:Plan){
+      if(p.unsupported!==null) return unsupported(p.unsupported||'需求超出范围')
+      if(count(p)>40) return unsupported('器件超过 40 个。')
+    }
+    const outline=(message:string,stage:Event['stage'],refs:string[]=[])=>onEvent?.({stage,message,refs,
+      plan:{title:plan!.title,summary:plan!.summary,assumptions:plan!.assumptions,blocks:plan!.blocks,
+        parts:[...retained(),...plan!.parts].map(({ref,kind,role,why})=>({ref,kind,role,why}))}})
+    if(!plan){
+      event('plan',previous?'确定需要修改的器件和连线':'理解需求并拟定低压方案')
+      const first=await ask(planSchema,planPrompt+hint,{...context,shelf},faulty)
+      const stop=boundary(first)
+      if(stop) return stop
+      plan=first
+    }
+    outline('方案定好了','plan')
+
     const cache=new Map<string,Candidate[]>()
     const devices=new Map<string,Device>(),banned=new Set<string>(),rejected:Problem[]=[]
+    // 只是资料没写正负极的，实在找不到更好的再用，标出来让用户确认。
+    const vague=new Map<string,Candidate>()
     const idOf=(c:Candidate)=>c.libraryUuid+':'+c.uuid
+    async function read(ref:string,c:Candidate){
+      const key=idOf(c)
+      if(!devices.has(key)){
+        event('pins','核对器件真实引脚',[ref])
+        devices.set(key,await readDevice(eda,c))
+      }
+      return devices.get(key)!
+    }
     // 选中就读真实引脚。符号、焊盘或丝印对不上的不能用，退回去换一个。
     async function inspect(){
       for(const [ref,c] of [...selected]){
-        const p=plan.parts.find(p=>p.ref===ref)
-        if(!p) continue
-        const key=idOf(c)
-        if(!devices.has(key)){
-          event('pins','核对器件真实引脚',[ref])
-          devices.set(key,await readDevice(eda,c))
-        }
-        const bad=misfit({...p,device:devices.get(key)!})
-        if(!bad.length) continue
-        banned.add(key)
+        const p=plan!.parts.find(p=>p.ref===ref)
+        if(!p){selected.delete(ref);continue}
+        const bad=misfit({...p,device:await read(ref,c)})
+        if(!bad.length||vague.get(ref)===c) continue
+        if(bad.every(x=>x.code==='polarity_unknown')) vague.set(ref,c)
+        banned.add(idOf(c))
         rejected.push(...bad)
         selected.delete(ref)
       }
     }
-    const original=previous?.parts??[]
-    const retained=()=>original.filter(p=>!plan.remove.includes(p.ref)&&!plan.parts.some(q=>q.ref===p.ref))
-    function boundary(){
-      if(plan.unsupported!==null) return unsupported(plan.unsupported||'需求超出范围')
-      if(plan.parts.length+retained().length>40) return unsupported('器件超过 40 个。')
-      const refs=plan.parts.map(p=>p.ref)
-      if(new Set(refs).size!==refs.length||refs.some(r=>!/^([A-Z]+)\d+$/.test(r)||plan.remove.includes(r)))
-        return fail('plan','位号重复或格式错误')
+    // 给每个位号选定真实元件。搜两轮还没有就换型号或换做法，再不行才停下来问用户。
+    async function pick(){
+      let end=5,nudge=!!again
+      for(let round=1;round<=end;round++){
+        const open=plan!.parts.filter(p=>!selected.has(p.ref))
+        if(!open.length) break
+        const refs=open.map(p=>p.ref)
+        event('search','第 '+round+' 轮批量检索',refs)
+        const words=[]
+        for(const {ref,searches} of open){
+          const history=tried.get(ref)??[]
+          for(const s of searches.slice(0,3)){
+            const key=normalize(s)
+            if(!key) continue
+            if(!history.includes(key)) history.push(key)
+            if(!cache.has(key)) words.push(s)
+          }
+          tried.set(ref,history)
+        }
+        for(const [k,v] of await search(eda,words,signal)) cache.set(k,v)
+        // 从常用件表里点名的直接用，不再问一遍 AI。
+        for(const {ref,searches} of open){
+          const id=searches[0]?.trim().toUpperCase() ?? ''
+          const c=direct.has(id)?cache.get(normalize(id))?.[0]:undefined
+          if(c&&!banned.has(idOf(c))) selected.set(ref,c)
+        }
+        await inspect()
+        const rest=refs.filter(ref=>!selected.has(ref))
+        if(!rest.length) break
+        const pools=new Map(rest.map(ref=>[ref,new Map(tried.get(ref)!.toReversed()
+          .flatMap(k=>cache.get(k)??[]).filter(c=>!banned.has(idOf(c))).map(c=>[c.uuid,c]))]))
+        const candidates=Object.fromEntries([...pools].map(([r,m])=>[r,[...m.values()].map(compact)]))
+        const stuck=round>2||nudge?rest:[]
+        nudge=false
+        event('select','第 '+round+' 轮核对规格并选料',rest)
+        const choice=await ask(selectSchema,selectPrompt+hint,{...context,shelf,plan,rejected:rejected.map(p=>p.message),candidates,tried:Object.fromEntries(tried),
+          stuck,selected:Object.fromEntries([...selected].map(([ref,c])=>[ref,compact(c)]))},c=>c.change?faulty(c.change):[])
+        note(choice.note)
+        if(choice.change){
+          const old=plan!,stop=boundary(choice.change)
+          if(stop) return stop
+          plan=choice.change
+          for(const p of old.parts){
+            const now=plan.parts.find(q=>q.ref===p.ref)
+            if(now&&now.spec===p.spec&&now.kind===p.kind) continue
+            for(const m of [selected,tried,vague]) m.delete(p.ref)
+          }
+          // 换了做法，新加的件也要有机会搜。
+          end=Math.min(9,Math.max(end,round+3))
+          outline('方案有调整','select',rest)
+        }
+        // 编造的、重复的都不算，这一只下一轮再选。
+        for(const {ref,uuid} of choice.picks){
+          const c=pools.get(ref)?.get(uuid)
+          if(c&&!selected.has(ref)&&plan!.parts.some(p=>p.ref===ref)) selected.set(ref,c)
+        }
+        for(const a of choice.again){
+          const p=plan!.parts.find(p=>p.ref===a.ref)
+          if(p&&!selected.has(a.ref)) p.searches=a.searches
+        }
+        await inspect()
+        // 用户点名的不能自作主张换掉，先停下来问。
+        if(stuck.length&&!again&&choice.named.some(r=>rest.includes(r)&&!selected.has(r))) break
+      }
+      for(const {ref} of plan!.parts){
+        const c=vague.get(ref)
+        if(!selected.has(ref)&&c){selected.set(ref,c);await read(ref,c)}
+      }
+      const missing=plan!.parts.filter(p=>!selected.has(p.ref)).map(p=>p.ref)
+      if(!missing.length) return
+      problems=rejected.filter(p=>p.refs.some(r=>missing.includes(r)))
+      last=undefined
+      return fail('selection','没有选到 '+missing.join('、'),missing)
     }
-    let stop=boundary()
+    const parts=()=>[...retained(),...plan!.parts.map(({searches,...p})=>({...p,device:devices.get(idOf(selected.get(p.ref)!))!}))]
+    const wire=()=>{
+      const all=parts()
+      event('wire','根据实际脚号编写网表',all.map(p=>p.ref))
+      return ask(wiringSchema,wirePrompt,{...context,plan,parts:all.map(show),last,problems,doubts})
+    }
+    const show=({device,...p}:Design['parts'][number])=>({...p,device:compact(device),pins:device.pins})
+    // 换掉、加上或去掉几个件，其余已经选好的都不动。
+    function change(r:Repair){
+      const p=plan=structuredClone(plan!),gone=new Set(r.remove)
+      for(const {block,...x} of r.parts){
+        const i=p.parts.findIndex(q=>q.ref===x.ref)
+        if(i<0) p.parts.push(x)
+        else p.parts[i]=x
+        if(!p.blocks.some(b=>b.refs.includes(x.ref))) p.blocks.find(b=>b.id===block)?.refs.push(x.ref)
+        for(const m of [selected,tried,vague]) m.delete(x.ref)
+      }
+      p.parts=p.parts.filter(q=>!gone.has(q.ref))
+      p.remove=[...new Set([...p.remove.filter(x=>!r.parts.some(q=>q.ref===x)),...r.remove.filter(x=>original.some(q=>q.ref===x))])]
+      p.blocks=p.blocks.map(b=>({...b,refs:b.refs.filter(x=>!gone.has(x))})).filter(b=>b.refs.length)
+      for(const x of gone) selected.delete(x)
+    }
+
+    const ready=!!last&&plan.parts.every(p=>selected.has(p.ref))
+    // 接着做的时候元件是存下来的，引脚要重新读一遍。
+    await inspect()
+    let stop=await pick()
     if(stop) return stop
-    onEvent?.({stage:'plan',message:'方案定好了',refs:[],plan:{title:plan.title,summary:plan.summary,assumptions:plan.assumptions,blocks:plan.blocks,
-      parts:[...retained(),...plan.parts].map(({ref,kind,role,why})=>({ref,kind,role,why}))}})
-    for(let round=1;round<=5;round++){
-      const open=plan.parts.filter(p=>!selected.has(p.ref))
-      if(!open.length) break
-      const refs=open.map(p=>p.ref)
-      event('search','第 '+round+' 轮批量检索',refs)
-      const words=[]
-      for(const {ref,searches} of open){
-        const history=tried.get(ref)??[]
-        for(const s of searches.slice(0,3)){
-          const key=normalize(s)
-          if(!key||history.includes(key)) continue
-          history.push(key)
-          if(!cache.has(key)) words.push(s)
-        }
-        tried.set(ref,history)
+    let good:Design|undefined,asked=false,best=Infinity,stale=0,extra=0
+    for(let i=ready&&problems.length?1:0;;i++){
+      let w:Wiring
+      if(!i) w=await wire()
+      else{
+        event('repair','第 '+i+' 次修正检查结果',problems.flatMap(p=>p.refs))
+        const all=parts()
+        const r=await ask(repairSchema,repairPrompt+hint,{...context,shelf,plan,parts:all.map(show),last,problems,doubts,stuck:stale>0},r=>[
+          ...r.parts.flatMap(p=>!/^[A-Z]+\d+$/.test(p.ref)?['位号格式不对 '+p.ref]:r.remove.includes(p.ref)?['位号同时在 parts 和 remove 里 '+p.ref]:[]),
+          ...(new Set(r.parts.map(p=>p.ref)).size<r.parts.length?['parts 里位号重复']:[]),
+          ...(problems.length&&!r.parts.length&&!r.remove.length&&!r.wiring?['还有 problems，parts、remove、wiring 不能都空着']:[]),
+        ])
+        note(r.note)
+        if(r.parts.length||r.remove.length){
+          const before=plan
+          change(r)
+          stop=boundary(plan!)??await pick()
+          if(stop){
+            if(!good) return stop
+            plan=before
+            break
+          }
+          outline('方案有调整','select',r.parts.map(p=>p.ref))
+          w=await wire()
+        }else if(r.wiring) w=r.wiring
+        else break
       }
-      for(const [k,v] of await search(eda,words,signal)) cache.set(k,v)
-      // 从常用件表里点名的直接用，不再问一遍 AI。
-      for(const {ref,searches} of open){
-        const id=searches[0]?.trim().toUpperCase() ?? ''
-        const c=known.has(id)?cache.get(normalize(id))?.[0]:undefined
-        if(c&&!banned.has(idOf(c))) selected.set(ref,c)
-      }
-      await inspect()
-      const rest=refs.filter(ref=>!selected.has(ref))
-      if(!rest.length) break
-      const pools=new Map(rest.map(ref=>[ref,new Map(tried.get(ref)!.toReversed()
-        .flatMap(k=>cache.get(k)??[]).filter(c=>!banned.has(idOf(c))).map(c=>[c.uuid,c]))]))
-      const candidates=Object.fromEntries([...pools].map(([r,m])=>[r,[...m.values()].map(compact)]))
-      event('select','第 '+round+' 轮核对规格并选料',rest)
-      const choice=await ask(selectSchema,selectPrompt+hint,{...context,shelf,plan,rejected:rejected.map(p=>p.message),candidates,tried:Object.fromEntries(tried),
-        selected:Object.fromEntries([...selected].map(([ref,c])=>[ref,compact(c)]))})
-      if(choice.change){
-        const old=plan
-        plan=choice.change
-        stop=boundary()
-        if(stop) return stop
-        for(const ref of selected.keys()){
-          const p=plan.parts.find(p=>p.ref===ref),q=old.parts.find(p=>p.ref===ref)
-          if(!p||p.spec!==q?.spec||p.kind!==q.kind) selected.delete(ref)
-        }
-      }
-      for(const {ref,uuid} of choice.picks){
-        const c=pools.get(ref)?.get(uuid)
-        if(!c||selected.has(ref)||!plan.parts.some(p=>p.ref===ref)) return fail('invalid_pick','无效或重复的选料 '+ref+' '+uuid)
-        selected.set(ref,c)
-      }
-      for(const a of choice.again){
-        const p=plan.parts.find(p=>p.ref===a.ref)
-        if(p&&!selected.has(a.ref)) p.searches=a.searches
-      }
-      await inspect()
-    }
-    const missing=plan.parts.filter(p=>!selected.has(p.ref)).map(p=>p.ref)
-    if(missing.length) problems=rejected.filter(p=>p.refs.some(r=>missing.includes(r)))
-    if(missing.length) return fail('selection','5 轮仍未选到 '+missing.join('、'))
-    const parts=retained()
-    for(const {searches,...p} of plan.parts){
-      parts.push({...p,device:devices.get(idOf(selected.get(p.ref)!))!})
-    }
-    const refs=parts.map(p=>p.ref)
-    const {title,summary,assumptions,questions,blocks}=plan
-    const base={request:previous?previous.request+'\n'+text:text,title,summary,assumptions,questions,blocks,parts}
-    let last:Wiring|undefined
-    for(let i=0;i<=3;i++){
-      event(i?'repair':'wire',i?'第 '+i+' 次修正检查结果':'根据实际脚号编写网表',i?problems.flatMap(p=>p.refs):refs)
-      const w=tidyNets(await ask(wiringSchema,wirePrompt,{...context,plan,parts:parts.map(({device,...p})=>
-        ({...p,device:compact(device),pins:device.pins})),last,problems,doubts}),previous)
+      w=tidyNets(w,previous)
       last=w
-      event('verify','逐脚核对连接、极性和电气参数',refs)
+      const all=parts(),{title,summary,assumptions,questions,blocks}:Plan=plan!
+      event('verify','逐脚核对连接、极性和电气参数',all.map(p=>p.ref))
       const nets=mergeNets(previous,w)
       if(nets.some(n=>Math.abs(n.voltage??0)>24)) return unsupported('网络电压超过 24V。')
-      // 一个元件排不成一排，去掉就好，不用为它返工。
-      const layout={...w.layout,rows:w.layout.rows.filter(r=>r.refs.length>1)}
-      const result=designSchema.safeParse({...base,...w,layout,nets})
+      const base=tidyLayout({request:previous?previous.request+'\n'+text:text,title,summary,assumptions,questions,blocks,parts:all,...w,nets,changes:notes})
+      const result=designSchema.safeParse(base)
       if(!result.success){
-        problems=result.error.issues.map(e=>({code:'schema',message:'格式不对 '+e.path.join('.')+' '+JSON.stringify(e.path.reduce<any>((v,k)=>v?.[k],{...base,...w,layout,nets}))+' '+e.message,refs:[]}))
+        problems=result.error.issues.map(e=>({code:'schema',message:'格式不对 '+e.path.join('.')+' '+JSON.stringify(e.path.reduce<any>((v,k)=>v?.[k],base))+' '+e.message,refs:[]}))
         doubts=w.doubts
         design=undefined
+      }else{
+        design=result.data
+        const report=verify(design)
+        problems=report.problems
+        design.doubts=report.doubts
+        design.confirm=report.confirm
+        doubts=[...report.doubts,...report.confirm.map(c=>c.ref+' '+c.message)]
+        if(previous) checkRevision(previous,design,plan!,problems)
+      }
+      if(!problems.length){
+        good=design
+        // 拿不准的让它再想一轮，还在就写给用户看。
+        if(!doubts.length||asked) break
+        asked=true
         continue
       }
-      design=result.data
-      const report=verify(design)
-      problems=report.problems
-      doubts=report.doubts
-      design.doubts=doubts
-      if(previous) checkRevision(previous,design,plan,problems)
-      // 查得出的问题必须改完。AI 自己拿不准的让它再想一轮，还在就写给用户看。
-      if(problems.length||doubts.length&&i===0) continue
-      event('review','设计已通过检查',refs)
-      const changes=previous?diff(previous,design):undefined
-      const undo=previous?[]:await draw(design,eda,signal,group=>group.length?
-        event('draw','分组放置并连接原理图',group):event('readback','逐脚比对嘉立创网表',refs))
-      onEvent?.({stage:'done',message:previous?'局部修改已通过检查':'原理图网表回读一致',refs})
-      return {ok:true as const,design,problems,doubts,diff:changes,undo}
+      // 已经有一版通过的，再改也只多试两次，改坏了就用通过的那版。
+      if(good&&++extra>1) break
+      stale=problems.length<best?0:stale+1
+      best=Math.min(best,problems.length)
+      if(stale>2||i>=6) break
     }
-    return fail('verification','修正 3 轮仍未通过 '+(problems[0]?.message??doubts[0]))
+    if(!good) return fail('verification','改了几遍仍未通过 '+problems[0]?.message)
+    design=good
+    problems=[]
+    const refs=design.parts.map(p=>p.ref)
+    event('review','设计已通过检查',refs)
+    const changes=previous?diff(previous,design):undefined
+    const undo=previous?[]:await draw(design,eda,signal,group=>group.length?
+      event('draw','分组放置并连接原理图',group):event('readback','逐脚比对嘉立创网表',refs))
+    onEvent?.({stage:'done',message:previous?'局部修改已通过检查':'原理图网表回读一致',refs})
+    return {ok:true as const,design,problems,doubts:design.doubts,diff:changes,undo}
   }catch(error){
     const e=error as Error & {reason?:string}
     return fail(signal?.aborted?'aborted':e?.reason??'error',e?.message??String(error))
   }
+}
+
+// 从上次停下的地方接着做，answer 是用户拿的主意。
+export function proceed(from:Resume,text:string,answer:string,options:Options,previous?:Design){
+  return run(text,options,previous,{from,answer})
+}
+
+// 这次现搜到、引脚和封装都核对过的元件，记下来下次直接用。
+export function learn(design:Design):Learned[] {
+  const unsure=new Set(design.confirm.map(c=>c.ref)),found=new Map<string,Learned>()
+  for(const {ref,kind,spec,device:{lcsc,name,footprint}} of design.parts)
+    if(!known.has(lcsc)&&!unsure.has(ref)) found.set(lcsc,{lcsc,kind,name,use:(spec+' '+footprint).replace(/\s+/g,' ').slice(0,80)})
+  return [...found.values()]
 }
 
 export function designBoard(text:string,options:Options){
@@ -290,6 +414,7 @@ export async function exchange(design:Design,ref:string,lcsc:string,{eda,signal}
   const report=verify(next)
   if(report.problems.length) return
   next.doubts=report.doubts
+  next.confirm=report.confirm
   return {ok:true as const,design:next,...report,diff:diff(design,next),undo:[]}
 }
 

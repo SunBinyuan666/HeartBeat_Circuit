@@ -3,9 +3,13 @@ import type {Design,Device,Problem} from './model.ts'
 type Part=Design['parts'][number]
 type Net=Design['nets'][number]
 const owner=(id:string)=>id.split('.')[0]!
-const power=/^(VCC|VDD|VIN)(?:_?\d+)?$/i
-const ground=/^(GND|VSS)(?:_?\d+)?$/i
-const chip=(p:Part)=>['ic','mcu','regulator','module','sensor'].includes(p.kind)
+export const power=/^(VCC|VDD|VIN)(?:_?\d+)?$/i
+export const ground=/^(GND|VSS)(?:_?\d+)?$/i
+export const chip=(p:Part)=>['ic','mcu','regulator','module','sensor'].includes(p.kind)
+export const isLight=(p:Part)=>p.kind==='sensor'&&/光敏|光照|LDR/i.test(p.role+p.spec+p.ref)
+// 这只电容是不是一头接这路电源、一头接地。
+export const across=(d:Pick<Design,'nets'>,ref:string,rail:string)=>[(n:Net)=>n.name===rail,(n:Net)=>n.kind==='ground']
+  .every(is=>d.nets.some(n=>is(n)&&n.pins.some(id=>owner(id)===ref)))
 const polar=(p:Part)=>p.kind==='led'||p.kind==='diode'||p.kind==='capacitor' &&
   /电解|钽|有极性|electroly|tantalum|^[-+]$/im.test([p.spec,p.role,p.device.description,p.device.props.Type,p.device.props.classification,
     ...p.device.pins.map(q=>q.name)].join('\n'))
@@ -46,13 +50,13 @@ export function misfit(p:Part):Problem[] {
 }
 
 export function verify(d:Design) {
-  const problems:Problem[]=[],doubts=new Set(d.doubts)
+  const problems:Problem[]=[],doubts=new Set(d.doubts),confirm:Design['confirm']=[]
   function issue(code:string,message:string,...refs:string[]){
     problems.push({code,message,refs:[...new Set(refs)]})
   }
+  // 认不准不等于有错：照样画，但要用户看过才能下单。
   function unsure(ref:string,message:string){
-    doubts.add(ref+' '+message)
-    issue('uncertain',message,ref)
+    confirm.push({ref,message})
   }
   const parts=new Map(d.parts.map(p=>[p.ref,p]))
   const all=new Set<string>(),used=new Set<string>(),nets=new Map<string,Net>()
@@ -61,14 +65,14 @@ export function verify(d:Design) {
   for(const p of d.parts){
     if(d.parts.filter(x=>x.ref===p.ref).length!==1) issue('duplicate_ref','位号重复',p.ref)
     if(grouped.filter(r=>r===p.ref).length!==1) issue('block','每个器件必须恰好属于一组',p.ref)
-    problems.push(...misfit(p))
+    problems.push(...misfit(p).filter(x=>x.code!=='polarity_unknown'))
     for(const q of p.device.pins) all.add(p.ref+'.'+q.number)
   }
   const {edge,near,apart}=d.layout
   for(const p of d.parts){
     if(['connector','switch','potentiometer'].includes(p.kind)&&!edge.some(e=>e.ref===p.ref))
       issue('edge','接口、按键、可调件需靠板边',p.ref)
-    if(p.kind==='sensor'&&/光敏|光照|LDR/i.test(p.role+p.spec+p.ref)){
+    if(isLight(p)){
       for(const led of d.parts.filter(x=>x.kind==='led')){
         if(!apart.some(x=>x.ref===p.ref&&x.from===led.ref||x.ref===led.ref&&x.from===p.ref))
           issue('apart','光敏器件需避开 LED',p.ref,led.ref)
@@ -125,7 +129,8 @@ export function verify(d:Design) {
     const [a,b]=(coil.length===2?coil:p.device.pins.length===2?p.device.pins:[]).map(q=>net(p,q.number))
     const diode=a&&b&&a!==b&&adjacent(a).find(x=>x.kind==='diode'&&terminals(x).includes(b))
     if(diode) flyback.add(diode)
-    else issue('flyback','负载线圈两端缺少续流二极管或无法确认线圈脚',p.ref)
+    else if(!a||!b) unsure(p.ref,'的脚名没写哪两只是线圈，程序查不了续流二极管。请对照数据手册，看线圈两端有没有反着并一个二极管')
+    else issue('flyback','负载线圈两端缺少续流二极管',p.ref)
   }
 
   function checkLed(p:Part,a:Net,b:Net){
@@ -168,7 +173,7 @@ export function verify(d:Design) {
     const npn=adjacent(to).some(x=>x.kind==='transistor'&&byName(x,/^(C|Collector)$/i)===to&&low(byName(x,/^(E|Emitter)$/i)))
     const v=value(from)??(chipPin(from)?rail:null),g=sink||npn?0:value(to)??(chipPin(to)?0:null)
     const currents=current!=null?[current]:v!=null&&g!=null?vf.map(drop=>(v-g-drop)*1000/ohms):[]
-    if(!currents.length||currents.some(Number.isNaN)) unsure(p.ref,'无法确定 LED 电流，请核对供电、压降和限流参数')
+    if(!currents.length||currents.some(Number.isNaN)) unsure(p.ref,'的电流算不出来，请核对供电电压、灯的压降和限流电阻，正常在 1 到 20 mA')
     else for(const ma of currents) if(ma<1||ma>20){
       issue('led_current','LED 电流 '+ma.toFixed(2)+' mA 超出 1–20 mA',p.ref)
       break
@@ -199,7 +204,8 @@ export function verify(d:Design) {
       issue('short','零欧电阻短接电源和地',ref)
     if(!polar(p)) continue
     const {plus,minus}=polarity(p)
-    if(!plus||!minus){unsure(ref,'脚名无法确定极性');continue}
+    const wires=()=>device.pins.map(q=>`${q.number} 脚接 ${net(p,q.number)?.name??'空'}`).join('，')
+    if(!plus||!minus){unsure(ref,'的资料没写哪只脚是正极。现在 '+wires()+'，请对照数据手册看方向对不对');continue}
     const a=net(p,plus),b=net(p,minus)
     if(!a||!b){issue('polarity','极性器件未接全',ref);continue}
     // 并在线圈、蜂鸣器、风扇这类负载两端的二极管是续流用的，平时应该反着。看接法，不看 AI 怎么描述它。
@@ -218,8 +224,8 @@ export function verify(d:Design) {
     else if(!high(pos)&&!low(neg)&&(p.kind!=='diode'||!high(neg)&&!low(pos))&&(v==null||g==null)){
       // 夹在两个信号之间的二极管（如 555 的充放电回路）电位来回变，程序判断不了，提醒用户即可。
       if(p.kind==='diode') doubts.add(ref+' 夹在两个信号之间，方向由 AI 核对过，程序查不出，焊之前请再看一眼')
-      else unsure(ref,'无法确定两端电位顺序')
+      else unsure(ref,'两端哪边电压高，程序判断不了。现在正极接 '+a.name+'，负极接 '+b.name+'，请看一眼方向对不对')
     }
   }
-  return {problems,doubts:[...doubts]}
+  return {problems,doubts:[...doubts],confirm}
 }

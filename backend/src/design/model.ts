@@ -25,6 +25,10 @@ export const designSchema=z.object({
   nets:z.array(z.object({name:z.string().regex(/^[A-Z0-9_+]+$/),kind:z.enum(netKinds),
     voltage:z.number().nullable(),pins:z.array(pinId)})),
   nc:z.array(pinId),doubts:z.array(text),
+  // 程序认不准、要用户自己看一眼才能下单的地方。
+  confirm:z.array(z.object({ref,message:text})).default([]),
+  // 和最初方案不同的地方：换了什么型号或做法，为什么。
+  changes:z.array(text).default([]),
   // 自动布局不懂用途，这里只写关系，坐标由程序算。
   layout:z.object({
     edge:z.array(z.object({ref,why:text})),

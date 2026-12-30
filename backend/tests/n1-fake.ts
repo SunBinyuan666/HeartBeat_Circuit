@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import type {Provider} from '../src/ai/provider.ts'
 import type {Eda} from '../src/design/library.ts'
-import {planSchema,selectSchema,wiringSchema} from '../src/design/prompts.ts'
+import {planSchema,repairSchema,selectSchema,wiringSchema} from '../src/design/prompts.ts'
 import lamp from './fixtures/n1-lamp.json' with {type:'json'}
 
 export const plan=planSchema.parse({title:'路灯',summary:'5V 自动路灯',assumptions:[],questions:[],unsupported:null,
@@ -113,6 +113,8 @@ export function fake(mode='',override?:(schema:Request['schema'],data:any)=>unkn
     requests.push(input)
     const {schema,user}=input,data=JSON.parse(user)
     let value=override?.(schema,data)
+    // 用例没专门写修正的回答时，当作只改接线。
+    if(schema===repairSchema) value??={parts:[],remove:[],note:'',wiring:override?.(wiringSchema,data)??wiring}
     if(!value){
       if(schema===planSchema) value=plan
       else if(schema===selectSchema){
@@ -124,6 +126,7 @@ export function fake(mode='',override?:(schema:Request['schema'],data:any)=>unkn
       }
       else value=wiring
     }
+    if(schema===selectSchema) value={named:[],note:'',...value as object}
     return {ok:true,value}
   }
   return {provider,eda,parts,wires,requests,words,get saved(){return saved}}

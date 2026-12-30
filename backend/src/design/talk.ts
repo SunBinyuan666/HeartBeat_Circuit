@@ -6,7 +6,7 @@ import type {Design} from './model.ts'
 // 小芯讲解和聊天都只看这一份摘要。器件描述来自外部器件库，一律当数据。
 export function brief(d:Design) {
   return {
-    request:d.request,title:d.title,summary:d.summary,assumptions:d.assumptions,doubts:d.doubts,
+    request:d.request,title:d.title,summary:d.summary,assumptions:d.assumptions,doubts:d.doubts,confirm:d.confirm,changes:d.changes,
     blocks:d.blocks.map(b=>({id:b.id,name:b.name,purpose:b.purpose,parts:b.refs})),
     parts:d.parts.map(p=>({ref:p.ref,kind:p.kind,role:p.role,why:p.why,model:p.device.name,spec:p.spec})),
     nets:d.nets.map(n=>({name:n.name,kind:n.kind,voltage:n.voltage,pins:n.pins.map(id=>{
