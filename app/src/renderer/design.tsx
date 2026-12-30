@@ -536,7 +536,7 @@ export function Design({
               </div>
               <small>
                 会新建一个练习工程，不动你自己的图。目前做 24V
-                以内的低压小板，不做市电、锂电池充电和射频。
+                以内的低压小板，WiFi、蓝牙用现成模块插上去。不做市电和锂电池充电。
               </small>
             </div>
             <div className="foot">

@@ -83,6 +83,8 @@ function checkRevision(previous:Design,d:Design,plan:Plan,problems:Problem[]){
 }
 
 const RETRY=2
+// 一根线都没写，多半是把话写进了 doubts。当场退回重写，不当成电路有错去改。改板子时可以没有新网络。
+const unwired=(w:Wiring)=>w.nets.length||w.nc.length||w.removeNets.length?[]:['nets 不能为空，要写出全部网络。方案已经定好，这一步只管接线']
 async function run(text:string,options:Options,previous?:Design,again?:{from:Resume;answer:string}){
   const {provider,eda,signal,onEvent,learned=[],prefs:chosen={make:'hand',size:'0805'}}=options
   // 用户在原话里只点了一种大小，就按原话。
@@ -271,7 +273,7 @@ async function run(text:string,options:Options,previous?:Design,again?:{from:Res
     const wire=()=>{
       const all=parts()
       event('wire','根据实际脚号编写网表',all.map(p=>p.ref))
-      return ask(wiringSchema,wirePrompt,{...context,plan,parts:all.map(show),last,problems,doubts})
+      return ask(wiringSchema,wirePrompt,{...context,plan,parts:all.map(show),last,problems,doubts},w=>previous?[]:unwired(w))
     }
     const show=({device,...p}:Design['parts'][number])=>({...p,device:compact(device),pins:device.pins})
     // 换掉、加上或去掉几个件，其余已经选好的都不动。
@@ -307,6 +309,7 @@ async function run(text:string,options:Options,previous?:Design,again?:{from:Res
         const r=await ask(repairSchema,repairPrompt+hint,{...context,shelf,plan,parts:all.map(show),last,problems,doubts,stuck:stale>0},r=>[
           ...r.parts.flatMap(p=>!/^[A-Z]+\d+$/.test(p.ref)?['位号格式不对 '+p.ref]:r.remove.includes(p.ref)?['位号同时在 parts 和 remove 里 '+p.ref]:[]),
           ...(new Set(r.parts.map(p=>p.ref)).size<r.parts.length?['parts 里位号重复']:[]),
+          ...(r.wiring&&!previous?unwired(r.wiring):[]),
           ...(problems.length&&!r.parts.length&&!r.remove.length&&!r.wiring?['还有 problems，parts、remove、wiring 不能都空着']:[]),
         ])
         note(r.note)

@@ -163,3 +163,22 @@ test('请求中断也带着进度，接着做不重来',async()=>{
   assert.ok(next.ok,JSON.stringify(next).slice(0,300))
   assert.equal(f.requests.length,count+1)
 })
+
+test('一根线都没写当场退回重写，不算电路有错，也不进修正',async()=>{
+  let n=0
+  const f=fake('',(s,data)=>{
+    if(s!==wiringSchema) return
+    if(n++){assert.match(data.format.errors[0],/nets 不能为空/);return}
+    return {...wiring,nets:[],nc:[],doubts:['我觉得不该做']}
+  })
+  const r=await designBoard(text,f)
+  assert.ok(r.ok,JSON.stringify(r).slice(0,300))
+  assert.equal(n,2)
+  assert.ok(!f.requests.some(q=>q.schema===repairSchema))
+})
+
+test('规则说清无线用现成模块能做，自己画射频不做',async()=>{
+  const {rules}=await import('../src/design/prompts.ts')
+  assert.match(rules,/蓝牙[^\n]*支持/)
+  assert.match(rules,/自己画天线或射频电路[^\n]*不支持/)
+})
