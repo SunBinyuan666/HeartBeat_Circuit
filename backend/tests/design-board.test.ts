@@ -47,7 +47,8 @@ function fake(d:Design,{raw=board(),rats=0}={}) {
     }
     if (op.kind==='route') {
       // 正常时布线器跳过地，最后一次才让它连地一起布。
-      const {skipNets,classes}=(op.config ?? {}) as {skipNets?:string[];classes?:{nets:string[];widths:number[]}[]}
+      const {skipNets,classes,layers}=(op.config ?? {}) as {skipNets?:string[];layers?:{cost:number}[];classes?:{nets:string[];widths:number[]}[]}
+      if (op.config) assert.ok(layers![1]!.cost>layers![0]!.cost,'背面要留给地')
       if (op.config) assert.deepEqual([skipNets,classes![0]!.nets],[['GND'],['VCC','LAMP_NEG']])
       else assert.deepEqual(op.power,['VCC','LAMP_NEG','GND'])
       widths.push([op.config?'plane':'all',(classes?.[0]!.widths ?? op.widths)![0]])

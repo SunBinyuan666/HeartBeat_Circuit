@@ -99,15 +99,16 @@ export async function makeBoard(d:Design,projectId:string,execute:Execute,{signa
   const net=ground(d),bare=raw
   const wide=d.nets.filter(n=>n.kind!=='signal' && n.name!==net).map(n=>n.name)
   // 布线器每次结果不同，没布通或规则没过就退回摆好的样子再布，电源线细一档。最后一次让布线器连地也一起布。
-  for (const [widths,plane] of [[[40,25,15,10],true],[[25,15,10],true],[[25,15,10],false]] as const) {
+  // back 是走背面的代价：线尽量走正面，背面的地铜才不会被切碎，切断了就再加大。
+  for (const [widths,back] of [[[40,25,15,10],2],[[25,15,10],4],[[25,15,10],0]] as const) {
     if (raw!==bare) raw=(await run({kind:'undo',target:bare})).raw
     onEvent?.({stage:'route',refs:[],raw,again:widths[0]<40})
-    if (plane) raw=(await run({kind:'ground',net,...groundVias(raw,net,size,'pins')})).raw
-    raw=(await run(plane?{kind:'route',config:{keepExisting:true,skipNets:[net],rules:{clearance:8,padClearance:8},
+    if (back) raw=(await run({kind:'ground',net,...groundVias(raw,net,size,'pins')})).raw
+    raw=(await run(back?{kind:'route',config:{keepExisting:true,layers:[{id:1,cost:1},{id:2,cost:back}],skipNets:[net],rules:{clearance:8,padClearance:8},
       classes:[{name:'power',nets:wide,widths,priority:5},{name:'sig',nets:['*'],width:10}]}}
       :{kind:'route',power:[...wide,net],widths:[...widths]})).raw
     tell('pour')
-    if (plane) raw=(await run({kind:'ground',net,...groundVias(raw,net,size,'stitch')})).raw
+    if (back) raw=(await run({kind:'ground',net,...groundVias(raw,net,size,'stitch')})).raw
     raw=(await run({kind:'pour',size,net})).raw
     issues=stop('pour')
     if (issues.length) continue
