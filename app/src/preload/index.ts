@@ -12,6 +12,7 @@ const api: Panel = {
   saveKey: (vendor, key) => ipc.invoke('saveKey', vendor, key),
   clearKey: (vendor) => ipc.invoke('clearKey', vendor),
   testAI: () => ipc.invoke('testAI'),
+  models: () => ipc.invoke('models'),
   stopTest: () => ipc.send('stopTest'),
   demo: (action, revision) => ipc.send(`demo:${action}`, { revision }),
   locate: (key) => ipc.send('locate', key),

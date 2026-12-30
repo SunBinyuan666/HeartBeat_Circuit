@@ -62,6 +62,9 @@ test('设置逐项恢复，坏文件回默认，非法写入不破坏已有值',
       ai: 'codex',
       questions: 'normal',
       motion: 'full',
+      chat: 'fast',
+      design: 'careful',
+      models: { codex: '', claude: '', deepseek: '' },
     }
     expect(readSettings(file)).toEqual(defaults)
     writeFileSync(file, '{')
@@ -70,13 +73,24 @@ test('设置逐项恢复，坏文件回默认，非法写入不破坏已有值',
     expect(readSettings(file)).toEqual({ ...defaults, theme: 'light' })
     const old = { interval: 'save', depth: 'advanced', theme: 'light' }
     writeFileSync(file, JSON.stringify(old))
-    expect(readSettings(file)).toEqual({ ...old, ai: 'codex', questions: 'normal', motion: 'full' })
-    const next = { ...old, ai: 'off', questions: 'few', motion: 'light' }
+    expect(readSettings(file)).toEqual({ ...defaults, ...old })
+    const next = {
+      ...defaults,
+      ...old,
+      ai: 'off',
+      questions: 'few',
+      motion: 'light',
+      design: 'normal',
+      models: { ...defaults.models, codex: 'gpt-6.2-sol' },
+    }
     saveSettings(file, next)
     expect(readSettings(file)).toEqual(next)
     expect(() => saveSettings(file, { ...next, depth: 'x' })).toThrow()
     expect(() => saveSettings(file, { ...next, ai: 'unknown' })).toThrow()
     expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual(next)
+    // 型号名只收普通字符，写坏的按自动处理。
+    saveSettings(file, { ...next, models: { codex: 'a b"', claude: 3 } })
+    expect(readSettings(file).models).toEqual(defaults.models)
   } finally {
     rmSync(dir, { recursive: true })
   }

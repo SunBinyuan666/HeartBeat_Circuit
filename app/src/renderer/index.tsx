@@ -1,13 +1,13 @@
 import { AnimatePresence, MotionConfig, motion } from 'motion/react'
 import { useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { choices, type EdaStatus, type Panel, type Settings, type State } from '../shared/types'
+import type { EdaStatus, Panel, Settings, State } from '../shared/types'
 import { Design } from './design'
 import { Icon } from './icons'
 import { Archive } from './learning'
 import { Lesson, Locate, Location } from './lesson'
 import { enter, useLevel } from './motion'
-import { AISettings } from './xiaoxin'
+import { AISettings, ModelPicker } from './xiaoxin'
 import './style.css'
 
 declare global {
@@ -83,17 +83,23 @@ function Connection({ status: s }: { status: EdaStatus }) {
 const groups = [
   { title: '外观', keys: ['theme', 'motion'] },
   { title: '学习', keys: ['questions', 'depth', 'interval'] },
-  { title: '小芯', keys: ['ai'] },
+  { title: '小芯', keys: ['ai', 'chat', 'design'] },
 ] as const
-const labels: Record<keyof Settings, string> = {
+type Choice = Exclude<keyof Settings, 'models'>
+const speeds = { fast: '快', normal: '均衡', careful: '认真' }
+const labels: Record<Choice, string> = {
   interval: '自动检查间隔',
   depth: '讲解深度',
   theme: '主题',
   ai: '小芯的 AI 来源',
+  chat: '聊天和讲解用',
+  design: '设计电路用',
   questions: '提问频率',
   motion: '动画强度',
 }
-const names: Record<keyof Settings, Record<string, string>> = {
+const names: Record<Choice, Record<string, string>> = {
+  chat: speeds,
+  design: speeds,
   interval: { '30': '30 秒', '60': '60 秒', '120': '120 秒', save: '只在保存时' },
   depth: { beginner: '初学', advanced: '进阶，默认展开推导' },
   theme: { dark: '电路板', light: '图纸' },
@@ -103,34 +109,42 @@ const names: Record<keyof Settings, Record<string, string>> = {
 }
 function Preferences({ settings, hasKey }: { settings: Settings; hasKey: boolean }) {
   const [failed, setFailed] = useState(false)
+  async function save(patch: Partial<Settings>) {
+    try {
+      await api.save({ ...settings, ...patch })
+      setFailed(false)
+    } catch {
+      setFailed(true)
+    }
+  }
   return (
     <>
       <h1>设置</h1>
       {groups.map(({ title, keys }) => (
         <section key={title} className="setting-group">
           <h2>{title}</h2>
-          {keys.map((key) => (
-            <label key={key}>
-              <span>{labels[key]}</span>
-              <select
-                value={settings[key]}
-                onChange={async (e) => {
-                  try {
-                    await api.save({ ...settings, [key]: e.target.value })
-                    setFailed(false)
-                  } catch {
-                    setFailed(true)
-                  }
-                }}
-              >
-                {choices[key].map((v) => (
-                  <option key={v} value={v}>
-                    {names[key][v]}
-                  </option>
-                ))}
-              </select>
-            </label>
-          ))}
+          {keys
+            .filter((key) => settings.ai !== 'off' || (key !== 'chat' && key !== 'design'))
+            .map((key) => (
+              <label key={key}>
+                <span>{labels[key]}</span>
+                <select value={settings[key]} onChange={(e) => save({ [key]: e.target.value })}>
+                  {Object.entries(names[key]).map(([v, name]) => (
+                    <option key={v} value={v}>
+                      {name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ))}
+          {title === '小芯' && settings.ai !== 'off' && (
+            <ModelPicker
+              key={settings.ai}
+              ai={settings.ai}
+              value={settings.models[settings.ai]}
+              pick={(id) => save({ models: { ...settings.models, [settings.ai]: id } })}
+            />
+          )}
         </section>
       ))}
       {failed && <p role="alert">设置保存失败，请检查目录权限。</p>}

@@ -1,3 +1,4 @@
+import type { Model } from '../../../backend/src/ai/models.ts'
 import type { Reason, Vendor } from '../../../backend/src/ai/provider.ts'
 import type { Kind, Reply, testXiaoxin } from '../../../backend/src/ai/xiaoxin.ts'
 import type { Design } from '../../../backend/src/design/model.ts'
@@ -26,10 +27,15 @@ export const choices = {
   depth: ['beginner', 'advanced'],
   theme: ['dark', 'light'],
   ai: ['codex', 'claude', 'deepseek', 'off'],
+  chat: ['fast', 'normal', 'careful'],
+  design: ['careful', 'normal', 'fast'],
   questions: ['normal', 'few', 'off'],
   motion: ['full', 'light', 'off'],
 } as const
-export type Settings = { [K in keyof typeof choices]: (typeof choices)[K][number] }
+type Choices = { [K in keyof typeof choices]: (typeof choices)[K][number] }
+// 空着的型号按档位自动选。
+export type Settings = Choices & { models: Record<Vendor, string> }
+export type { Model }
 export type KeyVendor = Exclude<Vendor, 'codex'>
 export type Message = Pick<Reply, 'emotion' | 'action'> & {
   id: number
@@ -41,7 +47,8 @@ export type Message = Pick<Reply, 'emotion' | 'action'> & {
   status: 'queued' | 'thinking' | 'typing' | 'done' | 'stopped' | 'error'
   reason?: Reason
 }
-export type TestResult = Awaited<ReturnType<typeof testXiaoxin>>
+export type TestResult =
+  Awaited<ReturnType<typeof testXiaoxin>> | { ok: false; reason: Reason; design: true }
 export type State = ReturnType<ReturnType<typeof controller>['snapshot']> & {
   custom: CustomState
   messages: Message[]
@@ -109,6 +116,7 @@ export type Panel = {
   saveKey: (vendor: KeyVendor, key: string) => Promise<string>
   clearKey: (vendor: KeyVendor) => Promise<string>
   testAI: () => Promise<TestResult | null>
+  models: () => Promise<Model[]>
   stopTest: () => void
   locate: (key: string) => void
   copyRef: () => void

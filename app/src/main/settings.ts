@@ -8,7 +8,13 @@ export function validate(value: unknown, strict = false): Settings {
     if (strict) throw Error('无效设置')
     return [key, options[0]]
   })
-  return Object.fromEntries(entries)
+  const picked = value && typeof value === 'object' ? Reflect.get(value, 'models') : undefined
+  const vendors = choices.ai.filter((v) => v !== 'off')
+  const models = vendors.map((vendor) => {
+    const id = picked && typeof picked === 'object' ? Reflect.get(picked, vendor) : ''
+    return [vendor, typeof id === 'string' && /^[\w.:-]{0,60}$/.test(id) ? id : '']
+  })
+  return { ...Object.fromEntries(entries), models: Object.fromEntries(models) }
 }
 export function readSettings(file: string) {
   try {

@@ -205,7 +205,7 @@ test('最多保留 40 条，切换来源或密钥释放旧实例，关闭 AI 和
   expect(talk.snapshot()).toEqual([])
 })
 
-test('连接测试可停，切换来源中止，30 秒超时，过期结果不返回', async () => {
+test('连接测试可停，切换来源中止，两分钟超时，过期结果不返回', async () => {
   vi.useFakeTimers()
   const { talk, check, dispose } = setup()
   const late = Promise.withResolvers<{ ok: true; passed: number; total: number; failed: string[] }>()
@@ -218,7 +218,7 @@ test('连接测试可停，切换来源中止，30 秒超时，过期结果不�
   talk.configure('deepseek')
   expect(await second).toBeNull()
   const third = talk.test()
-  vi.advanceTimersByTime(30000)
+  vi.advanceTimersByTime(120_000)
   expect(await third).toEqual({ ok: false, reason: 'timeout' })
   expect(check.mock.calls[2][1]?.aborted).toBe(true)
   late.resolve({ ok: true, passed: 3, total: 4, failed: [] })
@@ -226,6 +226,25 @@ test('连接测试可停，切换来源中止，30 秒超时，过期结果不�
   talk.dispose()
   talk.dispose()
   expect(dispose).toHaveBeenCalledTimes(2)
+})
+
+test('设计用的型号另外试一句，不能用就说明是哪一路', async () => {
+  const { talk, check } = setup()
+  check.mockResolvedValue({ ok: true, passed: 4, total: 4, failed: [] })
+  const design = vi.fn(async () => ({ ok: false as const, reason: 'no_model' as const }))
+  expect(await talk.test(design)).toEqual({ ok: false, reason: 'no_model', design: true })
+  expect(await talk.test(vi.fn(async () => ({ ok: true as const, value: { ok: true } })))).toMatchObject(
+    { ok: true },
+  )
+  // 连上了只是答得不合格式，也算能用。
+  expect(await talk.test(async () => ({ ok: false, reason: 'invalid_output' }))).toMatchObject({
+    ok: true,
+  })
+  check.mockResolvedValue({ ok: false, reason: 'auth' })
+  design.mockClear()
+  expect(await talk.test(design)).toEqual({ ok: false, reason: 'auth' })
+  expect(design).not.toHaveBeenCalled()
+  talk.dispose()
 })
 
 test('新课立即可聊天和要提示，用户原话不写盘', async () => {

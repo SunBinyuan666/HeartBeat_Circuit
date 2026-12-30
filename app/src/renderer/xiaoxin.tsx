@@ -1,5 +1,5 @@
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import type { Message, Settings } from '../shared/types'
+import type { Message, Model, Settings } from '../shared/types'
 import { type Emotion, Face } from './face'
 import { Icon } from './icons'
 
@@ -11,6 +11,46 @@ const moods = {
   sad: '难过',
   celebrate: '庆祝',
 }
+export function ModelPicker({
+  ai,
+  value,
+  pick,
+}: {
+  ai: Exclude<Settings['ai'], 'off'>
+  value: string
+  pick: (id: string) => void
+}) {
+  const [list, setList] = useState<Model[] | null>(null)
+  async function load() {
+    setList(await window.panel.models().catch(() => []))
+  }
+  const shown = value && !list?.some((m) => m.id === value) ? [{ id: value, name: value }] : []
+  return (
+    <>
+      <p className="muted">
+        档位越高想得越久，也越费{ai === 'codex' ? '额度' : '钱'}。设计电路建议用「认真」。
+      </p>
+      <details className="models" onToggle={(e) => e.currentTarget.open && !list?.length && load()}>
+        <summary>指定型号{value && `，现在是 ${value}`}</summary>
+        <label>
+          <span>型号</span>
+          <select value={value} onChange={(e) => pick(e.target.value)}>
+            <option value="">自动，按档位选</option>
+            {[...shown, ...(list ?? [])].map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        {!list && <p className="muted">正在查你能用的型号…</p>}
+        {list && !list.length && <p className="muted">没查到型号列表，用自动就行。</p>}
+        {value && <p className="muted">聊天和设计都用这个型号，档位只管想多久。</p>}
+      </details>
+    </>
+  )
+}
+
 function reason(value: Message['reason'], ai: Settings['ai']) {
   const labels: Partial<Record<NonNullable<Message['reason']>, string>> = {
     not_installed: '没找到 Codex。请先安装 Codex 桌面版或命令行并登录，再点「测试连接」',
@@ -21,6 +61,7 @@ function reason(value: Message['reason'], ai: Settings['ai']) {
     balance: '余额不足',
     rate_limit: '用得太快或额度用完，等一会儿再试',
     network: '网络连不上',
+    no_model: '你的账号用不了这个型号，请在设置里换一个',
     timeout: '等太久没有回应',
     refusal: '这个问题它不肯答，换个说法',
   }
@@ -67,7 +108,10 @@ export function AISettings({ ai, hasKey }: { ai: Settings['ai']; hasKey: boolean
     try {
       const value = await api.testAI()
       if (id !== generation.current || !value) return
-      if (!value.ok) return setResult(reason(value.reason, ai))
+      if (!value.ok)
+        return setResult(
+          `${'design' in value ? '聊天正常，但设计用的不行：' : ''}${reason(value.reason, ai)}`,
+        )
       const score = `${value.passed}/${value.total}`
       setResult(
         value.passed === value.total

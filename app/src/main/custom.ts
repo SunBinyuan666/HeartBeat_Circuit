@@ -16,7 +16,7 @@ import type { CustomAction, CustomStage, CustomState } from '../shared/types'
 export type Link = { projectId: string; pcb: Execute }
 export type Made = Link & { path: string | null; eda: Eda }
 type Ports = {
-  provider: () => Provider | null
+  provider: (use: 'chat' | 'design') => Provider | null
   // 每次都画进新建的练习工程，绝不碰用户自己的图。
   create: (signal: AbortSignal) => Promise<Made>
   current: () => Link | null
@@ -52,6 +52,7 @@ const reasons: Record<string, string> = {
   auth: 'AI 还没登录或密钥无效，请到设置里检查。',
   balance: 'AI 账户余额不足，请到设置里换一个来源或充值。',
   rate_limit: 'AI 用得太频繁或额度用完了，过一会儿再试。',
+  no_model: '你的账号用不了设置里选的型号，请到设置里换一个。',
   network: '连不上 AI，请检查网络后重试。',
   not_installed: '没找到 Codex，请先安装并登录，或在设置里换成自己的密钥。',
   timeout: 'AI 想得太久，这次没有结果，请重试。',
@@ -181,7 +182,7 @@ export function customBoard(
 
   // 从一句话或一条修改意见做到检查通过。改板子也另建工程，旧的那版原样留着。
   async function build(text: string, from: Design | null, signal: AbortSignal) {
-    const provider = ports.provider()
+    const provider = ports.provider('design')
     if (!provider) throw Error('还没选 AI。请先在设置里选 Codex，或填自己的 API 密钥。')
     update({ stage: 'plan', message: '正在新建练习工程' })
     const made = await ports.create(signal)
@@ -201,7 +202,7 @@ export function customBoard(
       saved = settled = mine
       show(design)
       persist()
-      void tell(design, provider as Provider, signal).then(
+      void tell(design, ports.provider('chat') ?? (provider as Provider), signal).then(
         (story) => {
           if (saved !== mine) return
           mine.story = story
@@ -416,7 +417,7 @@ export function customBoard(
   }
 
   async function say(said: string) {
-    const provider = ports.provider()
+    const provider = ports.provider('chat')
     const id = ++serial
     const put = (patch: Partial<CustomState['chat'][number]>) =>
       update({ chat: state.chat.map((m) => (m.id === id ? { ...m, ...patch } : m)) })

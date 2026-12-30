@@ -1,5 +1,11 @@
 import type { createProvider, History, Vendor } from '../../../backend/src/ai/provider.ts'
-import { askXiaoxin, type Context, type Kind, testXiaoxin } from '../../../backend/src/ai/xiaoxin.ts'
+import {
+  askXiaoxin,
+  type Context,
+  type Kind,
+  ping,
+  testXiaoxin,
+} from '../../../backend/src/ai/xiaoxin.ts'
 import type { Message, Settings, TestResult } from '../shared/types'
 import { canHint, context, type Material } from './context'
 
@@ -65,19 +71,24 @@ export function conversation(
     client = undefined
     source = next
   }
-  async function test(): Promise<TestResult | null> {
+  // design 是设计整块板用的那一路，型号或强度和聊天不同时才需要另外试。
+  async function test(design?: Client): Promise<TestResult | null> {
     if (source === 'off') return null
     stopTest()
     const request = new AbortController()
     testing = request
     const { signal } = request
-    const timeout = setTimeout(() => request.abort('timeout'), 30000)
+    const timeout = setTimeout(() => request.abort('timeout'), 120_000)
     try {
       client ??= create(source)
       const cancelled = new Promise<null>((resolve) => {
         signal.addEventListener('abort', () => resolve(null), { once: true })
       })
       const result = await Promise.race([testAI(client, signal), cancelled])
+      if (result?.ok && design) {
+        const reason = await Promise.race([ping(design, signal), cancelled])
+        if (reason && !signal.aborted) return { ok: false, reason, design: true }
+      }
       if (testing !== request) return null
       return signal.aborted ? { ok: false, reason: 'timeout' } : result
     } catch {

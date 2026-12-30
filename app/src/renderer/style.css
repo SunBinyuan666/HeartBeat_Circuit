@@ -1223,6 +1223,13 @@ dt {
 .setting-group select {
   flex: 0 1 190px;
 }
+.setting-group > p,
+.models {
+  margin-top: var(--s2);
+}
+.models p {
+  margin-top: var(--s1);
+}
 .ai-settings {
   display: grid;
   gap: var(--s3);

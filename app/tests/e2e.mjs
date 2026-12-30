@@ -973,7 +973,23 @@ const flows = {
     await page.getByRole('option', { name: 'Codex', exact: true }).waitFor({ state: 'attached' })
     await click('测试连接')
     await page.locator('.ai-settings [role=status]').getByText(login).waitFor()
+    // 档位和型号能选，重开设置还在，换来源后各用各的型号。
+    await page.getByLabel('设计电路用').selectOption('normal')
+    await page.getByText('指定型号').click()
+    await page.locator('.models select').selectOption('gpt-fake')
+    await until(
+      (s) => s.settings.models.codex === 'gpt-fake' && s.settings.design === 'normal',
+      '型号没有保存',
+    )
+    await page.getByText('现在是 gpt-fake').waitFor()
+    await t.both('settings-model')
     await page.getByLabel('小芯的 AI 来源').selectOption('claude')
+    await page.getByText('指定型号').click()
+    await page
+      .locator('.models select')
+      .getByRole('option', { name: /Sonnet/ })
+      .waitFor({ state: 'attached' })
+    assert.equal(await page.locator('.models select').inputValue(), '')
     const key = 'fake-m4-key-12345678'
     const field = page.getByLabel('密钥', { exact: true })
     assert.equal(await field.getAttribute('type'), 'password')

@@ -201,6 +201,12 @@ export async function askXiaoxin(context: Context, options: Options): Promise<Re
   return { ok: true, value }
 }
 
+// 只看这一路能不能用，不管答得好不好。
+export async function ping(provider: Provider, signal?: AbortSignal): Promise<Reason | null> {
+  const result = await provider({ system: '只回复 {"ok":true}', user: '测试', schema: z.strictObject({ ok: z.boolean() }), signal })
+  return result.ok || result.reason === 'invalid_output' ? null : result.reason
+}
+
 export async function testXiaoxin(provider: Provider, signal?: AbortSignal):
   Promise<{ ok: true; passed: number; total: number; failed: string[] } | { ok: false; reason: Reason }> {
   const follow = '那换大一点会怎样？'

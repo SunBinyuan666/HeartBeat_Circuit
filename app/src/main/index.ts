@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { basename, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { isDeepStrictEqual } from 'node:util'
 import {
   app,
   BrowserWindow,
@@ -12,13 +13,15 @@ import {
   screen,
   shell,
 } from 'electron'
+import { known, tune } from '../../../backend/src/ai/models.ts'
 import { createProvider, type Vendor } from '../../../backend/src/ai/provider.ts'
+import { codexModels } from '../../../backend/src/ai/providers/codex.ts'
 import { classifyDrc, EdaAdapter } from '../../../backend/src/eda/adapter.ts'
 import { createPractice, openPractice } from '../../../backend/src/eda/practice.ts'
 import { invoke } from '../../../backend/src/eda/session.ts'
 import { lesson } from '../../../backend/src/lesson/content.ts'
 import { edaLocator } from '../../../backend/src/locate.ts'
-import { demoActions, type EdaStatus, type State } from '../shared/types'
+import { demoActions, type EdaStatus, type Model, type State } from '../shared/types'
 import { customBoard, customStorage } from './custom'
 import { monitor } from './eda-monitor'
 import { fakeAI } from './fake-ai'
@@ -114,28 +117,26 @@ function start() {
         },
         async (ids, page, all) => (await adapter.locate?.(ids, page, all)) ?? { located: false },
       )
-  function provider(vendor: Vendor) {
+  type Use = 'chat' | 'design'
+  const tuning = (vendor: Vendor, use: Use) =>
+    tune(vendor, state.settings[use], state.settings.models[vendor])
+  function provider(vendor: Vendor, use: Use = 'chat') {
     const key = vendor === 'codex' ? undefined : vault.read(vendor)
     if (vendor !== 'codex' && !key) return async () => ({ ok: false as const, reason: 'auth' as const })
     if (!app.isPackaged && (fake || process.env.XINDONG_FAKE_AI !== undefined)) return fakeAI
-    return createProvider(vendor, key)
+    return createProvider(vendor, key, tuning(vendor, use))
   }
-  const talk = conversation(course.material, send, provider)
+  const talk = conversation(course.material, send, (vendor) => provider(vendor))
   // 设计整块板的请求又长又多，和课堂聊天分开连接。
-  let designer: { vendor: Vendor; ask: ReturnType<typeof provider> } | undefined
+  type Client = { key: string; ask: ReturnType<typeof provider> }
+  const clients: Partial<Record<Use, Client>> = {}
+  // 换了型号后，正在画的那块板还在用旧的一路，等它空下来再关。
+  let retired: Client[] = []
   const model = board && fakeCustom(process.env)
   const custom = customBoard(
     customStorage(app.getPath('userData')),
     model?.ports ?? {
-      provider() {
-        const { ai } = state.settings
-        if (ai === 'off') return null
-        if (designer?.vendor !== ai) {
-          dropDesigner()
-          designer = { vendor: ai, ask: provider(ai) }
-        }
-        return designer.ask
-      },
+      provider: client,
       async create(signal) {
         const { opened, path } = await newPractice(signal)
         const { projectId, pageId, sessionId } = opened
@@ -162,10 +163,26 @@ function start() {
     send,
     model?.engine,
   )
-  function dropDesigner() {
-    const old = designer?.ask
-    designer = undefined
-    if (old && 'dispose' in old) (old as { dispose?: () => void }).dispose?.()
+  function client(use: Use) {
+    const { ai } = state.settings
+    if (ai === 'off') return null
+    const key = JSON.stringify([ai, tuning(ai, use)])
+    const old = clients[use]
+    if (old?.key === key) return old.ask
+    if (old) retired.push(old)
+    const ask = provider(ai, use)
+    clients[use] = { key, ask }
+    return ask
+  }
+  function release() {
+    for (const { ask } of retired) if ('dispose' in ask) (ask as { dispose?: () => void }).dispose?.()
+    retired = []
+  }
+  function dropClients() {
+    retired.push(...Object.values(clients))
+    delete clients.chat
+    delete clients.design
+    release()
   }
   const state: State = {
     ...course.snapshot(),
@@ -182,7 +199,7 @@ function start() {
     const { ai } = state.settings
     state.hasKey = (ai === 'claude' || ai === 'deepseek') && !!vault.read(ai)
     talk.configure(ai)
-    dropDesigner()
+    dropClients()
   }
   configureAI()
   const win = new BrowserWindow({
@@ -421,7 +438,20 @@ function start() {
   ipcMain.handle('testAI', (e, ...args) => {
     if (!trusted(e, args) || state.lesson.busy || (state.settings.ai !== 'codex' && !state.hasKey))
       return null
-    return talk.test()
+    const { ai, chat, design } = state.settings
+    return talk.test(ai !== 'off' && chat !== design ? (client('design') ?? undefined) : undefined)
+  })
+  let codexList: Promise<Model[]> | undefined
+  ipcMain.handle('models', async (e, ...args): Promise<Model[]> => {
+    const { ai } = state.settings
+    if (!trusted(e, args) || ai === 'off') return []
+    if (ai !== 'codex') return known[ai]
+    if (!app.isPackaged && (fake || process.env.XINDONG_FAKE_AI !== undefined))
+      return [{ id: 'gpt-fake', name: 'GPT Fake' }]
+    codexList ??= codexModels()
+    const list = await codexList
+    if (!list.length) codexList = undefined
+    return list
   })
   ipcMain.handle('read', (e, ...args) => {
     if (trusted(e, args)) return state
@@ -441,9 +471,13 @@ function start() {
   })
   ipcMain.handle('save', (e, ...args) => {
     if (!trusted(e, args, 1)) throw Error('无效请求')
-    const previous = state.settings.ai
+    const previous = state.settings
     state.settings = saveSettings(file, args[0])
-    if (state.settings.ai !== previous) configureAI()
+    const now = state.settings
+    if (now.ai !== previous.ai) configureAI()
+    else if (now.chat !== previous.chat || !isDeepStrictEqual(now.models, previous.models))
+      talk.configure(now.ai)
+    if (!custom.busy()) release()
     course.setInterval(state.settings.interval)
     send()
   })
@@ -458,7 +492,7 @@ function start() {
   win.on('closed', () => {
     course.dispose()
     custom.dispose()
-    dropDesigner()
+    dropClients()
     clearInterval(timer)
     talk.dispose()
   })

@@ -139,7 +139,8 @@ test('主进程校验来源，移动只跟随一次，拖出暂停，腾位置�
     const stopped = testAI?.(trusted)
     ipc.emit('stopTest', trusted)
     expect(await stopped).toBeNull()
-    expect(createProvider).toHaveBeenCalledOnce()
+    // 聊天和设计的档位不同，各用一路。
+    expect(createProvider).toHaveBeenCalledTimes(2)
     vi.advanceTimersByTime(500)
     expect(win.setBounds).toHaveBeenCalledTimes(1)
     expect(win.moveTop).toHaveBeenCalledTimes(1)
@@ -187,5 +188,5 @@ test('主进程校验来源，移动只跟随一次，拖出暂停，腾位置�
     win.emit('closed')
     vi.useRealTimers()
   }
-  expect(dispose).toHaveBeenCalledOnce()
+  expect(dispose).toHaveBeenCalledTimes(2)
 })

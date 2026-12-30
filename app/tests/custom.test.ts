@@ -55,6 +55,19 @@ test('一句话做到检查通过，各阶段依次出现，讲解和方案都�
   expect(board.owns(store.load()?.projectId ?? '')).toBe(true)
 }, 20000)
 
+test('设计用设计那一路，讲解和插话用聊天那一路', async () => {
+  const used: string[] = []
+  const provider = (use: string) => {
+    used.push(use)
+    return async () => ({ ok: false as const, reason: 'api' as const })
+  }
+  const { board, until } = setup({}, { ports: { provider } })
+  board.act({ type: 'start', text })
+  await until((s) => s.status === 'done')
+  board.act({ type: 'say', text: '这是什么' })
+  expect(used).toEqual(['design', 'chat', 'chat'])
+}, 20000)
+
 test('重开后回到上次的板，没打开工程时不能检查', async () => {
   const { board, store, ports, engine, until } = setup()
   board.act({ type: 'start', text })
