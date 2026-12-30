@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { z } from 'zod'
 import { locateCodex } from '../../locate.ts'
+import { tune, type Model, type Tuning } from '../models.ts'
 import type { Provider, Reason } from '../provider.ts'
 
 const args = [
@@ -27,7 +28,7 @@ type Event = {
   turn?: { id: string; status: string; error?: unknown }
   willRetry?: boolean
 }
-type Response = { thread?: { id: string }; turn?: { id: string } }
+type Response = { thread?: { id: string }; turn?: { id: string }; data?: { id: string; displayName?: string; hidden?: boolean }[] }
 
 export function windowsCodex(env = process.env) {
   const exe = locateCodex({ env })
@@ -62,6 +63,7 @@ function kill(child: Child) {
 function classify(message: string): Reason {
   if (/\b401\b|unauthorized|not (?:logged|signed) in|log\s*in required|codex login|please log in|未登录/i.test(message)) return 'auth'
   if (/\b429\b|usage[_ ]limit|rate[_ ]limit|too many requests/i.test(message)) return 'rate_limit'
+  if (/model.{0,80}(?:not supported|not exist|not found|not available|requires a newer)|(?:unknown|unsupported|invalid) model/i.test(message)) return 'no_model'
   if (/network|disconnect|connection|error sending request|dns|ENOTFOUND|ECONN|ETIMEDOUT|offline|网络断开/i.test(message)) return 'network'
   return 'api'
 }
@@ -76,7 +78,7 @@ function exitReason(code: number | null, raw: Buffer): Reason {
   return classify(stderr)
 }
 
-function server(start: typeof launch, timeoutMs: number) {
+function server(start: typeof launch, { model, effort, timeoutMs }: Tuning) {
   const cwd = mkdtempSync(join(tmpdir(), 'xiaoxin-'))
   const cleanup = () => rmSync(cwd, { recursive: true, force: true, maxRetries: 3 })
   let child: Child
@@ -91,7 +93,8 @@ function server(start: typeof launch, timeoutMs: number) {
   let ready = false
   let id = 0
   let stderr = Buffer.alloc(0)
-  const pending = new Set<{ begin: () => void; fail: (reason: Reason) => void }>()
+  type Job = { begin: () => void; fail: (reason: Reason) => void }
+  const pending = new Set<Job>()
   const calls = new Map<number, (result: Response, error?: Reason) => void>()
   const threads = new Map<string, (method: string, params: Event) => void>()
 
@@ -217,7 +220,7 @@ function server(start: typeof launch, timeoutMs: number) {
         threads.set(threadId, notify)
         const input = history?.length ? JSON.stringify({ history, user }) : user
         call('turn/start', {
-          threadId, effort: 'low', input: [{ type: 'text', text: input, text_elements: [] }], outputSchema,
+          threadId, model, effort, input: [{ type: 'text', text: input, text_elements: [] }], outputSchema,
         }, (result, error) => {
           turnId = result.turn?.id
           if (error || !turnId) return fail(error ?? 'api')
@@ -227,9 +230,13 @@ function server(start: typeof launch, timeoutMs: number) {
       })
     }
 
-    pending.add(job)
     signal?.addEventListener('abort', abort, { once: true })
-    if (ready) begin()
+    enter(job)
+  })
+
+  function enter(job: Job) {
+    pending.add(job)
+    if (ready) job.begin()
     else if (!id) {
       call('initialize', { clientInfo: { name: 'xiaoxin', title: '芯动回路', version: '0.1.0' } }, (_, error) => {
         if (error) return terminate(error)
@@ -238,21 +245,50 @@ function server(start: typeof launch, timeoutMs: number) {
         for (const job of pending) job.begin()
       })
     }
+  }
+
+  // 这个账号能用哪些型号。查不到就返回空，照样能用自动。
+  const models = () => new Promise<Model[]>(resolve => {
+    const finish = (list: Model[]) => {
+      clearTimeout(timer)
+      pending.delete(job)
+      resolve(list)
+    }
+    const timer = setTimeout(() => finish([]), 20_000)
+    const job = {
+      fail: () => finish([]),
+      begin: () => call('model/list', {}, ({ data }) => finish((Array.isArray(data) ? data : [])
+        .filter(m => !m.hidden && typeof m.id === 'string').map(m => ({ id: m.id, name: m.displayName || m.id })))),
+    }
+    enter(job)
   })
 
   return {
     ask,
+    models,
     dispose: () => terminate('aborted'),
     get closed() { return closed || child.exitCode != null || child.signalCode != null },
   }
 }
 
-export function codexProvider(start = launch, timeoutMs = 60_000) {
+export async function codexModels(start = launch) {
+  let current: ReturnType<typeof server> | undefined
+  try {
+    current = server(start, tune('codex'))
+    return await current.models()
+  } catch {
+    return []
+  } finally {
+    current?.dispose()
+  }
+}
+
+export function codexProvider(start = launch, tuning: Tuning = tune('codex')) {
   let current: ReturnType<typeof server> | undefined
   const provider: Provider = async request => {
     if (request.signal?.aborted) return { ok: false, reason: 'aborted' }
     try {
-      if (!current || current.closed) current = server(start, timeoutMs)
+      if (!current || current.closed) current = server(start, tuning)
       return await current.ask(request)
     } catch (error) {
       return { ok: false, reason: (error as NodeJS.ErrnoException)?.code === 'ENOENT' ? 'not_installed' : 'api' }

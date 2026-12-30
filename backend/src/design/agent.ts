@@ -89,14 +89,24 @@ async function run(text:string,options:Options,previous?:Design){
     const stop=Promise.withResolvers<never>()
     const abort=()=>stop.reject(signal?.reason)
     signal?.addEventListener('abort',abort,{once:true})
-    const result=await Promise.race([stop.promise,
-      provider({system:rules+prompt,user:JSON.stringify(data),schema,signal,timeoutMs:180000})])
-      .finally(()=>signal?.removeEventListener('abort',abort))
-    signal?.throwIfAborted()
-    if(!result.ok) throw Object.assign(Error('AI 请求失败 '+result.reason),{reason:result.reason})
-    const parsed=schema.safeParse(result.value)
-    if(!parsed.success) throw Object.assign(Error('AI 输出格式错误 '+parsed.error.message),{reason:'invalid_output'})
-    return parsed.data
+    let input=data
+    try{
+      // DeepSeek 只保证是 JSON，不保证字段。格式错了把错处告诉它重写，不因为一个字段废掉整块板。
+      for(let left=2;;left--){
+        const result=await Promise.race([stop.promise,
+          provider({system:rules+prompt,user:JSON.stringify(input),schema,signal,timeoutMs:480000})])
+        signal?.throwIfAborted()
+        if(!result.ok&&(result.reason!=='invalid_output'||!left))
+          throw Object.assign(Error('AI 请求失败 '+result.reason),{reason:result.reason})
+        const parsed=result.ok?schema.safeParse(result.value):undefined
+        if(parsed?.success) return parsed.data
+        const errors=parsed?.error.issues.slice(0,20).map(e=>e.path.join('.')+' '+e.message)??['不是完整的 JSON']
+        if(!left) throw Object.assign(Error('AI 输出格式错误 '+errors.join('；')),{reason:'invalid_output'})
+        input={...data,format:{note:'上次的回答格式不对，按 errors 改好，完整重写一份。',errors,answer:result.ok?result.value:undefined}}
+      }
+    }finally{
+      signal?.removeEventListener('abort',abort)
+    }
   }
   try{
     event('plan',previous?'确定需要修改的器件和连线':'理解需求并拟定低压方案')

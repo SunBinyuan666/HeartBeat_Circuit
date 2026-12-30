@@ -1,11 +1,12 @@
 import type { z } from 'zod'
+import { tune, type Tuning } from './models.ts'
 import { anthropicProvider } from './providers/anthropic.ts'
 import { codexProvider } from './providers/codex.ts'
 import { deepseekProvider } from './providers/deepseek.ts'
 
 export const vendors = ['codex', 'claude', 'deepseek'] as const
 export type Vendor = typeof vendors[number]
-export type Reason = 'auth' | 'balance' | 'rate_limit' | 'network' | 'bad_request' | 'api'
+export type Reason = 'auth' | 'balance' | 'rate_limit' | 'network' | 'bad_request' | 'api' | 'no_model'
   | 'refusal' | 'max_tokens' | 'invalid_output' | 'not_installed' | 'timeout' | 'aborted'
 
 export type History = { said: string; reply: string }[]
@@ -30,10 +31,10 @@ export type Provider = (request: {
   onText?: (raw: string) => void
 }) => Promise<{ ok: true; value: unknown } | { ok: false; reason: Reason }>
 
-export function createProvider(vendor: Vendor, key?: string): Provider & { dispose?: () => void } {
+export function createProvider(vendor: Vendor, key?: string, tuning: Tuning = tune(vendor)): Provider & { dispose?: () => void } {
   switch (vendor) {
-    case 'codex': return codexProvider()
-    case 'claude': return anthropicProvider(key)
-    case 'deepseek': return deepseekProvider(key)
+    case 'codex': return codexProvider(undefined, tuning)
+    case 'claude': return anthropicProvider(key, tuning)
+    case 'deepseek': return deepseekProvider(key, tuning)
   }
 }

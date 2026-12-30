@@ -23,7 +23,7 @@ test('路灯分区串行放置，按移动后的真实坐标连线并逐脚回�
   assert.equal(f.wires.size,wiring.nets.flatMap(n=>n.pins).length)
   assert.equal(r.undo.length,3)
   assert.equal(r.undo.flatMap(x=>x.added).length,17)
-  assert.ok(f.requests.every(x=>x.timeoutMs===180000&&!x.system.includes(text)))
+  assert.ok(f.requests.every(x=>x.timeoutMs===480000&&!x.system.includes(text)))
   assert.deepEqual([...new Set(events.map(e=>e.stage))],['plan','search','select','pins','wire','verify','review','draw','readback','done'])
   assert.deepEqual(events.find(e=>e.stage==='review')?.design,r.design)
   const cells=new Set<string>()

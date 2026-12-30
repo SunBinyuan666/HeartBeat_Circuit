@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { tune, type Tuning } from '../models.ts'
 import { messages, type Provider, type Reason } from '../provider.ts'
 
 const errors: Record<number, Reason> = {
@@ -16,11 +17,11 @@ async function* lines(body: NonNullable<Response['body']>) {
   yield pending + decoder.decode()
 }
 
-function openAICompatible(baseUrl: string, model: string) {
-  return (key?: string): Provider => async ({ system, user, history, schema, signal, onText, timeoutMs }) => {
+function openAICompatible(baseUrl: string) {
+  return (key?: string, { model, effort, timeoutMs: usual }: Tuning = tune('deepseek')): Provider => async ({ system, user, history, schema, signal, onText, timeoutMs }) => {
     if (!key?.trim()) return { ok: false, reason: 'auth' }
     if (signal?.aborted) return { ok: false, reason: 'aborted' }
-    const timeout = AbortSignal.timeout(timeoutMs ?? 60_000)
+    const timeout = AbortSignal.timeout(timeoutMs ?? usual)
     const stop = signal ? AbortSignal.any([signal, timeout]) : timeout
     const json = z.toJSONSchema(schema)
     const chat = json.required?.includes('reply')
@@ -32,13 +33,17 @@ function openAICompatible(baseUrl: string, model: string) {
         headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
         signal: stop,
         body: JSON.stringify({
-          model, stream: true, max_tokens: chat ? 2000 : 16000,
+          model, stream: true, // 思考的字数也可能算进上限，留足余量。
+          max_tokens: effort ? 64000 : chat ? 2000 : 16000,
           messages: [{ role: 'system', content: system + format }, ...messages(user, history)],
-          response_format: { type: 'json_object' }, thinking: { type: 'disabled' },
+          response_format: { type: 'json_object' }, ...(effort ? { thinking: { type: 'enabled' }, reasoning_effort: effort } : { thinking: { type: 'disabled' } }),
         }),
       })
       if (!response.ok) {
-        void response.body?.cancel().catch(() => {})
+        if (response.status === 400 || response.status === 404) {
+          const text = await response.text().catch(() => '')
+          if (/model.{0,80}(?:not exist|not found|not supported)/i.test(text)) return { ok: false, reason: 'no_model' }
+        } else void response.body?.cancel().catch(() => {})
         return { ok: false, reason: errors[response.status] ?? 'api' }
       }
       if (!response.body) return { ok: false, reason: 'network' }
@@ -73,4 +78,4 @@ function openAICompatible(baseUrl: string, model: string) {
   }
 }
 
-export const deepseekProvider = openAICompatible('https://api.deepseek.com', 'deepseek-flash')
+export const deepseekProvider = openAICompatible('https://api.deepseek.com')

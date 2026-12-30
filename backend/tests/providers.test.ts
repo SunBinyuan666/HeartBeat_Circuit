@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { z } from 'zod'
+import { tune } from '../src/ai/models.ts'
 import { createProvider } from '../src/ai/provider.ts'
 
 const input = { system: '小芯', user: '学生', schema: z.strictObject({ reply: z.string().min(1).max(600) }) }
@@ -55,6 +56,33 @@ test('Claude 和 DeepSeek 把历史分成多轮，学生原话只放在数据里
       { role: 'user', content: input.user },
     ])
   }
+})
+
+test('档位换型号和强度，DeepSeek 设计时打开思考，用户指定的型号优先', async t => {
+  const fetch = t.mock.method(globalThis, 'fetch', async () => claude('end_turn'))
+  const body = async (...args: Parameters<typeof tune>) => {
+    await createProvider(args[0], 'fake', tune(...args))(input)
+    return JSON.parse(String(fetch.mock.calls.at(-1)!.arguments[1]!.body))
+  }
+  const strong = await body('claude', 'careful')
+  assert.deepEqual([strong.model, strong.output_config.effort], ['claude-opus-5-5', 'high'])
+  assert.ok(strong.max_tokens > 16000)
+  assert.equal((await body('claude', 'normal', 'claude-sonnet-5-5')).model, 'claude-sonnet-5-5')
+  fetch.mock.mockImplementation(async () => new Response(data(raw) + 'data: [DONE]\n'))
+  const pick = ({ model, thinking, reasoning_effort }: any) => [model, thinking.type, reasoning_effort]
+  assert.deepEqual(pick(await body('deepseek', 'careful')), ['deepseek-v4-pro', 'enabled', 'high'])
+  assert.deepEqual(pick(await body('deepseek', 'normal')), ['deepseek-flash', 'enabled', 'low'])
+  assert.deepEqual(pick(await body('deepseek', 'careful', 'deepseek-flash')), ['deepseek-flash', 'enabled', 'high'])
+  assert.deepEqual(pick(await body('deepseek', 'fast')), ['deepseek-flash', 'disabled', undefined])
+
+  // 思考的内容不能混进回答。
+  fetch.mock.mockImplementation(async () => new Response(
+    'data: ' + JSON.stringify({ choices: [{ delta: { reasoning_content: '先想想', content: null } }] }) + '\n' + data(raw) + 'data: [DONE]\n'))
+  assert.deepEqual(await createProvider('deepseek', 'fake', tune('deepseek', 'careful'))(input), { ok: true, value })
+  fetch.mock.mockImplementation(async () => Response.json({ error: { message: 'Model Not Exist' } }, { status: 400 }))
+  assert.deepEqual(await createProvider('deepseek', 'fake')(input), { ok: false, reason: 'no_model' })
+  fetch.mock.mockImplementation(async () => Response.json({ type: 'error', error: { type: 'not_found_error', message: 'model: x' } }, { status: 404 }))
+  assert.deepEqual(await createProvider('claude', 'fake')(input), { ok: false, reason: 'no_model' })
 })
 
 test('Claude 截断、拒答优先于格式错误，字段错误不泄漏原文', async t => {

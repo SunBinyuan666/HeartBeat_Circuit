@@ -4,6 +4,7 @@ import {mkdir,mkdtemp,readFile,writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {createProvider,vendors} from '../src/ai/provider.ts'
+import {tune,type Level} from '../src/ai/models.ts'
 import {createPractice} from '../src/eda/practice.ts'
 import {closeSession,invoke,openProject} from '../src/eda/session.ts'
 import {EdaAdapter} from '../src/eda/adapter.ts'
@@ -16,13 +17,14 @@ import {produce} from '../src/pcb/files.ts'
 import {boardView} from '../src/pcb/board.ts'
 import {removeLater} from '../../app/tests/leftover.ts'
 
-const [,,from='',text='']=process.argv
+const [,,from='',text='',level='careful',model='']=process.argv
 const saved=from.endsWith('.json')
 const vendor=saved?text?'codex':undefined:vendors.find(v=>v===from)
-if(!saved&&!(vendor&&text)) throw Error('n2-board <codex|claude|deepseek|design.json> ["<需求>"]')
+if(!saved&&!(vendor&&text)) throw Error('n2-board <codex|claude|deepseek|design.json> ["<需求>"] [fast|normal|careful] [型号]')
 const out='.artifacts/n2'
 await mkdir(out,{recursive:true})
-const provider=vendor&&createProvider(vendor,vendor==='claude'?process.env.ANTHROPIC_API_KEY:process.env.DEEPSEEK_API_KEY)
+const provider=vendor&&createProvider(vendor,vendor==='claude'?process.env.ANTHROPIC_API_KEY:process.env.DEEPSEEK_API_KEY,
+  tune(vendor,level as Level,model))
 const dir=await mkdtemp(join(tmpdir(),'heartbeat-hidden-'))
 await removeLater(dir)
 const began=Date.now()

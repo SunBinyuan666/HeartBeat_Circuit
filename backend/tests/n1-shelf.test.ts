@@ -203,6 +203,24 @@ test('画图时，库里脚名只写编号的按编号核对，脚名真的不�
   await assert.rejects(draw(wrong.d,fake().eda as any),new RegExp(wrong.ref+' 实际脚号或脚名与设计不一致'))
 })
 
+test('格式错了把错处告诉 AI 重写，连错三次才放弃',async()=>{
+  const seen:any[]=[]
+  const broken=(times:number)=>(s:unknown,data:any)=>{
+    if(s!==planSchema) return
+    seen.push(data.format)
+    return seen.length<=times?{...plan,title:7}:undefined
+  }
+  const r=await designBoard('路灯',fake('',broken(2)))
+  assert.ok(r.ok,JSON.stringify(r).slice(0,300))
+  assert.equal(seen.length,3)
+  assert.equal(seen[0],undefined)
+  assert.match(seen[1].errors[0],/^title /)
+  assert.equal(seen[2].answer.title,7)
+  seen.length=0
+  const bad=await designBoard('路灯',fake('',broken(9)))
+  assert.deepEqual([bad.ok,!bad.ok&&bad.reason,seen.length],[false,'invalid_output',3])
+})
+
 test('网络名写法不合格由程序改好，不重名，不动原有的网，也不为它返工',async()=>{
   const net=(name:string)=>({name,kind:'signal' as const,voltage:null,pins:['R1.1','R2.1']})
   const names=(list:string[],previous?:any,removeNets:string[]=[])=>{

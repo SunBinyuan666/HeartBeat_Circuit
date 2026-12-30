@@ -7,7 +7,8 @@ import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import test from 'node:test'
 import { z } from 'zod'
-import { codexProvider, windowsCodex } from '../src/ai/providers/codex.ts'
+import { codexProvider, windowsCodex, codexModels } from '../src/ai/providers/codex.ts'
+import { tune } from '../src/ai/models.ts'
 
 const input = { system: '你是小芯', user: '学生文字 & echo %PATH%', schema: z.strictObject({ reply: z.string() }) }
 const reply = { reply: '先看电阻！' }
@@ -88,6 +89,30 @@ class Fake extends EventEmitter {
   }
 }
 
+test('Codex 按档位换型号和强度，型号名只走 stdin，账号用不了时说清楚', async t => {
+  const fake = new Fake()
+  const provider = codexProvider(fake.start, tune('codex', 'careful', 'gpt-x'))
+  t.after(provider.dispose)
+  const pending = provider(input)
+  fake.ready()
+  fake.respond(2, { thread: { id: 't' } })
+  const { model, effort } = fake.messages[3].params
+  assert.deepEqual([model, effort], ['gpt-x', 'high'])
+  assert.ok(!fake.args.join(' ').includes('gpt-x'))
+  fake.send({ id: 3, error: { message: "The 'gpt-x' model is not supported when using Codex with a ChatGPT account." } })
+  assert.deepEqual(await pending, { ok: false, reason: 'no_model' })
+})
+
+test('Codex 现查账号能用的型号，隐藏的不列，查不到返回空', async () => {
+  const fake = new Fake()
+  const pending = codexModels(fake.start)
+  fake.ready()
+  assert.equal(fake.messages[2].method, 'model/list')
+  fake.respond(2, { data: [{ id: 'a', displayName: 'A' }, { id: 'b', hidden: true }, { id: 'c' }] })
+  assert.deepEqual(await pending, [{ id: 'a', name: 'A' }, { id: 'c', name: 'c' }])
+  assert.deepEqual(await codexModels(() => { throw Error('没装') }), [])
+})
+
 test('Codex 新线程只在用户数据里带上历史', async t => {
   const fake = new Fake()
   const provider = codexProvider(fake.start)
@@ -127,7 +152,7 @@ test('首次提问才启动，参数固定，握手后只读临时会话，拒�
   const turn = fake.messages[4]
   const { $schema, ...outputSchema } = z.toJSONSchema(input.schema)
   assert.deepEqual(turn, { id: 3, method: 'turn/start', params: {
-    threadId: 't', effort: 'low', input: [{ type: 'text', text: input.user, text_elements: [] }], outputSchema,
+    threadId: 't', model: 'gpt-6.3-astra', effort: 'low', input: [{ type: 'text', text: input.user, text_elements: [] }], outputSchema,
   } })
   fake.respond(3, { turn: { id: 'u' } })
   fake.stdout.write('非 JSON\n')
@@ -264,7 +289,7 @@ test('Codex 单轮自定义超时不改变下一轮默认值', async t => {
 
 test('启动前已停止不创建进程，超时中断单次提问', async t => {
   const fake = new Fake()
-  const provider = codexProvider(fake.start, 15)
+  const provider = codexProvider(fake.start, { ...tune('codex'), timeoutMs: 15 })
   t.after(provider.dispose)
   assert.deepEqual(await provider({ ...input, signal: AbortSignal.abort() }), { ok: false, reason: 'aborted' })
   assert.equal(fake.cwd, '')
@@ -277,7 +302,7 @@ test('启动前已停止不创建进程，超时中断单次提问', async t => 
 
 test('握手时取消一路不影响另一路，握手超时则释放进程和目录', async () => {
   const fake = new Fake()
-  const provider = codexProvider(fake.start, 15)
+  const provider = codexProvider(fake.start, { ...tune('codex'), timeoutMs: 15 })
   const controller = new AbortController()
   const first = provider({ ...input, signal: controller.signal })
   const second = provider(input)

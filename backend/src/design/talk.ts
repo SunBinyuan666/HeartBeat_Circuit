@@ -22,7 +22,7 @@ const storySchema=z.strictObject({blocks:z.array(z.strictObject({id:z.string(),s
 export type Story=Record<string,{say:string;flow:string[]}>
 // 每个功能块一段讲解，加上电流或信号依次经过的网络，面板照着点亮。
 export async function tell(d:Design,provider:Provider,signal?:AbortSignal):Promise<Story> {
-  const r=await provider({signal,schema:storySchema,timeoutMs:90_000,user:JSON.stringify(brief(d)),
+  const r=await provider({signal,schema:storySchema,timeoutMs:240_000,user:JSON.stringify(brief(d)),
     system:'你是小芯，给零基础的大学生讲他自己这块板。'+data
       +'每个功能块写一段 say，2 到 3 句，不超过 90 字，口语化，讲清这一块在这块板上起什么作用、信号怎么变化，用位号指代元件。'
       +'只用给出的数值，不自己算新数值，不反问，不说「让你思考一下」。'

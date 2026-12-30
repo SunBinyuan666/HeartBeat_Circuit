@@ -1,16 +1,18 @@
 import Anthropic from '@anthropic-ai/sdk'
 import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod'
+import { tune, type Tuning } from '../models.ts'
 import { messages, type Provider, type Reason } from '../provider.ts'
 
-function request({ system, user, history, schema }: Parameters<Provider>[0]) {
+function request({ system, user, history, schema }: Parameters<Provider>[0], { model, effort }: Tuning) {
   const format = zodOutputFormat(schema)
   return {
-    model: 'claude-opus-5-5',
-    max_tokens: 16000,
+    model,
+    // 思考也算在上限里。
+    max_tokens: effort === 'low' ? 16000 : 48000,
     system,
     messages: messages(user, history),
     output_config: {
-      effort: 'low' as const,
+      effort: effort ?? 'low' as const,
       format: {
         ...format,
         // SDK 会先解析文本再返回停止原因，拒答或截断时文本可能不是完整 JSON。
@@ -28,6 +30,7 @@ function request({ system, user, history, schema }: Parameters<Provider>[0]) {
 
 function classify(error: unknown): Reason {
   if (error instanceof Anthropic.APIUserAbortError) return 'aborted'
+  if (error instanceof Anthropic.NotFoundError) return 'no_model'
   if (error instanceof Anthropic.APIConnectionTimeoutError) return 'timeout'
   if (error instanceof Anthropic.AuthenticationError || error instanceof Anthropic.CredentialsError
     || error instanceof Anthropic.PermissionDeniedError) return 'auth'
@@ -41,16 +44,16 @@ function classify(error: unknown): Reason {
   return 'api'
 }
 
-export function anthropicProvider(key?: string): Provider {
+export function anthropicProvider(key?: string, tuning: Tuning = tune('claude')): Provider {
   let sdk: Anthropic | undefined
   return async input => {
     if (!key?.trim()) return { ok: false, reason: 'auth' }
     if (input.signal?.aborted) return { ok: false, reason: 'aborted' }
-    const timeout = AbortSignal.timeout(input.timeoutMs ?? 60_000)
+    const timeout = AbortSignal.timeout(input.timeoutMs ?? tuning.timeoutMs)
     const signal = input.signal ? AbortSignal.any([input.signal, timeout]) : timeout
     try {
       sdk ??= new Anthropic({ apiKey: key, timeout: 60_000, maxRetries: 1, logLevel: 'off' })
-      const stream = sdk.messages.stream(request(input), { signal, timeout: input.timeoutMs ?? 60_000 })
+      const stream = sdk.messages.stream(request(input, tuning), { signal, timeout: input.timeoutMs ?? tuning.timeoutMs })
       stream.on('text', (_, raw) => {
         if (!signal.aborted) input.onText?.(raw)
       })
