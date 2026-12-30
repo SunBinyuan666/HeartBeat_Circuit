@@ -26,12 +26,13 @@
 
 ## 定制整块板
 
-`src/design/` 把一句话变成板子：`agent.ts` 依次问 AI 要方案、选料、连线，`verify.ts` 逐脚检查，`draw.ts` 画原理图并回读网表，`layout.ts` 和 `board.ts` 摆放、布线、铺铜、查规则，`talk.ts` 负责讲解和随时提问，`print.ts` 给自己的丝印挑空位、把图片拼成长方形。`content/shelf.json` 是核对过引脚和封装的常用元件，AI 点名编号就直接用，加新元件前要在真实器件库里核对脚号和焊盘。`content/prices.json` 是这些元件的参考价，`cost.ts` 按它估价；更新价格运行 `node probes/prices.ts`，它一次读一个公开商品页、隔 5 秒，遇到限制就停。`from` 是 `cn` 的来自国内商城，`global` 的来自立创国际站，按写在 `cost.ts` 里的汇率折算。`src/pcb/plate.ts` 是下单选项、打板差价和两个网页的对照清单，网页改版后要重新打开下单页核对。
+`src/design/` 把一句话变成板子：`agent.ts` 依次问 AI 要方案、选料、连线，`tidy.ts` 补上漏写的分组和位置关系，`verify.ts` 逐脚检查，把结果分成必须改的 `problems` 和要用户看一眼的 `confirm`，`draw.ts` 画原理图并回读网表，`layout.ts` 和 `board.ts` 摆放、布线、铺铜、查规则，`talk.ts` 负责讲解和随时提问，`print.ts` 给自己的丝印挑空位、把图片拼成长方形。`content/shelf.json` 是核对过引脚和封装的常用元件，AI 点名编号就直接用，加新元件前要在真实器件库里核对脚号和焊盘。`content/prices.json` 是这些元件的参考价，`cost.ts` 按它估价；更新价格运行 `node probes/prices.ts`，它一次读一个公开商品页、隔 5 秒，遇到限制就停。`from` 是 `cn` 的来自国内商城，`global` 的来自立创国际站，按写在 `cost.ts` 里的汇率折算。`src/pcb/plate.ts` 是下单选项、打板差价和两个网页的对照清单，网页改版后要重新打开下单页核对。
 
 下面的探针都在隐藏的临时工程里运行，不弹窗，不碰用户的工程：
 
 - `node probes/n1-design.ts codex "<需求>"`：只做到原理图。
 - 在 `app` 目录运行 `node ../backend/probes/n2-board.ts codex "<需求>"`：一直做到电路板检查通过，结果写入 `app/.artifacts/n2/`。把 `codex` 换成存下来的 `.design.json`，不带需求就照原样重画，带需求就按它修改。
+  用户自己开着嘉立创时，隐藏窗口加载不了工程，要等窗口关掉再跑。
 - `node probes/n3-talk.ts codex <design.json>`：只试讲解和提问，不连嘉立创。
 
 ## 真机验证

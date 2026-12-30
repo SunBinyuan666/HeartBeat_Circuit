@@ -1,3 +1,4 @@
+import {setTimeout as delay} from 'node:timers/promises'
 import shelf from '../../content/shelf.json' with {type:'json'}
 import {canvas} from '../eda/scripts.ts'
 import {deviceSchema,type Device} from './model.ts'
@@ -54,6 +55,14 @@ export function alternatives(lcsc:string):Known[] {
 }
 export const normalize=(s:string)=>s.trim().replace(/\s+/g,' ').toLowerCase()
 
+// 嘉立创刚启动时元件库还没准备好，等一会儿就行，不算失败。
+async function patient<T>(work:()=>Promise<T>):Promise<T>{
+  for(let left=10;;left--) try{return await work()}catch(e){
+    if(!left||!/尚未初始化/.test(String((e as Error)?.message))) throw e
+    await delay(1000)
+  }
+}
+
 export async function search(eda:Eda,words:string[],signal?:AbortSignal) {
   const unique=new Map(words.filter(s=>s.trim()).map(s=>[normalize(s),s.trim()]))
   const found=new Map<string,Candidate[]>()
@@ -61,7 +70,7 @@ export async function search(eda:Eda,words:string[],signal?:AbortSignal) {
   for(let i=0;i<all.length;i+=10){
     signal?.throwIfAborted()
     const keys=all.slice(i,i+10)
-    const rows=await eda.run<Hit[][]>(searchScript,{keys},60000)
+    const rows=await patient(()=>eda.run<Hit[][]>(searchScript,{keys},60000))
     signal?.throwIfAborted()
     for(const [j,key] of keys.entries()){
       const hits=new Map<string,Candidate>()
@@ -152,8 +161,8 @@ return {pins,pads,source}
 
 export async function readDevice(eda:Eda,c:Candidate):Promise<Device> {
   const {symbol,package:footprint,uuid,libraryUuid}=c
-  const {pins,pads,source}=await eda.run<Geometry>(geometry,{projectId:eda.projectId,pageId:eda.pageId,
-    symbol,footprint,device:{uuid,libraryUuid}},60000)
+  const {pins,pads,source}=await patient(()=>eda.run<Geometry>(geometry,{projectId:eda.projectId,pageId:eda.pageId,
+    symbol,footprint,device:{uuid,libraryUuid}},60000))
   const props={...c.props}
   delete props.padNumbers
   delete props.positivePad

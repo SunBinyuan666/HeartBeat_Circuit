@@ -181,4 +181,16 @@ test('规则说清无线用现成模块能做，自己画射频不做',async()=>
   const {rules}=await import('../src/design/prompts.ts')
   assert.match(rules,/蓝牙[^\n]*支持/)
   assert.match(rules,/自己画天线或射频电路[^\n]*不支持/)
+  assert.match(rules,/不要做成两条排母/)
+})
+
+test('嘉立创刚启动、元件库没准备好时等一会儿再查，别的错照样报',async()=>{
+  const f=fake(),run=f.eda.run
+  let cold=1
+  f.eda.run=(code,args,ms)=>cold-->0?Promise.reject(Error('库列表尚未初始化完成，请稍后重试')):run(code,args,ms)
+  const r=await designBoard(text,f)
+  assert.ok(r.ok,JSON.stringify(r).slice(0,300))
+  f.eda.run=()=>Promise.reject(Error('工程已切换'))
+  const bad=await designBoard(text,f)
+  assert.ok(!bad.ok&&bad.message==='工程已切换')
 })

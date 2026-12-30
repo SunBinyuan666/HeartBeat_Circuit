@@ -6,7 +6,7 @@
 | --- | --- |
 | `npm run dev` | 本地启动 |
 | `npm run check` | 格式、类型和单元测试 |
-| `npm run build` 后 `npm run e2e` | 用假嘉立创和假 AI 同时跑七条流程：自动做完、一起画、自己画、设置和聊天，以及电路板的逐步做、自己做和各种异常。加流程名只跑一条，比如 `npm run e2e -- auto`。360 px 两种主题的截图存到 `.artifacts/v9-*.png` |
+| `npm run build` 后 `npm run e2e` | 用假嘉立创和假 AI 同时跑九条流程：自动做完、一起画、自己画、设置和聊天、定制整板、缺元件时停下来问，以及电路板的逐步做、自己做和各种异常。加流程名只跑一条，比如 `npm run e2e -- auto`。360 px 两种主题的截图存到 `.artifacts/v9-*.png` |
 | `npm run build` 后 `npm run live` | 真机验收。会打开点灯板副本，约半分钟内移动窗口，结束后自动关闭 |
 | `npm run build` 后 `npm run live:lesson` | 真机「我自己画」。在点灯板副本上检查、制造错误、修好，核对定位后实际选中的图元 |
 | `npm run dist` 后 `npm run live:ai` | 用打包好的程序和本机 Codex 在点灯板副本上对话，会花少量额度，不到 1 分钟 |

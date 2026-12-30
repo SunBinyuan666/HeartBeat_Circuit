@@ -666,6 +666,16 @@ export function Design({
                   </ul>
                 </div>
               )}
+              {!running && !c.files && c.doubts.length > 0 && (
+                <div className="muted">
+                  我拿不准、你最好留意的：
+                  <ul className="notes">
+                    {c.doubts.map((d) => (
+                      <li key={d}>{d}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
               {!running && !c.files && c.confirm.length > 0 && (
                 <Check list={c.confirm} set={(ref, ok) => act({ type: 'confirm', ref, ok })} />
               )}
