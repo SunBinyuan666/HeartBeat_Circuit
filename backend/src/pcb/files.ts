@@ -40,6 +40,8 @@ function drill(data:string,plated:boolean,expected:number[]) {
   return count
 }
 
+// 用户自己的丝印，box 是左、上、右、下，单位 mm，从板子左上角算起。
+export type PrintMark={name:string;layer:number;box:[number,number,number,number]}
 type Dimensions=Pick<BoardView,'width'|'height'|'holes'>
 function outline(data:string,board:Dimensions) {
   // 嘉立创导出为毫米，绝对坐标，省略前导零，X/Y 均为五位小数。
@@ -52,10 +54,19 @@ function outline(data:string,board:Dimensions) {
   }
   if (Math.abs(right-left-board.width)>0.001 || Math.abs(top-bottom-board.height)>0.001)
     throw Error('Gerber 板框尺寸与当前 PCB 不一致，请重新导出。')
+  return {left,top}
+}
+// 嘉立创显示印上去了还不够，要在交给工厂的丝印文件里真的找到图形。
+function inked(data:string,at:{left:number;top:number},{name,box:[l,t,r,b]}:PrintMark) {
+  for (const [,a,c] of data.matchAll(/X([+-]?\d+)Y([+-]?\d+)(?:I[+-]?\d+J[+-]?\d+)?D0[13]\*/g)) {
+    const x=Number(a)/100000-at.left,y=at.top-Number(c)/100000
+    if (x>=l && x<=r && y>=t && y<=b) return
+  }
+  throw Error('生产文件里没有找到丝印「'+name+'」，请重新印一次再导出。')
 }
 
 // 只读嘉立创单卷 ZIP 的中央目录，按条目解压验 CRC，不向磁盘解包。
-export function gerber(zip:Buffer,board:Dimensions) {
+export function gerber(zip:Buffer,board:Dimensions,marks:PrintMark[]=[]) {
   const invalid=()=>{throw Error('Gerber.zip 损坏或格式不支持，请重新导出。')}
   const entries=new Map<string,string>()
   try {
@@ -77,7 +88,7 @@ export function gerber(zip:Buffer,board:Dimensions) {
       const file=basename(name.toString()).toLowerCase()
       if (bytes.length) {
         if (entries.has(file)) invalid()
-        entries.set(file,/\.(drl|gko|gm1)$/.test(file)?bytes.toString('ascii'):'')
+        entries.set(file,/\.(drl|gko|gm1|gto|gbo)$/.test(file)?bytes.toString('ascii'):'')
       }
       pos+=46+len+u16(pos+30)+u16(pos+32)
     }
@@ -90,7 +101,8 @@ export function gerber(zip:Buffer,board:Dimensions) {
   ] as const) if(!files.some(name=>re.test(name))) throw Error('Gerber.zip 缺少'+label+'文件。')
   const frame=files.find(name=>/\.(gko|gm1)$/.test(name))
   if (!frame) throw Error('Gerber.zip 缺少板框文件。')
-  outline(entries.get(frame)!,board)
+  const corner=outline(entries.get(frame)!,board)
+  for (const mark of marks) inked(entries.get(files.find(name=>name.endsWith(mark.layer===3?'.gto':'.gbo'))??'')??'',corner,mark)
   function through(kind:'PTH'|'NPTH') {
     const name='Drill_'+kind+'_Through.DRL'
     const data=entries.get(name.toLowerCase())
@@ -154,11 +166,11 @@ export function verifyFiles(dir:string,hashes:string[]) {
     return existsSync(file) && lstatSync(file).isFile() && digest(readFileSync(file))===hashes[i]
   })
 }
-export function produce(path:string,files:string[],board:BoardView,previous:string[]=[]) {
+export function produce(path:string,files:string[],board:BoardView,previous:string[]=[],marks:PrintMark[]=[]) {
   const dir=directory(path)
   const bytes=files.map(s=>Buffer.from(s,'base64'))
   if (bytes.length!==3 || bytes.some(b=>!b.length)) throw Error('生产文件不完整。')
-  gerber(bytes[0]!,board)
+  gerber(bytes[0]!,board,marks)
   const missing=missingNumbers(bytes[1]!)
   pickAndPlace(bytes[2]!,board.parts)
   if(!existsSync(dir)) mkdirSync(dir)

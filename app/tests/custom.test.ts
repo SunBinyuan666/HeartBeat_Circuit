@@ -176,6 +176,127 @@ test('点了才打开立创商城，没登录时说清楚怎么办', async () =>
   expect(opened[0]).toContain('szlcsc.com')
 }, 20000)
 
+const picture = { w: 4, h: 4, rows: ['1111', '1001', '1001', '1111'] }
+const wish = { text: '小明 V1.0', side: 'front' as const, picture }
+
+test('先预览再印：预览不动板子，印完检查通过，能改能擦，重开还在', async () => {
+  const { board, until, store, ports, engine } = setup()
+  board.act({ type: 'print', step: 'put', wish })
+  expect(board.busy()).toBe(false)
+  board.act({ type: 'start', text })
+  await until((s) => s.status === 'done')
+  board.act({ type: 'export' })
+  await until((s) => !!s.files)
+  board.act({ type: 'print', step: 'preview', wish })
+  expect(board.busy()).toBe(false)
+  expect(board.snapshot()).toMatchObject({ printed: false, print: { draft: true, problem: null } })
+  expect(board.snapshot().print?.view?.stamps).toHaveLength(1)
+  expect(board.snapshot().files).not.toBeNull()
+  board.act({ type: 'print', step: 'cancel' })
+  expect(board.snapshot().print).toBeNull()
+
+  board.act({ type: 'print', step: 'put', wish })
+  await until((s) => s.status === 'done' && s.printed)
+  // 板子变了，之前导出的文件不能再拿去下单。
+  expect(board.snapshot()).toMatchObject({ checked: true, files: null, print: { draft: false } })
+  const ids = store.load()?.print?.ids
+  board.act({ type: 'print', step: 'put', wish: { ...wish, text: '小红', side: 'back' } })
+  await until((s) => s.status === 'done' && s.print?.view?.side === 'back')
+  expect(store.load()?.print?.ids).not.toEqual(ids)
+  expect(customBoard(store, ports, () => {}, engine).snapshot().printed).toBe(false)
+  board.act({ type: 'print', step: 'wipe' })
+  await until((s) => s.status === 'done' && !s.printed)
+  expect(store.load()?.print).toBeUndefined()
+}, 20000)
+
+test('改板子后原来的字自动重新印上', async () => {
+  const { board, until } = setup()
+  board.act({ type: 'start', text })
+  await until((s) => s.status === 'done')
+  board.act({ type: 'print', step: 'put', wish })
+  await until((s) => s.printed && !board.busy())
+  const lcsc = board.snapshot().plan?.parts.find((p) => p.ref === 'J1')?.options[0].lcsc ?? ''
+  board.act({ type: 'swap', ref: 'J1', lcsc })
+  // 字还没重新印上之前，不能先报完成。
+  await until((s) => s.status === 'running')
+  await until((s) => s.status === 'done')
+  expect(board.snapshot()).toMatchObject({ printed: true, checked: true })
+  expect(board.snapshot().message).toMatch(/丝印也重新印上/)
+}, 20000)
+
+test('印上去后规则没过就擦掉，板子回到原样', async () => {
+  const { board, until, store, ports } = setup()
+  const { create } = ports
+  let strings = 0
+  ports.create = async (signal) => {
+    const made = await create(signal)
+    return {
+      ...made,
+      async pcb(...args) {
+        const result = await made.pcb(...args)
+        strings = result.raw.strings.length
+        return args[1].kind === 'drc' && strings
+          ? { ...result, violations: [{ ruleName: '丝印压焊盘' }] }
+          : result
+      },
+    }
+  }
+  board.act({ type: 'start', text })
+  await until((s) => s.status === 'done')
+  board.act({ type: 'print', step: 'put', wish })
+  await until((s) => s.status === 'failed')
+  expect(board.snapshot()).toMatchObject({ printed: false, checked: false })
+  expect(board.snapshot().message).toMatch(/已经擦掉/)
+  expect(strings).toBe(0)
+  expect(store.load()?.print).toBeUndefined()
+  board.act({ type: 'check' })
+  await until((s) => s.checked)
+}, 20000)
+
+test('改板子后重新印字半路出错，不能说检查通过', async () => {
+  const { board, until, ports } = setup()
+  const { create } = ports
+  let broken = false
+  ports.create = async (signal) => {
+    const made = await create(signal)
+    return {
+      ...made,
+      async pcb(...args) {
+        const result = await made.pcb(...args)
+        // 字已经写进板子，规则检查却没做成。
+        if (broken && args[1].kind === 'drc' && result.raw.strings.length)
+          throw Error('嘉立创没有回应。')
+        return result
+      },
+    }
+  }
+  board.act({ type: 'start', text })
+  await until((s) => s.status === 'done')
+  board.act({ type: 'print', step: 'put', wish })
+  await until((s) => s.printed && !board.busy())
+  broken = true
+  const lcsc = board.snapshot().plan?.parts.find((p) => p.ref === 'J1')?.options[0].lcsc ?? ''
+  board.act({ type: 'swap', ref: 'J1', lcsc })
+  await until((s) => s.status === 'failed')
+  expect(board.snapshot()).toMatchObject({ checked: false })
+  expect(board.snapshot().message).toMatch(/没有回应.*重新检查/)
+}, 20000)
+
+test('坏图片和印不了的字不动板子', async () => {
+  const { board, until } = setup()
+  board.act({ type: 'start', text })
+  await until((s) => s.status === 'done')
+  for (const p of [
+    { ...picture, rows: ['1'] },
+    { ...picture, w: 5000 },
+    { ...picture, rows: ['1111', '1x01', '1001', '1111'] },
+  ])
+    board.act({ type: 'print', step: 'put', wish: { ...wish, picture: p } })
+  expect(board.busy()).toBe(false)
+  board.act({ type: 'print', step: 'preview', wish: { ...wish, text: '😀' } })
+  expect(board.snapshot().print).toMatchObject({ view: null, problem: expect.stringMatching(/表情/) })
+}, 20000)
+
 test('市电给出低压建议，没选 AI 和停下都说清楚', async () => {
   const mains = setup()
   mains.board.act({ type: 'start', text: '220V 台灯' })

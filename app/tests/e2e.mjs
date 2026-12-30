@@ -369,6 +369,51 @@ const flows = {
     await click('收起价格')
     await click('看电路板')
 
+    // 印自己的字：先在图上预览，点了才写进板子，能换面、换图、擦掉。
+    await click('印上自己的字')
+    await page.locator('.prints.draft text').first().waitFor()
+    assert.equal((await custom()).printed, false, '没点就印上去了')
+    await page.getByLabel('印什么字').fill('小明 V1.0 😀')
+    await text('表情印不出来')
+    assert.ok(await button('印上去').isDisabled())
+    await page.getByLabel('印什么字').fill('小明 V1.0')
+    await click('爱心')
+    await until((c) => c.print?.wish.text === '小明 V1.0' && c.print.view?.stamps.length, '没有预览图案')
+    await t.both('custom-print')
+    const dots = await page.evaluate(() => {
+      const c = document.createElement('canvas')
+      c.width = 300
+      c.height = 200
+      const g = c.getContext('2d')
+      g.fillStyle = '#fff'
+      g.fillRect(0, 0, 300, 200)
+      g.fillStyle = '#123'
+      g.fillRect(60, 40, 120, 120)
+      return c.toDataURL('image/png').split(',')[1]
+    })
+    const upload = (name, buffer) =>
+      page.getByLabel('选图片').setInputFiles({ name, mimeType: 'image/png', buffer })
+    await upload('坏.png', Buffer.from('not an image'))
+    await text('这张图打不开')
+    await upload('标志.png', Buffer.from(dots, 'base64'))
+    await until((c) => c.print?.wish.picture?.h === 80 && c.print.view, '没有读进图片')
+    assert.equal((await custom()).print.wish.picture.w, 120)
+    await page.getByRole('group', { name: '印在哪一面' }).getByRole('button', { name: '背面' }).click()
+    await until((c) => c.print?.view?.side === 'back', '没有换到背面')
+    await t.both('custom-print-back')
+    await click('印上去')
+    await until((c) => c.printed && c.checked, '没有印上去')
+    await text('印好了')
+    await t.look('custom-printed-dark')
+    await click('改板上的字')
+    await click('擦掉')
+    await until((c) => !c.printed && c.checked, '没有擦掉')
+    await click('印上自己的字')
+    await page.getByLabel('印什么字').fill('小明 V2.0')
+    await until((c) => c.print?.wish.text === '小明 V2.0' && c.print.view, '没有重新预览')
+    await click('印上去')
+    await until((c) => c.printed && c.checked, '没有再印上去')
+
     // 用户在嘉立创里拖了元件，面板跟着动，检查作废。
     const x = async () => (await custom()).board.parts.find((p) => p.ref === 'C1').x
     const before = await x()
@@ -398,6 +443,7 @@ const flows = {
     await until((c) => c.status === 'done', '没有换完')
     assert.equal((await custom()).plan.parts.find((p) => p.ref === 'J1').lcsc, old.options[0].lcsc)
     assert.match((await custom()).changes, /换料 J1/)
+    assert.ok((await custom()).printed, '换元件后字没有重新印上')
 
     // 说一句就能改，改完重新检查。旧的那版留在原来的工程里。
     await env({ XINDONG_FAKE_CHANGE: '供电改成 12V', XINDONG_FAKE_SAY: '可以，稳压要换一下。' })

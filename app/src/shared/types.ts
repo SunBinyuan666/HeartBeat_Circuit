@@ -3,13 +3,14 @@ import type { Reason, Vendor } from '../../../backend/src/ai/provider.ts'
 import type { Kind, Reply, testXiaoxin } from '../../../backend/src/ai/xiaoxin.ts'
 import type { Cost, Prefs } from '../../../backend/src/design/cost.ts'
 import type { Design } from '../../../backend/src/design/model.ts'
+import type { Picture, PrintView, Wish } from '../../../backend/src/design/print.ts'
 import type { Story } from '../../../backend/src/design/talk.ts'
 import type { Command } from '../../../backend/src/lesson/protocol.ts'
 import type { BoardView, PcbAction, PcbIssue, PcbState } from '../../../backend/src/pcb/types.ts'
 import type { controller } from '../main/lesson'
 
 export * from '../../../backend/src/pcb/types.ts'
-export type { Cost, Prefs }
+export type { Cost, Picture, Prefs, PrintView, Wish }
 
 export type EdaStatus =
   | { kind: 'disconnected'; reason: 'not_running' | 'not_installed' | 'version' | 'error' }
@@ -100,6 +101,10 @@ export type CustomState = {
   changes: string | null
   files: PcbState['files']
   ordered: PcbState['ordered']
+  // 自己的丝印。draft 是还没印上去的预览，view 是预览或已经印好的样子。
+  print: { wish: Wish; view: PrintView | null; problem: string | null; draft: boolean } | null
+  // 板上现在有没有自己的丝印。
+  printed: boolean
   chat: {
     id: number
     said: string
@@ -114,6 +119,8 @@ export type CustomAction =
   | { type: 'say'; text: string }
   | { type: 'swap'; ref: string; lcsc: string }
   | { type: 'make'; make: Prefs['make'] }
+  | { type: 'print'; step: 'preview' | 'put'; wish: Wish }
+  | { type: 'print'; step: 'cancel' | 'wipe' }
   | {
       type:
         | 'stop'

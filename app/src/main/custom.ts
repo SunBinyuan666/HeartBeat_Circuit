@@ -7,6 +7,15 @@ import { estimate, type Prefs, priceOf } from '../../../backend/src/design/cost.
 import { draw } from '../../../backend/src/design/draw.ts'
 import { alternatives, type Eda, known } from '../../../backend/src/design/library.ts'
 import { type Design, designSchema } from '../../../backend/src/design/model.ts'
+import {
+  arrange,
+  limit,
+  type Print,
+  printed,
+  printMarks,
+  printView,
+  type Wish,
+} from '../../../backend/src/design/print.ts'
 import { answer, type Story, tell } from '../../../backend/src/design/talk.ts'
 import { boardView, type RawBoard, same } from '../../../backend/src/pcb/board.ts'
 import { drcIssues } from '../../../backend/src/pcb/check.ts'
@@ -35,6 +44,8 @@ type Saved = {
   hashes: string[]
   // 旧版存下的没有这一项，那时小电阻电容都用 0603。
   prefs?: Prefs
+  // 印在板上的字和图案，ids 是它们在嘉立创里的编号，先字后图。
+  print?: { wish: Wish; print: Print; ids: string[] }
 }
 type Swap = { ref: string; lcsc: string }
 const engine = { designBoard, revise, exchange, draw, makeBoard, tell, answer }
@@ -62,6 +73,18 @@ const reasons: Record<string, string> = {
   timeout: 'AI 想得太久，这次没有结果，请重试。',
 }
 const stopped = '已停下。已经画好的部分留在练习工程里。'
+
+// 图片来自用户选的文件，尺寸和内容都要核对过才用。
+function readWish(input: unknown): Wish | null {
+  const { text, side, picture } = (input ?? {}) as Wish
+  if (typeof text !== 'string' || text.length > 100 || !['front', 'back'].includes(side)) return null
+  if (!picture) return { text, side, picture: null }
+  const { w, h, rows } = picture
+  const fits = (n: number) => Number.isInteger(n) && n > 0 && n <= limit.picture
+  if (!fits(w) || !fits(h) || !Array.isArray(rows) || rows.length !== h) return null
+  if (!rows.every((r) => typeof r === 'string' && r.length === w && /^[01]+$/.test(r))) return null
+  return { text, side, picture: { w, h, rows } }
+}
 
 export function customStorage(dir: string) {
   const file = join(dir, 'custom.json')
@@ -124,6 +147,8 @@ export function customBoard(
       changes: null,
       files: null,
       ordered: null,
+      print: null,
+      printed: false,
       chat,
     }
   }
@@ -177,6 +202,24 @@ export function customBoard(
     raw = next
     state.board = next.parts.length ? boardView(next) : null
     if (saved) price(saved.design)
+    if (state.print?.draft) preview(state.print.wish)
+    else settled()
+  }
+  // 板上真的还在的才算印好，用户在嘉立创里删掉就当没印。
+  function onBoard() {
+    const mine = saved?.print
+    const now = raw && mine && printed(raw, mine.print, mine.ids)
+    return raw && mine && now ? { raw, now, ...mine } : null
+  }
+  function settled() {
+    const mine = onBoard()
+    state.printed = !!mine
+    state.print = mine && {
+      wish: mine.wish,
+      view: printView(mine.raw, mine.now),
+      problem: null,
+      draft: false,
+    }
   }
   function target() {
     const now = ports.current()
@@ -210,7 +253,8 @@ export function customBoard(
   async function build(text: string, from: Design | null, signal: AbortSignal, swap?: Swap) {
     const provider = ports.provider('design')
     if (!provider) throw Error('还没选 AI。请先在设置里选 Codex，或填自己的 API 密钥。')
-    // 改板子沿用那块板当时的选择。
+    // 改板子沿用那块板当时的丝印和选择。
+    const wasPrinted = from ? saved?.print?.wish : undefined
     const wish = from ? (saved?.prefs ?? { ...prefs, size: '0603' as const }) : prefs
     update({ stage: 'plan', message: '正在新建练习工程' })
     const made = await ports.create(signal)
@@ -281,6 +325,84 @@ export function customBoard(
       })
     }
     await board(design, made, signal)
+    // 新画的板上没有原来的字，照原样再印一次。印不下不影响这块板。
+    if (wasPrinted && state.checked && raw) {
+      const passed = same(raw)
+      update({ status: 'running', stage: 'check', message: '正在重新印上原来的字' })
+      try {
+        await put(wasPrinted, made, signal)
+        update({ message: '板子画好了，检查通过，原来的丝印也重新印上了。' })
+      } catch (e) {
+        if (signal.aborted) throw e
+        // 只有板子还是刚才通过检查的样子，才能说检查通过。
+        const checked = !!raw && same(raw) === passed
+        const why = e instanceof Error ? e.message : String(e)
+        update({
+          status: checked ? 'done' : 'failed',
+          stage: null,
+          checked,
+          message: checked
+            ? `板子画好了，检查通过。原来的丝印没印上：${why}`
+            : `板子画好了，但重新印字时出了问题：${why} 请重新检查。`,
+        })
+      }
+    }
+  }
+  // 印上去，跑一遍规则检查，不过就擦掉，板子还是原来的样子。
+  async function put(wish: Wish | null, to: Link, signal: AbortSignal) {
+    if (!saved || !raw) throw Error('还没有读到电路板。')
+    const before = raw
+    const remove = onBoard()?.ids ?? []
+    const plan = wish ? arrange(before, wish, remove) : { print: { texts: [], stamps: [] } }
+    if ('problem' in plan) throw Error(plan.problem)
+    update({ message: wish ? '正在印' : '正在擦掉' })
+    const done = await to.pcb(to.projectId, { kind: 'print', print: plan.print, remove }, before, signal)
+    const ids = done.made ?? []
+    // 已经写进板子了，先记下来，后面就算停下也擦得掉。
+    saved.print = wish ? { wish, print: plan.print, ids } : undefined
+    persist()
+    state.print = null
+    see(done.raw)
+    update({ checked: false, files: null, ordered: null, message: '正在跑规则检查' })
+    const result = await to.pcb(to.projectId, { kind: 'drc' }, done.raw, signal)
+    if (same(result.raw) !== same(done.raw)) throw Error('检查时电路板变了，请重新检查。')
+    see(result.raw)
+    const issues = drcIssues(result.raw, result.violations ?? [{ ruleName: 'DRC 没有返回结果' }])
+    if (issues.length && wish) {
+      const wiped = await to.pcb(
+        to.projectId,
+        { kind: 'print', print: { texts: [], stamps: [] }, remove: ids },
+        result.raw,
+        signal,
+      )
+      saved.print = undefined
+      persist()
+      see(wiped.raw)
+      throw Error('印上去后规则检查没过，已经擦掉。请换一面或写短一点，再重新检查。')
+    }
+    signal.throwIfAborted()
+    update({
+      status: issues.length ? 'failed' : 'done',
+      stage: null,
+      issues,
+      checked: !issues.length,
+      message: issues.length
+        ? `还有 ${issues.length} 处要处理。`
+        : wish
+          ? '印好了，检查通过。'
+          : '擦掉了，检查通过。',
+    })
+  }
+  function preview(wish: Wish) {
+    if (!raw) return
+    const plan = arrange(raw, wish, onBoard()?.ids)
+    const ok = 'print' in plan
+    state.print = {
+      wish,
+      view: ok ? printView(raw, plan.print) : null,
+      problem: ok ? null : plan.problem,
+      draft: true,
+    }
   }
   function sorry({
     reason,
@@ -434,8 +556,15 @@ export function customBoard(
       update({ message: '正在生成生产文件' })
       const result = await to.pcb(to.projectId, { kind: 'export' }, raw, signal)
       const path = result.path ?? saved.path
+      const mine = onBoard()
       if (!result.files || !path) throw Error('没有读到生产文件。')
-      const made = files.produce(path, result.files, boardView(result.raw), saved.hashes)
+      const made = files.produce(
+        path,
+        result.files,
+        boardView(result.raw),
+        saved.hashes,
+        mine ? printMarks(mine.raw, mine.now) : [],
+      )
       saved.hashes = made.hashes
       persist()
       return update({ status: 'done', files: made.files, ordered: null, message: '生产文件已生成。' })
@@ -549,6 +678,26 @@ export function customBoard(
           show(saved.design)
           update()
           return
+        case 'print': {
+          if (job || !saved || !raw) return
+          if (action.step === 'cancel') {
+            settled()
+            return update()
+          }
+          const wish = 'wish' in action ? readWish(action.wish) : null
+          if (action.step === 'preview') {
+            if (wish) preview(wish)
+            return update()
+          }
+          if (!state.checked || (action.step === 'put' && !wish)) return
+          if (action.step === 'wipe' && !onBoard()) return
+          void work(async (signal) => {
+            const to = target()
+            if (!to) throw Error('请先在嘉立创里打开这块板的工程。')
+            await put(wish, to, signal)
+          })
+          return
+        }
         case 'say':
           if (text && text.length <= 300) void say(text)
           return

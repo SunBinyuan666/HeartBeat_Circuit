@@ -1,5 +1,6 @@
 // 从一句话（或已存的设计 JSON）一直做到电路板检查通过，全程在隐藏的临时工程里。
 // 对已存设计写「换 R1 C25804」只换那一个元件，不问 AI。开工前的选择用环境变量 PREFS=factory,0603。
+// PRINT=<字> 另外在正反两面各印一次字和一个圆形图案，擦掉一次，再从生产文件里核对。
 // 在 app 目录运行：node ../backend/probes/n2-board.ts <codex|claude|deepseek|design.json> ["<需求，或对已存设计的修改>"]
 import {mkdir,mkdtemp,readFile,writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
@@ -16,7 +17,8 @@ import {makeBoard} from '../src/design/board.ts'
 import {draw} from '../src/design/draw.ts'
 import {designSchema,type Design} from '../src/design/model.ts'
 import {produce} from '../src/pcb/files.ts'
-import {boardView} from '../src/pcb/board.ts'
+import {boardView,same} from '../src/pcb/board.ts'
+import {arrange,printed,printMarks,type Print} from '../src/design/print.ts'
 import {removeLater} from '../../app/tests/leftover.ts'
 
 const [,,from='',text='',level='careful',model='']=process.argv
@@ -82,10 +84,37 @@ try{
     for(const i of r.issues) log(' ',i.title,i.message)
     if(!r.ok) process.exitCode=2
     else{
-      const {raw,files}=await new EdaAdapter(id).pcb(project.uuid,{kind:'export'},r.raw)
+      const pcb=new EdaAdapter(id).pcb
+      let now=r.raw,marks:ReturnType<typeof printMarks>=[]
+      if(process.env.PRINT){
+        const picture={w:100,h:100,rows:Array.from({length:100},(_,j)=>Array.from({length:100},(_,i)=>{
+          const d=Math.hypot(i-50,j-50)
+          return d<49&&(d>42||i>50&&d<30||Math.abs(j-50)<4)?'1':'0'
+        }).join(''))}
+        const put=async(side:'front'|'back',remove:string[]=[])=>{
+          const a=arrange(now,{text:process.env.PRINT!,side,picture},remove)
+          if('problem' in a) throw Error(a.problem)
+          const {raw,made=[]}=await pcb(project.uuid,{kind:'print',print:a.print,remove},now)
+          now=raw
+          log('印好',side,a.print.texts.map(t=>t.text+' '+t.size+' mil').join(' / '),'图案',a.print.stamps[0]!.w+' mil',made.length)
+          return {print:a.print as Print,made}
+        }
+        const first=await put('front')
+        await put('front',first.made)
+        const wiped=now.strings.length+(now.images?.length??0)
+        const back=await put('back')
+        now=(await pcb(project.uuid,{kind:'undo',target:r.raw},now)).raw
+        log('重印后只剩一份',wiped,'全部擦掉后和原来一样',same(now)===same(r.raw))
+        const again=[await put('front'),await put('back')]
+        const drc=await pcb(project.uuid,{kind:'drc'},now)
+        log('印后规则检查',drc.violations?.length?JSON.stringify(drc.violations).slice(0,600):'通过',back.made.length)
+        now=drc.raw
+        marks=again.flatMap(({print,made})=>printMarks(now,printed(now,print,made)!))
+      }
+      const {raw,files}=await pcb(project.uuid,{kind:'export'},now)
       if(!files) throw Error('没有读到生产文件')
       await writeFile(join(out,name+'.gerber.zip'),Buffer.from(files[0]!,'base64'))
-      const made=produce(join(dir,'out','board.eprj3'),files,boardView(raw))
+      const made=produce(join(dir,'out','board.eprj3'),files,boardView(raw),[],marks)
       log('生产文件通过',made.files.names.join('、'),'缺编号',JSON.stringify(made.files.missing))
     }
   }

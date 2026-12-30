@@ -56,8 +56,8 @@ export class EdaAdapter {
   pcb:Execute=async(projectId,op,before,signal)=>{
     const deadline=Date.now()+editTimeoutMs
     const timeout=()=>Math.max(1,deadline-Date.now())
-    // 参数走命令行，放不下整块板的快照，快照只写在脚本里。
-    const args={projectId,op:op.kind==='undo'?{kind:op.kind}:op}
+    // 参数走命令行，放不下整块板的快照和图片，它们只写在脚本里。
+    const args={projectId,op:op.kind==='undo'||op.kind==='print'?{kind:op.kind}:op}
     signal?.throwIfAborted()
     if(op.kind!=='route'){
       const result=await this.read<Result>(script(op,before),args,timeout())

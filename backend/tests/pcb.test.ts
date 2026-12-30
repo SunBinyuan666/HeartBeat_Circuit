@@ -252,6 +252,17 @@ test('实测 Gerber 分开核对两类钻孔，过孔不重复统计，顶层锡
   bad[60]=bad[60]!^255
   assert.throws(()=>gerber(bad,board),/损坏/)
 })
+test('自己的丝印要在交给工厂的文件里真的找得到，印在哪面就查哪面',()=>{
+  const {board}=sample().report(),top=Object.keys(layers).find(n=>/\.GTO$/i.test(n))!
+  const mark={name:'小明',layer:3,box:[4,5,10,8] as [number,number,number,number]}
+  const frame=layers[Object.keys(layers).find(n=>/\.(GKO|GM1)$/i.test(n))! as keyof typeof layers]
+  const at=[...frame.matchAll(/X([+-]?\d+)Y([+-]?\d+)D0[12]\*/g)].map(m=>[Number(m[1])/1e5,Number(m[2])/1e5])
+  const left=Math.min(...at.map(p=>p[0]!)),high=Math.max(...at.map(p=>p[1]!))
+  const dot=(x:number,y:number)=>'G36*\nX'+Math.round((left+x)*1e5)+'Y'+Math.round((high-y)*1e5)+'D02*\nX'+Math.round((left+x)*1e5)+'Y'+Math.round((high-y)*1e5)+'D01*\nG37*'
+  gerber(zip({...layers,[top]:dot(6,6)}),board,[mark])
+  assert.throws(()=>gerber(zip({...layers,[top]:dot(20,6)}),board,[mark]),/没有找到丝印「小明」/)
+  assert.throws(()=>gerber(zip({...layers,[top]:dot(6,6)}),board,[{...mark,layer:4}]),/没有找到丝印/)
+})
 test('实测 UTF-16LE 制表符文件，Supplier Part 缺失时保留整组位号，坐标逐件核对数量和角度',()=>{
   const path=mkdtempSync(join(tmpdir(),'pcb-test-'))
   try{

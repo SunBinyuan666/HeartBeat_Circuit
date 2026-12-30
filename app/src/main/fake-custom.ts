@@ -138,6 +138,23 @@ export function fakeCustom(env: NodeJS.ProcessEnv): {
     }
     if (op.kind === 'pour')
       raw.pours = ([1, 2] as const).map((layer) => ({ id: `p${layer}`, net: 'GND', layer }))
+    if (op.kind === 'print') {
+      const { texts, stamps } = op.print
+      const made = [...texts, ...stamps].map(() => `s${++serial}`)
+      raw.strings = [
+        ...raw.strings.filter((s) => !op.remove.includes(s.id)),
+        ...texts.map((t, i) => ({ ...silk, ...t, id: made[i] })),
+      ]
+      raw.images = [
+        ...(raw.images ?? []).filter((s) => !op.remove.includes(s.id)),
+        ...stamps.map(({ rows: _, ...s }, i) => ({
+          ...s,
+          x: s.layer === 3 ? s.x : s.x + s.w,
+          id: made[texts.length + i],
+        })),
+      ]
+      return { raw, made }
+    }
     if (op.kind === 'drc') return { raw, violations: JSON.parse(env.XINDONG_FAKE_PCB_DRC || '[]') }
     if (op.kind === 'export') return { raw, files: ['a', 'b', 'c'], path: 'fake' }
     if (op.kind === 'orderCn') return { raw, url: 'https://www.jlc.com/order' }

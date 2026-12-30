@@ -26,7 +26,7 @@
 
 ## 定制整块板
 
-`src/design/` 把一句话变成板子：`agent.ts` 依次问 AI 要方案、选料、连线，`verify.ts` 逐脚检查，`draw.ts` 画原理图并回读网表，`layout.ts` 和 `board.ts` 摆放、布线、铺铜、查规则，`talk.ts` 负责讲解和随时提问。`content/shelf.json` 是核对过引脚和封装的常用元件，AI 点名编号就直接用，加新元件前要在真实器件库里核对脚号和焊盘。`content/prices.json` 是这些元件的参考价，`cost.ts` 按它估价；更新价格运行 `node probes/prices.ts`，它一次读一个公开商品页、隔 5 秒，遇到限制就停。`from` 是 `cn` 的来自国内商城，`global` 的来自立创国际站，按写在 `cost.ts` 里的汇率折算。
+`src/design/` 把一句话变成板子：`agent.ts` 依次问 AI 要方案、选料、连线，`verify.ts` 逐脚检查，`draw.ts` 画原理图并回读网表，`layout.ts` 和 `board.ts` 摆放、布线、铺铜、查规则，`talk.ts` 负责讲解和随时提问，`print.ts` 给自己的丝印挑空位、把图片拼成长方形。`content/shelf.json` 是核对过引脚和封装的常用元件，AI 点名编号就直接用，加新元件前要在真实器件库里核对脚号和焊盘。`content/prices.json` 是这些元件的参考价，`cost.ts` 按它估价；更新价格运行 `node probes/prices.ts`，它一次读一个公开商品页、隔 5 秒，遇到限制就停。`from` 是 `cn` 的来自国内商城，`global` 的来自立创国际站，按写在 `cost.ts` 里的汇率折算。
 
 下面的探针都在隐藏的临时工程里运行，不弹窗，不碰用户的工程：
 

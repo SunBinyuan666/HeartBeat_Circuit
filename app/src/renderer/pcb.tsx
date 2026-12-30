@@ -1,7 +1,8 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import content from '../../../backend/content/lesson1-pcb.json'
-import type { BoardView, PcbState, PcbStep } from '../shared/types'
+import type { BoardView, PcbState, PcbStep, PrintView } from '../shared/types'
 import { Icon } from './icons'
+import { Prints } from './print'
 
 export const { steps: pcbTexts, groups: pcbGroups } = content
 export const orderTexts = content
@@ -144,6 +145,7 @@ export function PcbBoard({
   active = focus,
   marks,
   layer = 'both',
+  print,
   locate,
 }: {
   board: BoardView
@@ -151,6 +153,7 @@ export function PcbBoard({
   active?: string[]
   marks?: Map<string, number>
   layer?: Layer
+  print?: { view: PrintView | null; draft: boolean } | null
   locate?: (ref: string) => void
 }) {
   const mask = useId()
@@ -305,6 +308,9 @@ export function PcbBoard({
             locate={locate}
           />
         ))}
+        {print?.view && (layer === 'both' || (layer === 'top') === (print.view.side === 'front')) && (
+          <Prints view={print.view} draft={print.draft} />
+        )}
       </g>
     </svg>
   )

@@ -2,6 +2,7 @@ import {region} from '../eda/scripts.ts'
 import {outline} from './outline.ts'
 import {W,H,holes,placed,same,silk,type Move,type Point,type RawBoard} from './board.ts'
 import {via,type Stub} from '../design/ground.ts'
+import {polygons,type Print} from '../design/print.ts'
 import type {Violation} from './check.ts'
 
 type Size={width:number;height:number}
@@ -13,8 +14,9 @@ export type Operation =
   | {kind:'pour';size?:Size;net?:string}
   | {kind:'board';importParts:boolean;frame:boolean;holes:typeof holes;keep:string[];size?:Size}
   | {kind:'place';moves:Move[]}
+  | {kind:'print';print:Print;remove:string[]}
   | {kind:'locate';refs:string[]}
-export type Result = {raw:RawBoard;violations?:Violation[];files?:string[];url?:string;path?:string}
+export type Result = {raw:RawBoard;violations?:Violation[];files?:string[];url?:string;path?:string;made?:string[]}
 export type Execute=(projectId:string,op:Operation,before?:RawBoard,signal?:AbortSignal)=>Promise<Result>
 
 export const find=`const list=await eda.dmt_Pcb.getAllPcbsInfo()
@@ -46,7 +48,7 @@ const item=p=>({id:id(p),locked:p.getState_PrimitiveLock?.(),net:p.getState_Net?
 const lettering=p=>({...item(p),...xy(p),rot:p.getState_Rotation(),size:p.getState_FontSize(),
   align:p.getState_AlignMode(),width:p.getState_LineWidth(),mirror:p.getState_Mirror?.()})
 async function read(){
-  const parts=[],strings=[],outlines=[],holes=[],tracks=[],vias=[],pours=[],rats=[],extra=[],pins=new Set()
+  const parts=[],strings=[],outlines=[],holes=[],tracks=[],vias=[],pours=[],rats=[],extra=[],images=[],pins=new Set()
   const attrs=await all('Attribute')
   for(const p of await all('Component')){
     const box=await eda.pcb_Primitive.getPrimitivesBBox([id(p)])
@@ -97,7 +99,9 @@ async function read(){
   for(const p of await all('Via')) vias.push({...item(p),...xy(p),d:p.getState_Diameter(),hole:p.getState_HoleDiameter()})
   for(const p of await all('Pour')) pours.push({...item(p),source:p.getState_ComplexPolygon().getSource(),
     name:p.getState_PourName(),priority:p.getState_PourPriority(),width:p.getState_LineWidth(),fill:p.getState_PourFillMethod()})
-  for(const key of ['Fill','Region','Image','Dimension','Object']){
+  for(const p of await all('Image')) images.push({...item(p),...xy(p),w:p.getState_Width(),h:p.getState_Height(),
+    rot:p.getState_Rotation(),mirror:p.getState_HorizonMirror(),pieces:p.getState_ComplexPolygon()?.length})
+  for(const key of ['Fill','Region','Dimension','Object']){
     for(const p of await all(key)) extra.push({...item(p),data:p,source:p.getState_ComplexPolygon?.()?.getSource()})
   }
   // 取消布线后，嘉立创会把飞线计算留在停用状态，不重新打开就读不到飞线。
@@ -110,7 +114,7 @@ async function read(){
     if(page.hasMore && !cursor) throw Error('飞线没有读全')
   } while(cursor)
   await ensure()
-  return {uuid:pcb.uuid,parts,strings,outlines,holes,tracks,vias,pours,extra,rats}
+  return {uuid:pcb.uuid,parts,strings,outlines,holes,tracks,vias,pours,extra,rats,...(images.length && {images})}
 }
 async function focus(raw,refs){
   const S=eda.pcb_SelectControl
@@ -130,9 +134,9 @@ async function focus(raw,refs){
 // 所以命令组只用来方便用户按 Ctrl+Z，面板自己按快照还原，再逐项核对。
 const restore=`
 async function restore(now,want){
-  const kinds={pours:'Pour',tracks:'Line',vias:'Via',strings:'String',holes:'Pad',outlines:'Polyline',parts:'Component'}
-  const has=(list,p)=>list.some(q=>q.id===p.id)
-  for(const key of Object.keys(kinds)) if(want[key].some(p=>!has(now[key],p)))
+  const kinds={pours:'Pour',tracks:'Line',vias:'Via',strings:'String',images:'Image',holes:'Pad',outlines:'Polyline',parts:'Component'}
+  const has=(list,p)=>(list??[]).some(q=>q.id===p.id)
+  for(const key of Object.keys(kinds)) if((want[key]??[]).some(p=>!has(now[key],p)))
     throw Error('有图元已被替换，面板没法还原，请在嘉立创里按 Ctrl+Z')
   // 真机上偶尔有一次没对上，重读后再补，三次都不行才算失败。只删开始时就有的，不碰用户刚画的。
   const first=now
@@ -144,7 +148,7 @@ async function restore(now,want){
     }
     for(const [key,kind] of Object.entries(kinds)){
       await ensure()
-      const added=now[key].filter(p=>has(first[key],p) && !has(want[key],p))
+      const added=(now[key]??[]).filter(p=>has(first[key],p) && !has(want[key],p))
       const arcs=added.filter(p=>key==='tracks' && p.angle!==undefined).map(p=>p.id)
       const ids=added.map(p=>p.id).filter(id=>!arcs.includes(id))
       if(arcs.length) await eda.pcb_PrimitiveArc.delete(arcs)
@@ -162,7 +166,7 @@ async function restore(now,want){
     left=Object.keys(want).filter(key=>key!=='rats' && geometry({v:after[key]})!==geometry({v:want[key]}))
     if(!left.length) return after
   }
-  const names={parts:'元件',strings:'丝印',outlines:'板框',holes:'安装孔',tracks:'走线',vias:'过孔',pours:'铺铜',extra:'文字'}
+  const names={parts:'元件',strings:'丝印',images:'图案',outlines:'板框',holes:'安装孔',tracks:'走线',vias:'过孔',pours:'铺铜',extra:'文字'}
   throw Error('没能完全还原（'+left.map(key=>names[key]??key).join('、')+'），请核对电路板，或在嘉立创里按 Ctrl+Z')
 }
 `
@@ -205,6 +209,31 @@ const edits={
       if(raw.pours.some(p=>p.layer===layer && p.net===net)) continue
       const pour=await eda.pcb_PrimitivePour.create(net,layer,poly(20),'solid',false,net+layer,0,10,false)
       await pour.rebuildCopperRegion()
+    }
+  `,
+  // 先印新的再擦旧的，中途出错时旧的还在。
+  print:`
+    const {texts,stamps}=op.print
+    for(const t of texts){
+      await ensure()
+      const p=await eda.pcb_PrimitiveString.create(t.layer,t.x,t.y,t.text,'default',t.size,t.width,5,0,false,0,false,false)
+      const b=p && await eda.pcb_Primitive.getPrimitivesBBox([id(p)]),[l,d,r,u]=t.box
+      if(!b) throw Error('文字没有印上去')
+      if(b.minX<l-5 || b.minY<d-5 || b.maxX>r+5 || b.maxY>u+5) throw Error('字比预计的大，会压到旁边，请写短一点')
+      made.push(id(p))
+    }
+    for(const s of stamps){
+      await ensure()
+      // 背面的图形由嘉立创自己翻面，起点是从正面看的右上角。
+      const p=await eda.pcb_PrimitiveImage.create(s.layer===3?s.x:s.x+s.w,s.y,
+        eda.pcb_MathPolygon.createComplexPolygon(s.shape),s.layer,s.w,s.h,0,false,false)
+      const b=p && await eda.pcb_Primitive.getPrimitivesBBox([id(p)])
+      if(!b || Math.abs(b.minX-s.x)>2 || Math.abs(b.maxY-s.y)>2 || Math.abs(b.maxX-b.minX-s.w)>2) throw Error('图案没有印到位')
+      made.push(id(p))
+    }
+    for(const [key,kind] of [['strings','String'],['images','Image']]){
+      const ids=(raw[key]??[]).filter(p=>op.remove.includes(p.id)).map(p=>p.id)
+      if(ids.length) await eda['pcb_Primitive'+kind].delete(ids)
     }
   `,
   route:`
@@ -251,7 +280,10 @@ if(${['orderCn','export','drc'].includes(op.kind)} && raw.rats.length) throw Err
       const {groupId}=await D.beginCommandGroup('芯动回路 '+op.kind)
       if(!groupId) throw Error('无法开始 PCB 编辑')
       let after
+      const made=[]
       try {
+        ${op.kind==='print'?'Object.assign(op,'+JSON.stringify({remove:op.remove,print:{texts:op.print.texts,
+          stamps:op.print.stamps.map(({rows,...s})=>({...s,shape:polygons(rows)}))}})+')':''}
         ${edits[op.kind]}
         await ensure()
         after=await read()
@@ -269,7 +301,7 @@ if(${['orderCn','export','drc'].includes(op.kind)} && raw.rats.length) throw Err
       }
       if(op.kind==='place') await focus(after,op.moves.map(m=>m.ref)).catch(()=>false)
       if(op.kind==='board') await D.zoomToBoardOutline()
-      return {raw:after}`
+      return {raw:after${op.kind==='print'?',made':''}}`
   }
 }
 // 取消后状态会先变成 canceled，走线却还在往板上写，写完又变回 completed。

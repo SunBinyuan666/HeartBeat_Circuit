@@ -49,6 +49,7 @@ export async function answer(d:Design,said:string,now:{stage:string;issues:strin
       +'refs 列出 reply 提到的位号，没有就是空数组。'
       +'用户明确要求改动这块板时，change 用一句话写清要改什么，reply 只说准备怎么改和会影响哪里，不能说已经改好；只是提问或讨论时 change 为 null。'
       +'canChange 为 false 时 change 必须为 null，并说明现在正在画，等这一步结束再改。'
+      +'用户想在板上印名字、版本号、图标或图片（丝印）时，change 为 null，告诉他板子检查通过后点「印上自己的字」，自己就能印，不用重新画。'
       +'市电、锂电池充电、射频高速和超过 24V 的改动不做，说明原因并给低压替代。'})
   if (!r.ok) return r
   const parsed=replySchema.safeParse(r.value)

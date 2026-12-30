@@ -24,6 +24,8 @@ export type RawBoard = {
   pours:(Item & BoardView['pours'][number])[]
   rats:BoardView['rats']
   extra:Item[]
+  // 没有图片时不写这一项，旧版存下的快照才对得上。
+  images?:(Item & Point & {w:number;h:number;layer:number;rot?:number;mirror?:boolean;pieces?:number})[]
 }
 type PinText = Point & {text:string;net:string}
 export type Move = Point & Item & {ref:string;rotation:number;label:Point;strings?:PinText[]}

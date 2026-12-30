@@ -1,5 +1,5 @@
 import { AnimatePresence, motion } from 'motion/react'
-import { type CSSProperties, type ReactNode, useEffect, useRef, useState } from 'react'
+import { type CSSProperties, type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import type { Cost, CustomStage, CustomState, Prefs, State } from '../shared/types'
 import { Icon } from './icons'
 import { enter, type Level } from './motion'
@@ -15,6 +15,7 @@ import {
   PcbBoard,
   Routes,
 } from './pcb'
+import { PrintForm } from './print'
 import { PartSymbol, type SymbolName } from './symbols'
 import { Bubble } from './xiaoxin'
 
@@ -429,7 +430,7 @@ export function Design({
   const [picked, setPicked] = useState<string>()
   const [view, setView] = useState<'plan' | 'board'>('board')
   const [layer, setLayer] = useState<Layer>('both')
-  const [list, setList] = useState<'parts' | 'cost'>()
+  const [list, setList] = useState<'parts' | 'cost' | 'print'>()
   const [prefs, setPrefs] = useState(c.prefs)
   const [buy, setBuy] = useState<Buy>()
   const online = state.settings.ai !== 'off'
@@ -465,10 +466,17 @@ export function Design({
   }, [scene])
   useEffect(() => {
     const box = feed.current
-    const target = list && box?.querySelector('.bom, .costs')
+    const target = list && box?.querySelector('.bom, .costs, .print-form')
     if (box && target)
       box.scrollBy({ top: target.getBoundingClientRect().top - box.getBoundingClientRect().top })
   }, [list])
+
+  // 选正反面时，板子跟着换到能看见的那一面。
+  const lookAt = useCallback((side: 'front' | 'back') => {
+    setView('board')
+    setPicked(undefined)
+    setLayer(side === 'front' ? 'both' : 'bottom')
+  }, [])
 
   if (status === 'idle' || (!plan && !running)) {
     return (
@@ -579,6 +587,7 @@ export function Design({
                 active={active}
                 marks={markIssues(c.issues)}
                 layer={layer}
+                print={c.print}
               />
             ) : plan && block && c.nets.length ? (
               <motion.div
@@ -679,7 +688,20 @@ export function Design({
                         : `大概 ¥${Math.ceil(c.cost.total)}${c.cost.unknown.length ? ' 起' : ''}`}
                     </button>
                   )}
+                  {board && (c.checked || c.printed) && (
+                    <button
+                      type="button"
+                      className="quiet"
+                      aria-expanded={list === 'print'}
+                      onClick={() => setList(list === 'print' ? undefined : 'print')}
+                    >
+                      {list === 'print' ? '先不印' : c.printed ? '改板上的字' : '印上自己的字'}
+                    </button>
+                  )}
                 </div>
+              )}
+              {list === 'print' && !running && board && (
+                <PrintForm state={c} ready={c.checked} act={act} side={lookAt} />
               )}
               {list === 'parts' && plan && !running && (
                 <Parts plan={plan} swap={(ref, lcsc) => act({ type: 'swap', ref, lcsc })} />
@@ -721,7 +743,34 @@ export function Design({
           ) : (
             !running && (
               <div className="actions">
-                {c.files ? (
+                {list === 'print' && board ? (
+                  <>
+                    {c.printed && (
+                      <button
+                        type="button"
+                        className="quiet"
+                        disabled={!c.checked}
+                        onClick={() => {
+                          act({ type: 'print', step: 'wipe' })
+                          setList(undefined)
+                        }}
+                      >
+                        擦掉
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="primary"
+                      disabled={!c.checked || !c.print?.draft || !c.print.view}
+                      onClick={() => {
+                        if (c.print) act({ type: 'print', step: 'put', wish: c.print.wish })
+                        setList(undefined)
+                      }}
+                    >
+                      {c.printed ? '改成这样' : '印上去'}
+                    </button>
+                  </>
+                ) : c.files ? (
                   <Routes choose={setBuy} disabled={false} />
                 ) : c.checked ? (
                   <button type="button" className="primary" onClick={() => act({ type: 'export' })}>
