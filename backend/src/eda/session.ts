@@ -35,9 +35,14 @@ export async function listSessions(cli = defaultCli) {
   return rows
 }
 
+// 嘉立创分段读脚本时会把跨段的汉字读成乱码，长脚本偶尔就会误报「板子已变化」，或把乱码写进图里。
+// 汉字全部换成转义写法，脚本里只剩英文字符。
+export const ascii = (code: string) =>
+  code.replace(/[^\x00-\x7f]/g, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'))
+
 export function invoke<T>(id: string, code: string, args: object = {}, timeoutMs = 30000, cli = defaultCli) {
   return cli<T>(['invoke','--session',id,'--code-file','-','--args',JSON.stringify(args),
-    '--timeout',String(timeoutMs)], code, timeoutMs + 5000)
+    '--timeout',String(timeoutMs)], ascii(code), timeoutMs + 5000)
 }
 
 export async function closeSession(id: string, destroy = false, cli = defaultCli) {

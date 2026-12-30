@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import {ascii} from '../src/eda/session.ts'
 import { readFileSync } from 'node:fs'
 import { EdaAdapter } from '../src/eda/adapter.ts'
 import { createCli } from '../src/eda/cli.ts'
@@ -273,7 +274,7 @@ test('画图和撤销都允许命令行等待 150 秒，并透传 REQUEST_TIMEOU
     assert.equal(args[args.indexOf('--timeout')+1],'150000')
     assert.equal(timeout,155000)
     const input=JSON.parse(args[args.indexOf('--args')+1]!)
-    assert.equal(input.startTimeoutMs,code===scripts.draw?60000:undefined)
+    assert.equal(input.startTimeoutMs,code===ascii(scripts.draw)?60000:undefined)
     return {stdout:JSON.stringify({ok:false,error}),exitCode:1}
   }})
   const adapter=new EdaAdapter('id',cli)

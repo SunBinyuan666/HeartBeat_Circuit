@@ -72,6 +72,22 @@ test('按用途摆：不重叠不出界，接口和光敏靠边，去耦贴芯�
     assert.equal(Math.abs(a.y-b.y)>Math.abs(a.x-b.x),side,ref)
   }
 })
+test('接口多、又都想靠近同一个元件时，每个接口仍然贴着板边',()=>{
+  const d=design()
+  for (const ref of ['LDR1','RV1','C4','Q1']) {
+    d.parts.find(p=>p.ref===ref)!.kind='connector'
+    for (let i=0;i<2;i++) d.layout.near.push({ref,to:'U1',why:'信号线短'})
+  }
+  const raw=imported(d),l=layout(d,raw)
+  for (const m of l.groups.flatMap(g=>g.moves)) {
+    if (d.parts.find(p=>p.ref===m.ref)!.kind!=='connector') continue
+    const p=raw.parts.find(p=>p.ref===m.ref)!
+    const at=[[0,1],[2,3],[0,3],[2,1]].map(([x,y])=>rotate(p.box[x!]!-p.x,p.box[y!]!-p.y,m.rotation-p.rot))
+    const xs=at.map(q=>q.x+m.x),ys=at.map(q=>q.y+m.y)
+    const gap=Math.min(...xs,...xs.map(x=>l.width-x),...ys.map(y=>-y),...ys.map(y=>l.height+y))
+    assert.ok(gap<=150,m.ref+' 离板边 '+gap)
+  }
+})
 test('写明一排的元件真的排成一排：同一条线、间隔相等、朝向一致，板子不因此变大',()=>{
   const d=design(),raw=imported(d),before=layout(d,raw)
   d.layout.rows=[{refs:['R4','R2','R3'],why:'一排'}]

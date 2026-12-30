@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createCli } from '../src/eda/cli.ts'
-import { doctor, findStudentSession, openProject } from '../src/eda/session.ts'
+import { doctor, findStudentSession, invoke, openProject } from '../src/eda/session.ts'
 
 const visible = {status:'alive', headless:false, origin:'cli', sessionId:'1', path:'C:\\开发\\板.eprj3'}
 const home = {...visible, origin:'user', path:null, sessionId:'2'}
@@ -14,6 +14,14 @@ function fake(...values:unknown[]) {
   }})
   return {cli,calls}
 }
+test('发给嘉立创的脚本不含汉字，读出来仍是原来的内容', async () => {
+  const text = '输出类型：固定 Ω ±5% 😀 "引号" \\ 反斜杠'
+  const { cli, calls } = fake('好')
+  await invoke('1', 'return ' + JSON.stringify(text), {}, 1000, cli)
+  const code = calls[0]!.at(-1)!
+  assert.match(code, /^[\x00-\x7f]*$/)
+  assert.equal(Function(code)(), text)
+})
 test('没有可见窗口与窗口空闲分别报错', async () => {
   await assert.rejects(findStudentSession(undefined,fake([{...visible,headless:true},{...home,status:'closed'}]).cli),{code:'NO_WINDOW'})
   await assert.rejects(findStudentSession(undefined,fake([home],null).cli),{code:'NO_PROJECT'})

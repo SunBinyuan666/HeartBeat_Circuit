@@ -11,6 +11,8 @@ type Item={
 }
 export type Layout={width:number;height:number;holes:(Point & {d:number})[];groups:{block:string;moves:Move[]}[]}
 const gap=28,rim=30,corner=250,letter=44
+// 摆完要满足的用途要求，单位 mil：接口离板边、该靠近的、该离远的（占对角线的比例）。
+export const limits={edge:4/0.0254,near:8/0.0254,apart:0.2}
 
 // 同一份设计每次都得到同样的摆法，讲解、撤销和复查才对得上。
 function random(seed:number) {
@@ -71,6 +73,13 @@ function solve(d:Design,items:Item[],width:number,height:number,holes:Layout['ho
     }
     return bad
   }
+  // 用途要求有几条没做到。留 5 mil 余量，读回来的外框会有一点误差。
+  function missed() {
+    const boxes=items.map((_,i)=>boxOf(i))
+    return items.filter((q,i)=>{const [l,b,r,t]=boxes[i]!;return q.plug && Math.min(l,width-r,-t,height+b)>limits.edge-5}).length
+      +near.filter(([i,j])=>apart(boxes[i]!,boxes[j]!)>limits.near-5).length
+      +away.filter(([i,j])=>apart(boxes[i]!,boxes[j]!)<diagonal*limits.apart+5).length
+  }
   function cost(penalty:number) {
     let sum=clash()*penalty
     for (const {on,weight} of nets) {
@@ -130,7 +139,7 @@ function solve(d:Design,items:Item[],width:number,height:number,holes:Layout['ho
     return Math.max(0,apart(boxOf(i),boxOf(j)))
   }
   const snap=(v:number)=>Math.round(v/10)*10
-  let now=cost(1),best=Infinity,kept:Spot[]=[]
+  let now=cost(1),best=Infinity,wrong=Infinity,kept:Spot[]=[]
   for (let k=0;k<rounds;k++) {
     const heat=1-k/rounds,temperature=600*heat**2+0.5,penalty=1+30*(1-heat)
     if (k%400===0) now=cost(penalty)
@@ -162,9 +171,12 @@ function solve(d:Design,items:Item[],width:number,height:number,holes:Layout['ho
     const then=cost(penalty)
     if (then<=now || next()<Math.exp((now-then)/temperature)) now=then
     else for (const [n,old] of before) Object.assign(spots[n]!,old)
-    if (heat<0.4 && now<best && clash(4)===0) {best=now;kept=spots.map(s=>({...s}))}
+    if (heat<0.4 && (now<best || wrong) && clash(4)===0) {
+      const miss=missed()
+      if (miss<wrong || miss===wrong && now<best) {best=now;wrong=miss;kept=spots.map(s=>({...s}))}
+    }
   }
-  return kept.length?{spots:kept,cost:best}:undefined
+  return kept.length?{spots:kept,cost:best,wrong}:undefined
 }
 
 function labels(items:Item[],spots:Spot[],width:number,height:number,holes:Layout['holes']) {
@@ -196,21 +208,29 @@ export function layout(d:Design,raw:RawBoard):Layout {
   const need=items.reduce((s,q)=>{const [l,b,r,t]=q.boxes[0]!;return s+(r-l+gap+40)*(t-b+gap+40)},0)
   const longest=Math.max(...items.map(q=>{const [l,b,r,t]=q.boxes[0]!;return Math.max(r-l,t-b)}))
   const rounds=Math.min(45000,4000+items.length*1200)
-  let scale=1.9
+  let scale=1.9,spare:{layout:Layout;wrong:number}|undefined
   for (let i=0;i<6;i++,scale*=1.2) {
     const h=Math.sqrt((need*scale+4*corner*corner*0.4)/1.3)
     const width=Math.ceil(Math.max(h*1.3,longest+2*corner,1000)/50)*50
     const height=Math.ceil(Math.max(h,800)/50)*50
     const holes=[130,width-130].flatMap(x=>[-130,130-height].map(y=>({x,y,d:126})))
-    const tries=[1,2,3].map(seed=>solve(d,items,width,height,holes,seed,rounds)).filter(r=>r!==undefined)
-    const best=tries.sort((a,b)=>a.cost-b.cost)[0]
-    if (!best) continue
+    const attempt=(seeds:number[])=>seeds.map(seed=>solve(d,items,width,height,holes,seed,rounds)).filter(r=>r!==undefined)
+    let tries=attempt([1,2,3])
+    // 有要求没做到就多试几次，还不行再把板子放大。
+    if (!tries.some(r=>!r.wrong)) tries=[...tries,...attempt([4,5,6])]
+    const best=tries.sort((a,b)=>a.wrong-b.wrong || a.cost-b.cost)[0]
+    if (!best || spare && best.wrong>=spare.wrong) continue
     const text=labels(items,best.spots,width,height,holes)
     const moves=items.map((q,n):Move=>{
       const {x,y,rot}=best.spots[n]!
       return {id:q.part.id,ref:q.part.ref,x,y,rotation:rot*90,label:text[n]!}
     })
-    return {width,height,holes,groups:d.blocks.map(b=>({block:b.id,moves:moves.filter(m=>b.refs.includes(m.ref))}))}
+    const layout={width,height,holes,groups:d.blocks.map(b=>({block:b.id,moves:moves.filter(m=>b.refs.includes(m.ref))}))}
+    if (!best.wrong) return layout
+    spare={layout,wrong:best.wrong}
+    // 要求之间可能本来就冲突，放大两档还做不到就用最接近的，由检查说清楚差在哪。
+    if (i>=2) break
   }
+  if (spare) return spare.layout
   throw Error('元件太多，自动摆放没有找到放得下的位置，请手工摆放。')
 }

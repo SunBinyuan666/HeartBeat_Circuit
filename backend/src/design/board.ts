@@ -3,7 +3,7 @@ import {bounds,mm,placed,same,type RawBoard} from '../pcb/board.ts'
 import {drcIssues} from '../pcb/check.ts'
 import type {Execute} from '../pcb/scripts.ts'
 import type {PcbIssue} from '../pcb/types.ts'
-import {layout,type Layout} from './layout.ts'
+import {layout,limits,type Layout} from './layout.ts'
 import type {Design} from './model.ts'
 
 export type BoardStage='import'|'place'|'route'|'pour'|'check'
@@ -40,16 +40,16 @@ export function inspectBoard(d:Design,raw:RawBoard,stage:BoardStage='check') {
       if (edges(p)<0) add('outside','元件超出板框',p.ref+' 要整个放在板框里。',p.ref)
       for (const q of raw.parts.slice(0,i)) if (between(p,q)<0) add('overlap','元件重叠',p.ref+' 和 '+q.ref+' 要分开。',p.ref,q.ref)
       const plug=d.parts.find(q=>q.ref===p.ref)?.kind==='connector'
-      if (plug && mm(edges(p))>4) add('edge','接口离板边太远',p.ref+' 离板边 '+mm(edges(p)).toFixed(1)+' mm，线不好插。',p.ref)
+      if (plug && edges(p)>limits.edge) add('edge','接口离板边太远',p.ref+' 离板边 '+mm(edges(p)).toFixed(1)+' mm，线不好插。',p.ref)
     }
     const part=(ref:string)=>raw.parts.find(p=>p.ref===ref)
     for (const {ref,to,why} of d.layout.near) {
       const a=part(ref),b=part(to)
-      if (a && b && mm(between(a,b))>8) add('near','离得太远',ref+' 离 '+to+' '+mm(between(a,b)).toFixed(1)+' mm：'+why,ref,to)
+      if (a && b && between(a,b)>limits.near) add('near','离得太远',ref+' 离 '+to+' '+mm(between(a,b)).toFixed(1)+' mm：'+why,ref,to)
     }
     for (const {ref,from,why} of d.layout.apart) {
       const a=part(ref),b=part(from)
-      if (a && b && between(a,b)<diagonal*0.2) add('apart','离得太近',ref+' 和 '+from+' 只隔 '+mm(Math.max(0,between(a,b))).toFixed(1)+' mm：'+why,ref,from)
+      if (a && b && between(a,b)<diagonal*limits.apart) add('apart','离得太近',ref+' 和 '+from+' 只隔 '+mm(Math.max(0,between(a,b))).toFixed(1)+' mm：'+why,ref,from)
     }
   }
   if (upTo>=2) {
