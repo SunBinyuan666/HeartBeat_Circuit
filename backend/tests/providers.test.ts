@@ -70,7 +70,7 @@ test('档位换型号和强度，DeepSeek 设计时打开思考，用户指定�
   assert.equal((await body('claude', 'normal', 'claude-sonnet-5-5')).model, 'claude-sonnet-5-5')
   fetch.mock.mockImplementation(async () => new Response(data(raw) + 'data: [DONE]\n'))
   const pick = ({ model, thinking, reasoning_effort }: any) => [model, thinking.type, reasoning_effort]
-  assert.deepEqual(pick(await body('deepseek', 'careful')), ['deepseek-v4-pro', 'enabled', 'high'])
+  assert.deepEqual(pick(await body('deepseek', 'careful')), ['deepseek-flash', 'enabled', 'high'])
   assert.deepEqual(pick(await body('deepseek', 'normal')), ['deepseek-flash', 'enabled', 'low'])
   assert.deepEqual(pick(await body('deepseek', 'careful', 'deepseek-flash')), ['deepseek-flash', 'enabled', 'high'])
   assert.deepEqual(pick(await body('deepseek', 'fast')), ['deepseek-flash', 'disabled', undefined])

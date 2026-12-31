@@ -91,6 +91,8 @@ test('设置逐项恢复，坏文件回默认，非法写入不破坏已有值',
     // 型号名只收普通字符，写坏的按自动处理。
     saveSettings(file, { ...next, models: { codex: 'a b"', claude: 3 } })
     expect(readSettings(file).models).toEqual(defaults.models)
+    saveSettings(file, { ...next, models: { ...defaults.models, deepseek: 'deepseek-v4-pro' } })
+    expect(readSettings(file).models.deepseek).toBe('')
   } finally {
     rmSync(dir, { recursive: true })
   }
