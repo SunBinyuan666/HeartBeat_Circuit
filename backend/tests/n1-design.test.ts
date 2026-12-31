@@ -198,9 +198,12 @@ test('外接模块又被放到板上时要求二选一，只留一个就通过',
 })
 
 test('画原理图前先把整张图纸放进视野',async()=>{
-  const f=fake('sheet'),d=await lamp()
-  await draw(d,f.eda)
-  assert.deepEqual(f.views,[[0,1170,825,0]])
+  // 练习工程是「无图纸」，没有图框可量。
+  for(const mode of ['sheet','']){
+    const f=fake(mode),d=await lamp()
+    await draw(d,f.eda)
+    assert.deepEqual(f.views,[[0,1170,825,0]],mode)
+  }
 })
 
 test('AI 拒绝越界意图，程序再次核对电压和数量',async()=>{

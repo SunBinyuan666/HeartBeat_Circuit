@@ -39,8 +39,9 @@ try{
       cursor.top=box.maxY-45
       cursor.right=box.maxX-45
       cursor.bottom=box.minY+120
-      await look(box)
     }
+    // 练习工程是「无图纸」，取不到图框，就按默认的画图范围看。
+    await look(box??{minX:0,maxX:1170,minY:0,maxY:825})
   }
   for(const p of parts){
     checkTime()
