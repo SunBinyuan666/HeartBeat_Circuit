@@ -498,12 +498,17 @@ const flows = {
       XINDONG_CUSTOM: '1',
       XINDONG_FAKE_STUCK: '1',
       XINDONG_FAKE_CONFIRM: '1',
+      XINDONG_FAKE_OPEN_FAIL: '1',
     })
     const { page, button, click, text } = t
     const custom = async () => (await t.read()).custom
     const until = (check, message) => t.until(async (s) => check(s.custom), message, 20000)
     await t.save({ ai: 'codex' })
-    await page.getByLabel('想做什么板').fill('光敏电阻自动路灯')
+    const wish = page.getByLabel('想做什么板')
+    await wish.fill('光敏电阻自动路灯')
+    await click('开始画')
+    await text('没把新工程打开')
+    assert.equal(await wish.inputValue(), '光敏电阻自动路灯', '失败后需求没留下')
     await click('开始画')
     await until((c) => c.stuck, '没有停下来问')
     await text('没有合适的 U1（比较光线强弱）')

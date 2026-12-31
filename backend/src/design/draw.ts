@@ -26,6 +26,10 @@ async function pinsOf(id){
   return pins.map(q=>({number:String(q.getState_PinNumber()),name:q.getState_PinName?.()??'',
     x:q.getState_X(),y:q.getState_Y(),rotation:q.getState_Rotation?.()}))
 }
+// 视野只影响看，动不了就算了。
+async function look(a){
+  try{ await eda.dmt_EditorControl.zoomToRegion(a.minX,a.maxX,a.maxY,a.minY) }catch{}
+}
 try{
   if(!offset){
     const sheet=(await components.getAll(undefined,false)).find(p=>p.getState_ComponentType?.()==='sheet')
@@ -35,6 +39,7 @@ try{
       cursor.top=box.maxY-45
       cursor.right=box.maxX-45
       cursor.bottom=box.minY+120
+      await look(box)
     }
   }
   for(const p of parts){

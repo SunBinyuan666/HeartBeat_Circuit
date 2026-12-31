@@ -58,6 +58,7 @@ test('40 件自动换行，不覆盖已有图元，图框过小安全退出',asy
   const tiny=fake('tiny')
   await assert.rejects(draw(d,tiny.eda),/放不下/)
   assert.equal(tiny.parts.size+tiny.wires.size,0)
+  assert.equal(tiny.views.length,1)
 })
 
 test('元件多时小元件叠在高芯片旁边，40 件里有几个芯片也放得下，引线互不相碰',async()=>{
@@ -179,6 +180,27 @@ test('LED、供电脚、短接、MOS、去耦、耐压、焊盘、分组和方�
   expect('rail_pin',(_,d)=>{d.nets[0]!.kind='signal'})
   expect('small_net',(_,d)=>{d.nets[0]!.pins=['C4.1']})
   expect('block',(_,d)=>{d.blocks[0]!.refs.push('R4')})
+})
+
+test('外接模块又被放到板上时要求二选一，只留一个就通过',async()=>{
+  const d=await lamp(),twice=(x:typeof d)=>verify(x).problems.filter(p=>p.code==='module_twice')
+  const jack=d.parts.find(p=>p.ref==='J1')!
+  d.parts.push({...structuredClone(jack),ref:'DEV1',kind:'module'})
+  d.blocks[0]!.refs.push('DEV1')
+  for(const n of d.nets) for(const id of [...n.pins]) if(id.startsWith('J1.')) n.pins.push(id.replace('J1.','DEV1.'))
+  assert.deepEqual(twice(d).map(p=>p.refs),[['DEV1','J1']])
+  // 排针多引了一根线，说明不是同一个模块的外接口。
+  const more=structuredClone(d)
+  more.nets.find(n=>n.kind==='signal')!.pins.push('J1.9')
+  more.parts.find(p=>p.ref==='J1')!.device.pins.push({number:'9',name:'9'})
+  assert.equal(twice(more).length,0)
+  assert.equal(twice(await lamp()).length,0)
+})
+
+test('画原理图前先把整张图纸放进视野',async()=>{
+  const f=fake('sheet'),d=await lamp()
+  await draw(d,f.eda)
+  assert.deepEqual(f.views,[[0,1170,825,0]])
 })
 
 test('AI 拒绝越界意图，程序再次核对电压和数量',async()=>{

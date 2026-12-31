@@ -58,9 +58,14 @@ export async function openProject(path: string, {headless = true, timeoutMs = 30
   const deadline = Date.now() + timeoutMs
   try {
     while (Date.now() < deadline) {
-      const project = await invoke<Project | null>(id, projectInfo, {}, Math.max(1,deadline-Date.now()), cli)
-      if (project?.uuid && project.friendlyName) return {sessionId:id, project}
-      await delay(Math.min(200, deadline-Date.now()))
+      try {
+        // 窗口还没准备好时发出的查询会一直没有回音，短一点放弃，再问一次就有。
+        const project = await invoke<Project | null>(id, projectInfo, {}, Math.max(1,Math.min(8000,deadline-Date.now())), cli)
+        if (project?.uuid && project.friendlyName) return {sessionId:id, project}
+      } catch (error) {
+        if (!(error instanceof EdaError && ['REQUEST_TIMEOUT','TIMEOUT'].includes(error.code))) throw error
+      }
+      await delay(Math.max(0, Math.min(200, deadline-Date.now())))
     }
     throw new EdaError('PROJECT_TIMEOUT', '等待工程加载超时')
   } catch (error) {

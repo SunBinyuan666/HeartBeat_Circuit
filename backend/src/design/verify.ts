@@ -117,6 +117,12 @@ export function verify(d:Design) {
   const net=(p:Part,num?:string)=>nets.get(p.ref+'.'+num)
   const byName=(p:Part,re:RegExp)=>net(p,p.device.pins.find(q=>re.test(q.name))?.number)
   const terminals=(p:Part)=>p.device.pins.map(q=>net(p,q.number))
+  // 用排针外接的模块又被放到板上：两者接的是同样几根线，板子白白变大，还会多买一块模块。
+  const wired=(p:Part)=>new Set(terminals(p).filter((n):n is Net=>!!n))
+  for(const p of d.parts.filter(p=>p.kind==='module')){
+    const a=wired(p),twin=a.size>1&&d.parts.find(c=>c.kind==='connector'&&wired(c).size===a.size&&[...wired(c)].every(n=>a.has(n)))
+    if(twin) issue('module_twice',`${p.ref} 和排针 ${twin.ref} 接的是同样几根线：模块用 ${twin.ref} 外接就把 ${p.ref} 从元件里去掉，要焊在板上就去掉 ${twin.ref}`,p.ref,twin.ref)
+  }
   const adjacent=(n?:Net)=>(n?.pins??[]).map(id=>parts.get(owner(id))).filter((p):p is Part=>!!p)
   const high=(n?:Net)=>n?.kind==='power'
   const low=(n?:Net)=>n?.kind==='ground'

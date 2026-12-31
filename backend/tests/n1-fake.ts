@@ -20,6 +20,7 @@ type Row={ref:string;device:{uuid:string};x:number;y:number}
 const AsyncFunction=Object.getPrototypeOf(async()=>{}).constructor
 export function fake(mode='',override?:(schema:Request['schema'],data:any)=>unknown){
   const requests:Request[]=[],words:string[]=[],parts=new Map<string,Row>(),wires=new Map<string,{line:number[];net:string}>()
+  const views:number[][]=[]
   let busy=false,count=0,saved=0
   const lookup=(uuid:string)=>lamp.parts.find(p=>p.uuid===uuid)!
   // 试跑电解只有脚号。正常用例模拟库中带明确正负脚名的版本。
@@ -29,10 +30,14 @@ export function fake(mode='',override?:(schema:Request['schema'],data:any)=>unkn
   }))
   const live=(p:Row)=>pins(p.device.uuid).map(q=>({...q,x:p.x+q.dx,y:p.y+q.dy}))
   const api={
+    dmt_EditorControl:{zoomToRegion(...area:number[]){
+      views.push(area)
+      if(mode==='tiny') throw Error('缩放失败')
+    }},
     dmt_Project:{getCurrentProjectInfo:()=>({uuid:'project'})},
     dmt_SelectControl:{getCurrentDocumentInfo:()=>({uuid:'page',documentType:1,parentProjectUuid:'project'})},
     sch_Document:{waitForAllDocsConsistent:()=>({ok:true}),save:()=>++saved},
-    sch_Primitive:{getPrimitivesBBox:()=>mode==='tiny'?{minX:0,minY:0,maxX:250,maxY:250}:undefined},
+    sch_Primitive:{getPrimitivesBBox:([id]:string[])=>mode==='tiny'?{minX:0,minY:0,maxX:250,maxY:250}:mode==='sheet'&&id==='sheet'?{minX:0,minY:0,maxX:1170,maxY:825}:undefined},
     lib_Device:{search(key:string){
       words.push(key)
       if(mode==='cold'&&words.length===1) throw Error('DOCUMENT_NOT_READY')
@@ -58,7 +63,7 @@ export function fake(mode='',override?:(schema:Request['schema'],data:any)=>unkn
       }
     },
     sch_PrimitiveComponent:{
-      getAll:()=>[...(mode==='tiny'?[{getState_ComponentType:()=>'sheet',getState_PrimitiveId:()=>'sheet'}]:[]),
+      getAll:()=>[...(['tiny','sheet'].includes(mode)?[{getState_ComponentType:()=>'sheet',getState_PrimitiveId:()=>'sheet'}]:[]),
         ...[...parts].map(([id,p])=>({
         getState_PrimitiveId:()=>id,getState_Designator:()=>p.ref,getState_Device:()=>p.device,
         getState_X:()=>p.x,getState_Y:()=>p.y,getState_Rotation:()=>0,getState_Mirror:()=>false
@@ -129,5 +134,5 @@ export function fake(mode='',override?:(schema:Request['schema'],data:any)=>unkn
     if(schema===selectSchema) value={named:[],note:'',...value as object}
     return {ok:true,value}
   }
-  return {provider,eda,parts,wires,requests,words,get saved(){return saved}}
+  return {provider,eda,parts,wires,requests,words,views,get saved(){return saved}}
 }

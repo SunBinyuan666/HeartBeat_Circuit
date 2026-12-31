@@ -33,7 +33,16 @@ export async function createPractice(parentDir:string,now=new Date()):Promise<st
 }
 
 export async function openPractice(path:string):Promise<{projectId:string;pageId:string;sessionId:string}> {
-  const {project,sessionId} = await openProject(path,{headless:false,timeoutMs:60000})
+  const open = () => openProject(path,{headless:false,timeoutMs:60000})
+  const late = (error:unknown) => {
+    if ((error as {code?:string})?.code!=='PROJECT_TIMEOUT') throw error
+  }
+  // 嘉立创冷启动或同时开着几个工程时，偶尔要开第二次才加载出来。
+  const opened = await open().catch(e=>{late(e);return open()}).catch(e=>{
+    late(e)
+    throw Error('嘉立创一直没把新工程打开。请看看它有没有弹窗挡着，再重试一次。')
+  })
+  const {project,sessionId} = opened
   try {
     const pageId = await invoke<string>(sessionId,openCopyPage,{pcb:false})
     if (!pageId) throw Error('未打开原理图')

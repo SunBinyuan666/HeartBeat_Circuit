@@ -28,7 +28,11 @@ test('练习工程按本地时间命名，并发创建不覆盖，原理图和 P
 test('打开可见窗口并切到原理图，切页失败时只关新窗口',async t=>{
   const stub='data:text/javascript,'+encodeURIComponent(`
     export const calls=[]
-    export async function openProject(...args){calls.push(args);return {project:{uuid:'u'},sessionId:'s'}}
+    export const late=[]
+    export async function openProject(...args){
+      if(late.length) throw Object.assign(Error('x'),{code:late.shift()})
+      calls.push(args);return {project:{uuid:'u'},sessionId:'s'}
+    }
     export async function invoke(...args){calls.push(args);return calls.length===2?'p':null}
     export async function closeSession(...args){calls.push(args)}
   `)
@@ -38,7 +42,7 @@ test('打开可见窗口并切到原理图，切页失败时只关新窗口',asy
   }})
   t.after(()=>hook.deregister())
   const {openPractice}=await import(new URL('../src/eda/practice.ts?test',import.meta.url).href)
-  const {calls}=await import(stub)
+  const {calls,late}=await import(stub)
   assert.deepEqual(await openPractice('file'),{projectId:'u',pageId:'p',sessionId:'s'})
   assert.deepEqual(calls[0],['file',{headless:false,timeoutMs:60000}])
   assert.equal(calls[1][0],'s')
@@ -46,4 +50,12 @@ test('打开可见窗口并切到原理图，切页失败时只关新窗口',asy
   assert.deepEqual(calls[1][2],{pcb:false})
   await assert.rejects(openPractice('other'),/未打开原理图/)
   assert.deepEqual(calls.at(-1),['s',true])
+  calls.length=0
+  late.push('PROJECT_TIMEOUT')
+  assert.equal((await openPractice('慢')).pageId,'p')
+  late.push('PROJECT_TIMEOUT','PROJECT_TIMEOUT')
+  await assert.rejects(openPractice('打不开'),/弹窗挡着/)
+  late.push('OPEN_FAILED')
+  await assert.rejects(openPractice('坏的'),{code:'OPEN_FAILED'})
+  assert.equal(late.length,0)
 })

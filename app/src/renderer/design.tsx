@@ -460,6 +460,11 @@ export function Design({
   useEffect(() => {
     if (!c.files) setBuy(undefined)
   }, [c.files])
+  // 还没开始画就失败了，把那句话放回输入框，不用重写。
+  const lost = status === 'failed' && !plan ? c.request : ''
+  useEffect(() => {
+    if (lost) setText((now) => now || lost)
+  }, [lost])
   const last = c.chat.at(-1)
   const talking = last?.status === 'thinking'
   const active =
@@ -684,7 +689,9 @@ export function Design({
                   {plan.summary}
                   {plan.assumptions.length > 0 && (
                     <span className="assumed">
-                      我先这样定：{plan.assumptions.join('，')}。想改随时说。
+                      我先这样定：
+                      {plan.assumptions.map((a) => a.replace(/[。；，;,.\s]+$/, '')).join('；')}
+                      。想改随时说。
                     </span>
                   )}
                 </Bubble>

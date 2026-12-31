@@ -269,6 +269,10 @@ export function fakeCustom(env: NodeJS.ProcessEnv): {
         },
       }),
       create: async () => {
+        if (env.XINDONG_FAKE_OPEN_FAIL === '1') {
+          env.XINDONG_FAKE_OPEN_FAIL = ''
+          throw Error('嘉立创一直没把新工程打开。')
+        }
         const projectId = `custom-${++serial}`
         const run = async () => {
           throw Error('模拟环境不执行脚本')
