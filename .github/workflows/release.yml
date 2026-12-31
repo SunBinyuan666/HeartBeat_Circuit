@@ -1,0 +1,38 @@
+# 推送 v 开头的标签时，打包 Windows 安装包并发布到 Releases。
+name: 发布安装包
+on:
+  push:
+    tags: ['v*']
+    branches: [release-build]
+permissions:
+  contents: write
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci
+        working-directory: backend
+      - run: npm ci && node node_modules/electron/install.js
+        working-directory: app
+      - run: npm run dist
+        working-directory: app
+      - name: 改成英文文件名
+        run: |
+          version=$(node -p "require('./app/package.json').version")
+          mkdir release
+          cp app/dist/*"$version.exe" "release/XinDongHuiLu-Setup-$version.exe"
+          ls -la release && sha256sum release/*
+      - name: 发布
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [ "${GITHUB_REF_NAME#v}" = "$(node -p "require('./app/package.json').version")" ]
+          gh release create "$GITHUB_REF_NAME" release/*.exe --verify-tag --title "芯动回路 ${GITHUB_REF_NAME#v}" --notes-file "docs/releases/$GITHUB_REF_NAME.md"

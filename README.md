@@ -142,9 +142,11 @@
 
 ## 开始使用
 
-需要 Windows、[Node.js 24](https://nodejs.org/) 或更高版本，以及[嘉立创EDA 专业版](https://pro.lceda.cn/)。面板会自动找到嘉立创的安装位置，不用配置 PATH。
+需要 Windows 和[嘉立创EDA 专业版](https://pro.lceda.cn/)。面板会自动找到嘉立创的安装位置，不用配置 PATH。
 
-目前没有提供安装包下载，需要从源码运行。在 PowerShell 里依次执行：
+**直接安装**：到 [Releases](https://github.com/SunBinyuan666/HeartBeat_Circuit/releases/latest) 下载 `XinDongHuiLu-Setup-版本号.exe`，双击安装。安装包没有签名，Windows 可能会弹出安全提醒。
+
+**从源码运行**：需要 [Node.js 24](https://nodejs.org/) 或更高版本。在 PowerShell 里依次执行：
 
 ```powershell
 git clone https://github.com/SunBinyuan666/HeartBeat_Circuit.git
@@ -157,7 +159,7 @@ npm run dev
 
 如果提示缺少 Electron，在 `app` 目录运行 `node node_modules/electron/install.js` 后再试。
 
-想要安装包，在 `app` 目录运行 `npm run dist`，结果在 `app/dist`。安装包还没有签名，Windows 可能会弹出安全提醒。
+想自己打包，在 `app` 目录运行 `npm run dist`，结果在 `app/dist`。推送 `v` 开头的标签时，GitHub 会自动打包并发布到 Releases，发布说明放在 `docs/releases/`。
 
 打开面板后，写一句需求就能开始。想先看第一课，点「看一个例子」，选一种画法，看过方案，再点「开始画」。默认会新建一个练习工程，也可以画进当前打开的工程。练习工程放在「文档」里的「芯动回路」文件夹。画好的原理图不会自动保存，需要在嘉立创里按 Ctrl+S。
 
