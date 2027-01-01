@@ -9,7 +9,7 @@ import {buildCircuit} from '../src/circuit.ts'
 import {boardView,Fixable,H,W,holes,placement,placed,type RawBoard} from '../src/pcb/board.ts'
 import {inspect,drcIssues,connections} from '../src/pcb/check.ts'
 import {gerber,produce,missingNumbers,orderUrl,verifyFiles} from '../src/pcb/files.ts'
-import {poll,script,type Operation} from '../src/pcb/scripts.ts'
+import {orphans,poll,script,type Operation} from '../src/pcb/scripts.ts'
 import {watch,type EditorStatus} from '../src/eda/watch.ts'
 import circuit from './fixtures/pcb-circuit.json' with {type:'json'}
 import fixture from './fixtures/pcb.json' with {type:'json'}
@@ -510,6 +510,20 @@ test('脚本按启用状态读内层，设层回读核对，铺铜不改层类�
   assert.ok(events.includes('Pad:hole,solo'))
   assert.equal(events.at(-1),'layers2')
   assert.ok(events.includes('Arc:inside') && events.includes('Line:top,unused'))
+  // 走线没了，泪滴还留在板上：清空、退回、铺铜时都要一起扫掉，还有主人的不动。
+  const drop=(id:string,...refs:string[])=>JSON.stringify({type:'TEARDROP',ticket:1,id})+'||'+JSON.stringify({netName:'GND',refs})+'|'
+  const source=[JSON.stringify({type:'LINE',ticket:1,id:'line'})+'||{"netName":"GND"}|',drop('kept','line'),drop('left','gone')].join('\n')
+  Object.assign(eda,{sys_FileManager:{getDocumentSource:()=>source}})
+  const wiped:string[][]=[],fill=(eda as unknown as Record<string,unknown>).pcb_PrimitiveFill as {delete:(ids:string[])=>unknown},was=fill.delete
+  fill.delete=ids=>{wiped.push(ids);return true}
+  const clean=await run({kind:'read'})
+  for (const op of [{kind:'clear'},{kind:'undo',target:clean},{kind:'pour',net:'GND'}] as Operation[]) {
+    wiped.length=0
+    await run(op)
+    assert.deepEqual(wiped,[['left']],op.kind)
+  }
+  fill.delete=was
+  Object.assign(eda,{sys_FileManager:undefined})
   add('Via','v')
   add('Fill','f')
   stuck='Fill'
@@ -517,6 +531,17 @@ test('脚本按启用状态读内层，设层回读核对，铺铜不改层类�
   await assert.rejects(run({kind:'clear'}),/还剩填充.*只清除了一部分.*Ctrl\+Z/)
 })
 
+test('从图页源码里找出没有主人的泪滴',()=>{
+  const row=(type:string,id:string,body:unknown='')=>JSON.stringify({type,ticket:1,id})+'||'+(body && JSON.stringify(body))+'|'
+  const part='8ac11114c24578d8',track='6dd3bed5b8906868',via='028b771619afda8c',old='aaaaaaaaaaaaaaaa'
+  const source=['{"type":"DOCTYPE"}||"x"|','坏行',row('COMPONENT',part,{x:100}),row('LINE',track,{netName:'GND'}),row('VIA',via,{netName:'GND'}),row('LINE',old,{netName:'GND'}),
+    row('TEARDROP','good',{refs:[track,part+'e15']}),row('TEARDROP','hole',{refs:[track,via]}),
+    row('TEARDROP','stale',{refs:[old,part+'e15']}),row('TEARDROP','gone',{refs:[old,via]}),
+    // 后面的行盖过前面的：内容为空就是删掉了。
+    row('LINE',old),row('TEARDROP','gone')].join('\n')
+  assert.deepEqual(orphans(source),['stale'])
+  assert.deepEqual(orphans(''),[])
+})
 test('撤销整块板时，命令行参数里不带快照，免得超过 Windows 的长度上限',async()=>{
   let args:string[]=[],input=''
   const cli=async(a:string[],stdin='')=>{

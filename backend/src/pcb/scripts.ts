@@ -146,9 +146,36 @@ async function focus(raw,refs){
   return E.zoomToRegion(left,right,top,bottom,tab)
 }
 `
+// 布线器会给焊盘加泪滴。走线删了，泪滴有时还留在板上，和新走线短路，也让飞线算错。
+// 嘉立创没有列出泪滴的接口，只能从图页源码里找：每行是「头||内容|」，后面的行盖过前面的，内容为空就是删了。
+export const orphans=(source:string)=>{
+  const live=new Map<string,string>(),drops=new Map<string,string[]>()
+  for(const line of source.split('\n')){
+    const at=line.indexOf('||')
+    if(at<0) continue
+    try {
+      const {id,type}=JSON.parse(line.slice(0,at)),body=line.slice(at+2).replace(/\|\s*$/,'')
+      if(!id) continue
+      const gone=body.length<5
+      if(gone) live.delete(id); else live.set(id,type)
+      if(type==='TEARDROP' && !gone) drops.set(id,JSON.parse(body).refs ?? [])
+      else drops.delete(id)
+    } catch {}
+  }
+  // 元件焊盘的编号是元件编号（16 位）加焊盘编号。
+  return [...drops].filter(([,refs])=>!refs.every(r=>live.has(r) || live.has(r.slice(0,16)))).map(([id])=>id)
+}
+const sweep=`
+async function sweep(){
+  const source=await eda.sys_FileManager?.getDocumentSource()
+  const ids=source?(${orphans})(source):[]
+  await ensure()
+  if(ids.length) await eda.pcb_PrimitiveFill.delete(ids)
+}
+`
 // 嘉立创 4.1.140 撤销布线命令组时会漏掉一部分走线，补删后再往前撤又会把它们放回来。
 // 所以命令组只用来方便用户按 Ctrl+Z，面板自己按快照还原，再逐项核对。
-const restore=`
+const restore=sweep+`
 async function restore(now,want){
   const kinds={pours:'Pour',tracks:'Line',vias:'Via',strings:'String',images:'Image',holes:'Pad',outlines:'Polyline',parts:'Component'}
   const has=(list,p)=>(list??[]).some(q=>q.id===p.id)
@@ -177,6 +204,7 @@ async function restore(now,want){
       await ensure()
       if(ids.length) await eda.pcb_PrimitiveRegion.delete(ids)
     }
+    await sweep()
     for(const p of want.parts){
       const q=now.parts.find(q=>q.id===p.id),a=p.label
       if(geometry({p})===geometry({p:q})) continue
@@ -207,7 +235,7 @@ async function setLayers(count,names=[]){
     throw Error('铜层数或内层名称回读不符，请检查叠层。')
 }
 `
-const clear=`
+const clear=sweep+`
 const labels={Line:'走线',Arc:'圆弧',Via:'过孔',Pour:'铺铜',Region:'禁布区',Fill:'填充',String:'丝印文字',
   Image:'图片',Polyline:'板框或多段线',Dimension:'尺寸',Object:'对象',Pad:'安装孔或独立焊盘',Component:'元件',Attribute:'属性文字'}
 const names=(await inner()).sort((a,b)=>a.id-b.id).map(l=>l.name)
@@ -236,6 +264,7 @@ try {
       throw Error('清除'+labels[key]+'失败：'+e.message)
     }
   }
+  await sweep()
   await cleared()
   if(raw.layers) await setLayers(2)
   if(!await D.commitCommandGroup(groupId)) throw Error('嘉立创未确认清板。')
@@ -301,6 +330,7 @@ const edits={
     for(const s of op.stubs){await ensure();await eda.pcb_PrimitiveLine.create(op.net,s.layer,s.x1,s.y1,s.x2,s.y2,s.width)}
   `,
   pour:`
+    await sweep()
     const gnd=op.net ?? 'GND'
     for(const layer of raw.layers===4?[1,2,15,16]:[1,2]){
       const net=layer===16?op.power ?? gnd:gnd
