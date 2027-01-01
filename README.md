@@ -150,7 +150,7 @@
 
 需要 Windows 和[嘉立创EDA 专业版](https://pro.lceda.cn/)。面板会自动找到嘉立创的安装位置，不用配置 PATH。
 
-**直接安装**：到 [Releases](https://github.com/SunBinyuan666/HeartBeat_Circuit/releases/latest) 下载 `XinDongHuiLu-Setup-版本号.exe`，双击安装。安装包没有签名，Windows 可能会弹出安全提醒。
+**直接安装**：到 [Releases](https://github.com/SunBinyuan666/HeartBeat_Circuit/releases/latest) 下载 `XinDongHuiLu-Setup-版本号.exe`，双击安装。安装包没有签名，Windows 可能会弹出安全提醒。目前 Releases 里最新的是 0.19.1；0.20.0 还在试用，没有放上去，想先用可以按下面的办法自己打包。
 
 **从源码运行**：需要 [Node.js 24](https://nodejs.org/) 或更高版本。在 PowerShell 里依次执行：
 
