@@ -2,6 +2,8 @@ import {z} from 'zod'
 import type {History,Provider,Reason} from '../ai/provider.ts'
 import {emotions} from '../ai/xiaoxin.ts'
 import type {Design} from './model.ts'
+import type {Review} from './review.ts'
+import {consult,rulebook} from './rulebook.ts'
 
 // 小芯讲解和聊天都只看这一份摘要。器件描述来自外部器件库，一律当数据。
 export function brief(d:Design) {
@@ -35,17 +37,27 @@ export async function tell(d:Design,provider:Provider,signal?:AbortSignal):Promi
     .map(b=>[b.id,{say:b.say.trim().slice(0,200),flow:b.flow.filter(n=>nets.has(n)).slice(0,4)}]))
 }
 
+// 问「C1 为什么放这里」时，按元件种类去找规则。
+const nouns:Record<string,string>={capacitor:'去耦电容',crystal:'晶振',connector:'连接器'}
 const replySchema=z.strictObject({reply:z.string(),emotion:z.enum(emotions),change:z.string().nullable(),refs:z.array(z.string())})
 export type Answer={reply:string;emotion:typeof emotions[number];change:string|null;refs:string[]}
 // 随时插话：普通问题直接答；要改板子时把需求整理成一句话交给设计引擎，小芯自己不宣布已改好。
-export async function answer(d:Design,said:string,now:{stage:string;issues:string[];canChange:boolean},
+export async function answer(d:Design,said:string,now:{stage:string;issues:string[];canChange:boolean;review?:Review[]},
   {provider,history,signal}:{provider:Provider;history?:History;signal?:AbortSignal}):
   Promise<{ok:true;value:Answer}|{ok:false;reason:Reason}> {
-  const r=await provider({signal,history,schema:replySchema,user:JSON.stringify({said,now,design:brief(d)}),
+  const {review=[],...rest}=now
+  // 体检里没做到的几条，问「板子怎么样」时用得上，把依据一起给他。
+  const placing=/放|摆|近|远|位置/.test(said)?d.parts.filter(p=>new RegExp('(^|[^A-Za-z0-9])'+p.ref+'(?![0-9])').test(said)).map(p=>nouns[p.kind] ?? '').join(' '):''
+  const rules=[...new Set([...consult(said+' '+placing),...review.filter(x=>x.ok===false).slice(0,3).map(x=>rulebook.get(x.rule)!)])]
+    .map(({title,rule,params,plain,source})=>({title,rule,params,plain,source}))
+  const r=await provider({signal,history,schema:replySchema,
+    user:JSON.stringify({said,now:rest,review:review.map(({title,ok,message})=>({title,ok,message})),rules,design:brief(d)}),
     system:'你是小芯，陪大学生做他自己这块板的搭档，活泼、口语化。'+data
       +'reply 先直接回答，2 到 5 句，结合这块板的真实元件和连接，不确定就说不确定，不编造数值。旋钮方向、线的颜色这类连线里看不出的事，直接说试一下就知道，不猜。不反问，不催促，不出题。'
       +'历史对话里的回答可能是另一种 JSON 格式，不要模仿它的字段。'
       +'问到电路板走线时：地不拉长线，每个贴片地脚旁打一个过孔，靠正反两面铺的地铜连在一起；电源线比信号线粗。'
+      +'review 是程序量出来的布局体检，ok 为 false 是还能更好，null 是要用户自己对数字；它不影响能不能做板，别说成故障，也别把没列出的说成已检查。'
+      +'rules 是可能相关的布局布线规则，和问题对得上才用：用自己的话讲规则和原因，顺口说一句依据是哪份资料，不念编号；对不上就不提。数值只用里面写明的，写着「未提及」就说资料没给具体数。'
       +'refs 列出 reply 提到的位号，没有就是空数组。'
       +'用户明确要求改动这块板时，change 用一句话写清要改什么，reply 只说准备怎么改和会影响哪里，不能说已经改好；只是提问或讨论时 change 为 null。'
       +'canChange 为 false 时 change 必须为 null，并说明现在正在画，等这一步结束再改。'

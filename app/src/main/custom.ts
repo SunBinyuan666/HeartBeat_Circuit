@@ -25,6 +25,7 @@ import {
   printView,
   type Wish,
 } from '../../../backend/src/design/print.ts'
+import { review } from '../../../backend/src/design/review.ts'
 import { answer, type Story, tell } from '../../../backend/src/design/talk.ts'
 import { boardView, type RawBoard, same } from '../../../backend/src/pcb/board.ts'
 import { drcIssues } from '../../../backend/src/pcb/check.ts'
@@ -220,6 +221,7 @@ export function customBoard(
       focus: { block: null, refs: [] },
       board: null,
       issues: [],
+      review: [],
       checked: false,
       changes: null,
       files: null,
@@ -281,6 +283,7 @@ export function customBoard(
   function see(next: RawBoard) {
     raw = next
     state.board = next.parts.length ? boardView(next) : null
+    state.review = saved && next.tracks.length ? review(saved.design, next) : []
     if (saved) price(saved.design)
     if (state.print?.draft) preview(state.print.wish)
     else settled()
@@ -751,6 +754,7 @@ export function customBoard(
         stage: state.stage ?? state.status,
         issues: state.issues.map((i) => i.message),
         canChange: !job,
+        review: job ? [] : state.review,
       },
       { provider, history, signal: mine.signal },
     ).catch(() => ({ ok: false as const, reason: 'api' as const }))

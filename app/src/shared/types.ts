@@ -4,6 +4,7 @@ import type { Kind, Reply, testXiaoxin } from '../../../backend/src/ai/xiaoxin.t
 import type { Cost, Prefs } from '../../../backend/src/design/cost.ts'
 import type { Design } from '../../../backend/src/design/model.ts'
 import type { Picture, PrintView, Wish } from '../../../backend/src/design/print.ts'
+import type { Review } from '../../../backend/src/design/review.ts'
 import type { Story } from '../../../backend/src/design/talk.ts'
 import type { Command } from '../../../backend/src/lesson/protocol.ts'
 import type { Plate } from '../../../backend/src/pcb/plate.ts'
@@ -106,6 +107,8 @@ export type CustomState = {
   focus: { block: string | null; refs: string[] }
   board: BoardView | null
   issues: PcbIssue[]
+  // 布局体检：按资料里的规则看做得好不好，不影响能不能导出。
+  review: Review[]
   checked: boolean
   changes: string | null
   files: PcbState['files']

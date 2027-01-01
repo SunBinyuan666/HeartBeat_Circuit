@@ -40,6 +40,9 @@ test('一句话做到检查通过，各阶段依次出现，讲解和方案都�
   const s = board.snapshot()
   expect(s.checked).toBe(true)
   expect(s.issues).toEqual([])
+  // 画完顺便体检，只是建议，不改变检查通过的结论。
+  expect(s.review.length).toBeGreaterThan(3)
+  expect(s.review.every((r) => r.title && r.message)).toBe(true)
   expect(s.plan?.parts.every((p) => p.name)).toBe(true)
   expect(Object.keys(s.story)).toEqual(s.plan?.blocks.map((b) => b.id))
   expect([...new Set(seen.map((x) => x.stage).filter(Boolean))]).toEqual([

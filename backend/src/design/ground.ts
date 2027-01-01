@@ -1,10 +1,11 @@
 import type {Point,RawBoard} from '../pcb/board.ts'
+import {toLine} from './review.ts'
 
 export type Stub={layer:number;x1:number;y1:number;x2:number;y2:number;width:number}
 export type Ground={vias:Point[];stubs:Stub[]}
 export const via={d:24,hole:12}
 // 单位 mil：和别的铜、别的孔、板边留的距离，补孔的网格大小。
-const clear=9,holeGap=12,rim=30,pitch=250
+const clear=9,holeGap=12,rim=30,pitch=250,fence=180
 
 // 地不走长线，靠两面铺铜连。step 为 pins 时在每个贴片地脚旁打一个过孔，要在布线前做，免得被别的线围住；
 // 为 stitch 时在布完线后的空地方补孔，把两面的地缝在一起。
@@ -13,11 +14,6 @@ export function groundVias(raw:RawBoard,net:string,size:{width:number;height:num
   const pads=raw.parts.flatMap(p=>p.pads.map(q=>({...q,layer:q.hole==null?p.layer:0})))
   const toBox=(p:Point,q:{x:number;y:number;w:number;h:number})=>
     Math.hypot(Math.max(0,Math.abs(p.x-q.x)-q.w/2),Math.max(0,Math.abs(p.y-q.y)-q.h/2))
-  const toLine=(p:Point,t:{x1:number;y1:number;x2:number;y2:number})=>{
-    const dx=t.x2-t.x1,dy=t.y2-t.y1,long=dx*dx+dy*dy
-    const k=long?Math.max(0,Math.min(1,((p.x-t.x1)*dx+(p.y-t.y1)*dy)/long)):0
-    return Math.hypot(p.x-t.x1-k*dx,p.y-t.y1-k*dy)
-  }
   // 一小片圆形铜放在这里行不行。layer 为 0 表示穿过两面。
   function free(p:Point,r:number,layer:number,room=clear) {
     if (p.x-r<rim || p.y+r>-rim || size.width-p.x-r<rim || size.height+p.y-r<rim) return false
@@ -49,6 +45,23 @@ export function groundVias(raw:RawBoard,net:string,size:{width:number;height:num
     if (!spot) continue
     if (!shared) vias.push(spot)
     stubs.push({layer:q.layer,x1:q.x,y1:q.y,x2:spot.x,y2:spot.y,width})
+  }
+  // 先沿板边打一圈（RTE-039），原位被接口或走线挡住就左右让一让，再往里让一点。
+  if (step==='stitch') {
+    const {width:w,height:h}=size,inset=rim+via.d/2+4
+    const old=raw.vias.filter(v=>v.net===net)
+    for (const [from,to] of [[{x:inset,y:-inset},{x:w-inset,y:-inset}],[{x:w-inset,y:-inset},{x:w-inset,y:inset-h}],
+      [{x:w-inset,y:inset-h},{x:inset,y:inset-h}],[{x:inset,y:inset-h},{x:inset,y:-inset}]] as const) {
+      const long=Math.hypot(to.x-from.x,to.y-from.y),n=Math.ceil(long/fence),ux=(to.x-from.x)/long,uy=(to.y-from.y)/long
+      for (let i=0;i<n;i++) {
+        const spots=[0,25,50].flatMap(inward=>[0,20,-20,40,-40,60,-60].map(slide=>{
+          const s=Math.max(0,Math.min(long,i*long/n+slide))
+          return {x:Math.round(from.x+ux*s+uy*inward),y:Math.round(from.y+uy*s-ux*inward)}
+        }))
+        const spot=spots.find(p=>[...vias,...old].every(v=>Math.hypot(p.x-v.x,p.y-v.y)>=60) && drilled(p))
+        if (spot) vias.push(spot)
+      }
+    }
   }
   if (step==='stitch') for (let x=rim+via.d;x<size.width-rim-via.d;x+=pitch/2) for (let y=-rim-via.d;y>rim+via.d-size.height;y-=pitch/2) {
     const p={x:Math.round(x),y:Math.round(y)}

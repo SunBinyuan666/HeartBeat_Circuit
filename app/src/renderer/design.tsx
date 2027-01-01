@@ -297,6 +297,31 @@ function Check({
   )
 }
 
+// 按资料里的规则量一遍。都是建议，不拦着导出，所以不用警告的口气。
+function Review({ rows }: { rows: CustomState['review'] }) {
+  const order = [false, null, true]
+  return (
+    <section className="review" aria-label="布局体检">
+      <small>按 PCB 设计资料量出来的。没做到的是还能更好的地方，不影响导出和下单。</small>
+      <ul>
+        {rows
+          .toSorted((a, b) => order.indexOf(a.ok) - order.indexOf(b.ok))
+          .map((r) => (
+            <li key={r.title + r.message}>
+              <strong>
+                {r.title}
+                <span className={r.ok ? 'good' : undefined}>
+                  {r.ok ? '做到了' : r.ok === null ? '你对一下' : '还能更好'}
+                </span>
+              </strong>
+              <p>{r.message}</p>
+            </li>
+          ))}
+      </ul>
+    </section>
+  )
+}
+
 function Costs({
   cost,
   make,
@@ -435,7 +460,7 @@ export function Design({
   const [picked, setPicked] = useState<string>()
   const [view, setView] = useState<'plan' | 'board'>('board')
   const [layer, setLayer] = useState<Layer>('both')
-  const [list, setList] = useState<'parts' | 'cost' | 'print'>()
+  const [list, setList] = useState<'parts' | 'cost' | 'print' | 'review'>()
   const [prefs, setPrefs] = useState(c.prefs)
   const [buy, setBuy] = useState<Buy>()
   const online = state.settings.ai !== 'off'
@@ -746,6 +771,18 @@ export function Design({
                         : `大概 ¥${Math.ceil(c.cost.total)}${c.cost.unknown.length ? ' 起' : ''}`}
                     </button>
                   )}
+                  {c.review.length > 0 && (
+                    <button
+                      type="button"
+                      className="quiet"
+                      aria-expanded={list === 'review'}
+                      onClick={() => setList(list === 'review' ? undefined : 'review')}
+                    >
+                      {list === 'review'
+                        ? '收起体检'
+                        : `布局体检 ${c.review.filter((r) => r.ok).length}/${c.review.filter((r) => r.ok !== null).length}`}
+                    </button>
+                  )}
                   {board && (c.checked || c.printed) && (
                     <button
                       type="button"
@@ -761,6 +798,7 @@ export function Design({
               {list === 'print' && !running && board && (
                 <PrintForm state={c} ready={c.checked} act={act} side={lookAt} />
               )}
+              {list === 'review' && !running && c.review.length > 0 && <Review rows={c.review} />}
               {list === 'parts' && plan && !running && (
                 <Parts plan={plan} swap={(ref, lcsc) => act({ type: 'swap', ref, lcsc })} />
               )}

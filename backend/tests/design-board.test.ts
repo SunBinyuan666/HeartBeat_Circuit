@@ -26,7 +26,7 @@ function imported(d:Design):RawBoard {
     pads:p.pads.map(q=>({...q,net:net.get(p.ref+'.'+q.number) ?? null}))}))}
 }
 function fake(d:Design,{raw=board(),rats=0}={}) {
-  const ops:string[]=[],widths:unknown[]=[]
+  const ops:string[]=[],widths:unknown[]=[],edges:unknown[]=[]
   const execute:Execute=async(_,op,before)=>{
     ops.push(op.kind)
     if (before) assert.deepEqual(before,raw)
@@ -51,6 +51,7 @@ function fake(d:Design,{raw=board(),rats=0}={}) {
       if (op.config) assert.ok(layers![1]!.cost>layers![0]!.cost,'背面要留给地')
       if (op.config) assert.deepEqual([skipNets,classes![0]!.nets],[['GND'],['VCC','LAMP_NEG']])
       else assert.deepEqual(op.power,['VCC','LAMP_NEG','GND'])
+      if (op.config) edges.push((op.config as {rules:{edge?:number}}).rules.edge)
       widths.push([op.config?'plane':'all',(classes?.[0]!.widths ?? op.widths)![0]])
       if (rats-->0) raw.rats=[{net:'CTRL',x1:0,y1:0,x2:1,y2:1}]
     }
@@ -62,7 +63,7 @@ function fake(d:Design,{raw=board(),rats=0}={}) {
     if (op.kind==='pour') raw.pours=[1,2].map(layer=>({id:'p'+layer,net:op.net!,layer:layer as 1|2}))
     return {raw,...(op.kind==='drc'?{violations:[]}:{})}
   }
-  return {execute,ops,widths,raw:()=>raw}
+  return {execute,ops,widths,edges,raw:()=>raw}
 }
 
 test('按用途摆：不重叠不出界，接口和光敏靠边，去耦贴芯片，光敏避开灯，结果可重复',async()=>{
@@ -167,6 +168,9 @@ test('每个贴片地脚旁都有地孔：不压焊盘、不碰别的线、不�
     for (const q of pads) assert.ok(Math.abs(v.x-q.x)-q.w/2>=12 || Math.abs(v.y-q.y)-q.h/2>=12 ||
       Math.hypot(Math.max(0,Math.abs(v.x-q.x)-q.w/2),Math.max(0,Math.abs(v.y-q.y)-q.h/2))>=16)
   }
+  // 板边一圈的地孔：没东西挡着的上边，相邻不超过 5 mm。
+  const top=[...new Set(sew.vias.filter(v=>v.y>-110).map(v=>v.x))].sort((a,b)=>a-b)
+  assert.ok(top.length>=l.width/400,String(top))
   for (const v of sew.vias) assert.ok(v.x<80 || v.x>l.width-80 || Math.abs(v.y+l.height/2)>=30)
 })
 test('中途停止后不再写入',async()=>{
@@ -201,4 +205,17 @@ test('USB 座朝外的一面正好贴齐板边，位号不压在焊盘上',async
   }
   const wrong=[...moves.values()].filter(m=>raw.parts.some(p=>p.ref!==m.ref && far(m,p.ref)<far(m,m.ref)-1))
   assert.ok(wrong.length<=1,wrong.map(m=>m.ref).join())
+})
+test('有晶振时先画好禁止布线区再布线，没有就不画；三次都会在空处补地孔',async()=>{
+  const plain=fake(design())
+  await makeBoard(design(),'p',plain.execute,{pause:0})
+  assert.ok(!plain.ops.includes('keepout'))
+  const d=design(); d.parts.find(p=>p.ref==='LDR1')!.kind='crystal'
+  const {execute,ops,edges}=fake(d,{rats:2})
+  await makeBoard(d,'p',execute,{pause:0})
+  assert.deepEqual(edges,[42,undefined],'布不通就不强求离板边 1 mm')
+  assert.ok(ops.indexOf('keepout')>0 && ops.indexOf('keepout')<ops.indexOf('route'))
+  assert.equal(ops.filter(o=>o==='keepout').length,1)
+  assert.deepEqual(ops.slice(ops.lastIndexOf('route')),['route','ground','pour','drc'])
+  assert.match(script({kind:'keepout',zones:[]}),/pcb_PrimitiveRegion\.create\(12,shape,\[5\]/)
 })

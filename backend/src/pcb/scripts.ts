@@ -10,6 +10,7 @@ export type Operation =
   | {kind:'undo';target:RawBoard}
   | {kind:'read'|'drc'|'export'|'orderCn'|'shop'}
   | {kind:'route';power?:string[];widths?:number[];config?:object}
+  | {kind:'keepout';zones:{name:string;box:[number,number,number,number]}[]}
   | {kind:'ground';net:string;vias:Point[];stubs:Stub[]}
   | {kind:'pour';size?:Size;net?:string}
   | {kind:'board';importParts:boolean;frame:boolean;holes:typeof holes;keep:string[];size?:Size}
@@ -196,6 +197,14 @@ const edits={
         if(raw.strings.some(q=>q.layer===layer && Math.hypot(q.x-s.x,q.y-s.y)<1)) continue
         await eda.pcb_PrimitiveString.create(layer,s.x,s.y,s.text,'default',size,width,align,rot,false,0,false,false)
       }
+    }
+  `,
+  // 晶振身下两面都不许走线，地铜照铺。区域留在工程里，用户以后自己改线也受它保护。
+  keepout:`
+    for(const {name,box:[l,b,r,t]} of op.zones){
+      await ensure()
+      const shape=eda.pcb_MathPolygon.createPolygon([l,t,'L',r,t,r,b,l,b,l,t])
+      if(!await eda.pcb_PrimitiveRegion.create(12,shape,[5],name,10,false)) throw Error('禁止布线区没有画上')
     }
   `,
   ground:`

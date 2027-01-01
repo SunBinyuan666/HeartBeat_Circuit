@@ -2,6 +2,7 @@
 // 对已存设计写「换 R1 C25804」只换那一个元件，不问 AI。开工前的选择用环境变量 PREFS=factory,0603。
 // PRINT=<字> 另外在正反两面各印一次字和一个圆形图案，擦掉一次，再从生产文件里核对。
 // 在 app 目录运行：node ../backend/probes/n2-board.ts <codex|claude|deepseek|design.json> ["<需求，或对已存设计的修改>"]
+import {review} from '../src/design/review.ts'
 import {mkdir,mkdtemp,readFile,writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
@@ -79,11 +80,12 @@ try{
     log('原理图通过',design.title,design.parts.length+' 件',JSON.stringify(design.doubts))
     log('和最初方案不同',JSON.stringify(design.changes),'要确认',JSON.stringify(design.confirm))
     let last=''
-    const r=await makeBoard(design,project.uuid,new EdaAdapter(id).pcb,{pause:0,onEvent:e=>{if(e.stage!==last) log(last=e.stage)}})
+    const r=await makeBoard(design,project.uuid,new EdaAdapter(id).pcb,{pause:0,onEvent:e=>{if(e.stage!==last) log(last=e.stage);if(e.issues?.length) log('  重布：',e.issues.map(i=>i.message).join('；').slice(0,300))}})
     await writeFile(join(out,name+'.board.json'),JSON.stringify(r.raw))
     log(r.ok?'电路板通过':'电路板没通过',r.layout&&[r.layout.width,r.layout.height].map(v=>(v*.0254).toFixed(1)).join(' x ')+' mm',
       r.raw.tracks.length+' 段线',r.raw.vias.length+' 过孔',r.raw.rats.length+' 飞线')
     for(const i of r.issues) log(' ',i.title,i.message)
+    for(const i of review(design,r.raw)) log(' ',i.ok===true?'好':i.ok===false?'差':'看',i.rule,i.title,i.message)
     if(!r.ok) process.exitCode=2
     else{
       const pcb=new EdaAdapter(id).pcb

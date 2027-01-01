@@ -1,6 +1,7 @@
 import {setImmediate as breathe} from 'node:timers/promises'
 import {rotate,type Move,type Point,type RawBoard,type RawPart} from '../pcb/board.ts'
 import type {Design} from './model.ts'
+import {supplies,want} from './review.ts'
 
 type Box=[number,number,number,number]
 type Spot={x:number;y:number;rot:number}
@@ -8,7 +9,7 @@ type Pad=Point & {net:string}
 type Item={
   part:RawPart; block:number; edge:boolean
   // 四个方向的外框和焊盘，都以元件原点为准，提前算好。
-  boxes:Box[]; pads:Pad[][]; face:Point[]; plug:boolean
+  boxes:Box[]; pads:Pad[][]; face:Point[]; plug:boolean; clock:boolean; regulator:boolean
   // 左右上下各要离板边多远。插口朝外的那边贴齐板边，插头才插得到底。
   rims:Box[]
 }
@@ -48,7 +49,7 @@ function item(d:Design,part:RawPart):Item {
   const rims=face.map(({x,y}):Box=>[[-x,y],[x,y],[y,x],[-y,x]].map(([out,side])=>
     own?.kind==='connector' && out!>25 && out!>Math.abs(side!)*2?0:rim) as Box)
   return {part,boxes,pads,face,rims,block:d.blocks.findIndex(b=>b.refs.includes(part.ref)),
-    plug:own?.kind==='connector',edge:own?.kind==='connector' || d.layout.edge.some(e=>e.ref===part.ref)}
+    plug:own?.kind==='connector',clock:own?.kind==='crystal',regulator:own?.kind==='regulator',edge:own?.kind==='connector' || d.layout.edge.some(e=>e.ref===part.ref)}
 }
 
 async function solve(d:Design,items:Item[],width:number,height:number,holes:Layout['holes'],seed:number,rounds:number) {
@@ -57,16 +58,49 @@ async function solve(d:Design,items:Item[],width:number,height:number,holes:Layo
   const near=d.layout.near.map(n=>pair(n.ref,n.to)).filter((p):p is readonly [number,number]=>p.every(i=>i!==undefined))
   const away=d.layout.apart.map(n=>pair(n.ref,n.from)).filter((p):p is readonly [number,number]=>p.every(i=>i!==undefined))
   const rows=d.layout.rows.map(r=>r.refs.map(ref=>index.get(ref)).filter(i=>i!==undefined)).filter(r=>r.length>1)
+  // 每个电源脚要有一颗电容守着（PLC-014），稳压芯片旁小电容比大电容更近（PLC-013）。
+  const padsAt=(ref:string,pins:string[])=>{
+    const i=index.get(ref)
+    return i===undefined?[]:items[i]!.part.pads.flatMap((p,j)=>pins.includes(p.number)?[{i,j}]:[])
+  }
+  const feeds=supplies(d).map(s=>({pins:padsAt(s.ref,s.pins),regulator:items[index.get(s.ref)!]?.regulator,
+    caps:s.caps.map(c=>({value:c.value,pads:padsAt(c.ref,[c.pin])})).filter(c=>c.pads.length)})).filter(s=>s.pins.length && s.caps.length)
+  const clocks=items.flatMap((q,i)=>q.clock?[i]:[])
+  // 直接挪到目标引脚旁边的走法：电容去电源脚，晶振去时钟脚。光靠随机挪，大板上很难碰对。
+  const hooks=[...feeds.flatMap(f=>f.caps.map(c=>({to:f.pins,own:c.pads,far:70}))),...clocks.flatMap(i=>items[i]!.part.pads.flatMap((p,j)=>{
+    const to=p.net?items.flatMap((q,n)=>q.regulator || q.part.pads.length<6?[]:q.part.pads.flatMap((o,m)=>o.net===p.net?[{i:n,j:m}]:[])):[]
+    return to.length && d.nets.find(n=>n.name===p.net)?.kind!=='ground'?[{to,own:[{i,j}],far:130}]:[]
+  }))]
   const diagonal=Math.hypot(width,height)
   // 地靠铺铜连，不必拉近；带负载的线要短而粗。
   const nets=d.nets.filter(n=>n.kind!=='ground').map(n=>{
     const on=items.flatMap((q,i)=>q.pads[0]!.flatMap((p,j)=>p.net===n.name?[{i,j}]:[]))
-    return {on,weight:n.kind==='load'?1.6:n.kind==='power'?0.6:1}
+    // 晶振的两根线最怕长（PLC-023）。
+    return {on,weight:on.some(({i})=>items[i]!.clock)?8:n.kind==='load'?1.6:n.kind==='power'?0.6:1}
   }).filter(n=>n.on.length>1)
   const blocked=holes.map((h):Box=>[h.x-h.d/2-40,h.y-h.d/2-40,h.x+h.d/2+40,h.y+h.d/2+40])
   const spots:Spot[]=items.map(()=>({x:width*(0.2+0.6*next()),y:-height*(0.2+0.6*next()),rot:Math.floor(next()*4)}))
   const boxOf=(i:number)=>at(items[i]!.boxes[spots[i]!.rot]!,spots[i]!)
   const padOf=(i:number,j:number)=>{const p=items[i]!.pads[spots[i]!.rot]![j]!;return {x:p.x+spots[i]!.x,y:p.y+spots[i]!.y,net:p.net}}
+  // 接口旁边要伸得进烙铁和手指（PLC-009），接口和接口之间不用。
+  const tight=(boxes:Box[])=>{
+    let sum=0,count=0
+    for (const [i,a] of boxes.entries()) if (items[i]!.plug) for (const [j,b] of boxes.entries()) if (!items[j]!.plug) {
+      const short=want.plug+8-apart(a,b)
+      if (short>0) {sum+=short;count++}
+    }
+    return {sum,count}
+  }
+  const reach=(a:{i:number;j:number}[],b:{i:number;j:number}[])=>{
+    let best=Infinity
+    for (const p of a) for (const q of b) {
+      const u=padOf(p.i,p.j),v=padOf(q.i,q.j)
+      best=Math.min(best,Math.hypot(u.x-v.x,u.y-v.y))
+    }
+    return best
+  }
+  // 资料的建议还有几条没做到：电源脚旁没有电容，接口旁边太挤。
+  const thirsty=()=>tight(items.map((_,i)=>boxOf(i))).count+feeds.filter(f=>Math.min(...f.caps.map(c=>reach(f.pins,c.pads)))>want.near-3).length
   // 坐标按 10 mil 取整，挤在一起时会差一两 mil。打分用足间距，验收时放宽到 slack。
   function clash(slack=0) {
     let bad=0
@@ -93,8 +127,21 @@ async function solve(d:Design,items:Item[],width:number,height:number,holes:Layo
       for (const {i,j} of on) {const p=padOf(i,j);l=Math.min(l,p.x);r=Math.max(r,p.x);b=Math.min(b,p.y);t=Math.max(t,p.y)}
       sum+=(r-l+t-b)*weight
     }
+    for (const f of feeds) {
+      const all=f.caps.map(c=>({value:c.value,far:reach(f.pins,c.pads)})),close=Math.min(...all.map(c=>c.far))
+      sum+=close*2+Math.max(0,close-want.near+12)*20
+      if (!f.regulator) continue
+      const small=Math.min(...all.filter(c=>c.value).map(c=>c.value))
+      const best=Math.min(...all.filter(c=>c.value===small).map(c=>c.far))
+      if (best<Infinity) sum+=Math.max(0,best-close)*12
+    }
     const boxes=items.map((_,i)=>boxOf(i))
-    for (const [i,j] of near) sum+=close(i,j)*3
+    sum+=tight(boxes).sum*6
+    for (const i of clocks) {
+      const [l,b,r,t]=boxes[i]!
+      sum+=Math.max(0,want.clockEdge-Math.min(l,width-r,-t,height+b))*0.5
+    }
+    for (const [i,j] of near) sum+=close(i,j)*3+Math.max(0,apart(boxes[i]!,boxes[j]!)-limits.near+20)*8
     for (const [i,j] of away) sum+=Math.max(0,diagonal*0.45-Math.max(0,apart(boxes[i]!,boxes[j]!)))*4
     for (const [i,q] of items.entries()) if (q.edge) {
       const [l,b,r,t]=boxes[i]!
@@ -146,11 +193,11 @@ async function solve(d:Design,items:Item[],width:number,height:number,holes:Layo
     return Math.max(0,apart(boxOf(i),boxOf(j)))
   }
   const snap=(v:number)=>Math.round(v/10)*10
-  let now=cost(1),best=Infinity,wrong=Infinity,kept:Spot[]=[]
+  let now=cost(1),best=Infinity,wrong=Infinity,dry=Infinity,kept:Spot[]=[]
   for (let k=0;k<rounds;k++) {
     // 大板要算好几秒，隔一会儿让面板喘口气，不然界面会卡住。
     if (k%500===499) await breathe()
-    const heat=1-k/rounds,temperature=600*heat**2+0.5,penalty=1+30*(1-heat)
+    const heat=1-k/rounds,temperature=600*heat**2+0.5,penalty=1+80*(1-heat)
     if (k%400===0) now=cost(penalty)
     const i=Math.floor(next()*items.length)
     const reach=20+heat*width*0.5,dx=(next()*2-1)*reach,dy=(next()*2-1)*reach
@@ -159,7 +206,12 @@ async function solve(d:Design,items:Item[],width:number,height:number,holes:Layo
       if (!before.has(n)) before.set(n,{...spots[n]!})
       Object.assign(spots[n]!,to)
     }
-    if (rows.length && pick<0.12) {
+    if (hooks.length && next()<0.06) {
+      const h=hooks[Math.floor(next()*hooks.length)]!,pin=h.to[Math.floor(next()*h.to.length)]!,own=h.own[0]!
+      const rot=Math.floor(next()*4),a=Math.floor(next()*8)*Math.PI/4,long=h.far*(1+next()*0.8)
+      const p=padOf(pin.i,pin.j),q=items[own.i]!.pads[rot]![own.j]!
+      move(own.i,{x:snap(p.x+Math.cos(a)*long-q.x),y:snap(p.y+Math.sin(a)*long-q.y),rot})
+    } else if (rows.length && pick<0.12) {
       // 一排灯或按键要一起动，单个挪永远走不出去。
       const row=rows[Math.floor(next()*rows.length)]!
       if (next()<0.6) for (const n of row) move(n,{x:snap(spots[n]!.x+dx),y:snap(spots[n]!.y+dy)})
@@ -180,10 +232,39 @@ async function solve(d:Design,items:Item[],width:number,height:number,holes:Layo
     const then=cost(penalty)
     if (then<=now || next()<Math.exp((now-then)/temperature)) now=then
     else for (const [n,old] of before) Object.assign(spots[n]!,old)
-    if (heat<0.4 && (now<best || wrong) && clash(4)===0) {
-      const miss=missed()
-      if (miss<wrong || miss===wrong && now<best) {best=now;wrong=miss;kept=spots.map(s=>({...s}))}
+    if (heat<0.4 && (now<best || wrong || dry) && clash(4)===0) {
+      const miss=missed(),thirst=thirsty()
+      if (miss<wrong || miss===wrong && (thirst<dry || thirst===dry && now<best)) {best=now;wrong=miss;dry=thirst;kept=spots.map(s=>({...s}))}
     }
+  }
+  // 随机挪到最后常差零点几毫米：把没到位的小件，在目标旁边逐格试一遍，只收更好的。
+  for (let pass=0;kept.length && pass<2;pass++) {
+    for (const [i,s] of kept.entries()) Object.assign(spots[i]!,s)
+    const loose=new Map<number,Point>(),boxes=items.map((_,i)=>boxOf(i))
+    for (const f of feeds) if (Math.min(...f.caps.map(c=>reach(f.pins,c.pads)))>want.near-3) {
+      const pin=f.pins[0]!
+      for (const c of f.caps) if (!loose.has(c.pads[0]!.i)) loose.set(c.pads[0]!.i,padOf(pin.i,pin.j))
+    }
+    for (const [i,j] of near) if (apart(boxes[i]!,boxes[j]!)>limits.near-15) loose.set(i,center(boxes[j]!))
+    for (const [i,a] of boxes.entries()) for (const [j,b] of boxes.entries())
+      if (items[i]!.plug && !items[j]!.plug && apart(a,b)<want.plug && !loose.has(j)) loose.set(j,center(b))
+    if (!loose.size) break
+    const rank=()=>[missed(),thirsty(),cost(30)] as const
+    for (const [i,to] of loose) {
+      let top=rank(),spot={...spots[i]!}
+      const size=items[i]!.boxes[0]!,span=Math.min(400,160+Math.max(size[2]-size[0],size[3]-size[1]))
+      for (let rot=0;rot<4;rot++) for (let dx=-span;dx<=span;dx+=20) for (let dy=-span;dy<=span;dy+=20) {
+        Object.assign(spots[i]!,{x:snap(to.x+dx),y:snap(to.y+dy),rot})
+        const box=boxOf(i)
+        if (box[0]<0 || box[2]>width || box[3]>0 || box[1]<-height || items.some((_,j)=>j!==i && apart(box,boxOf(j))<gap-4) || clash(4)) continue
+        const r=rank()
+        if ((r[0]-top[0] || r[1]-top[1] || r[2]-top[2])<0) {top=r;spot={...spots[i]!}}
+      }
+      Object.assign(spots[i]!,spot)
+      await breathe()
+    }
+    [wrong,dry,best]=rank()
+    kept=spots.map(s=>({...s}))
   }
   // 坐标取整后插口可能还差几 mil，或者伸出去一点，最后推到正好贴齐。
   for (const [i,s] of kept.entries()) {
@@ -193,7 +274,7 @@ async function solve(d:Design,items:Item[],width:number,height:number,holes:Layo
     if (k<2) s.x+=k?gaps[k]!:-gaps[k]!
     else s.y+=k===2?gaps[k]!:-gaps[k]!
   }
-  return kept.length?{spots:kept,cost:best,wrong}:undefined
+  return kept.length?{spots:kept,cost:best,wrong,dry}:undefined
 }
 
 function labels(items:Item[],spots:Spot[],width:number,height:number,holes:Layout['holes']) {
@@ -256,8 +337,8 @@ export async function layout(d:Design,raw:RawBoard,signal?:AbortSignal):Promise<
     }
     let tries=await attempt([1,2,3])
     // 有要求没做到就多试几次，还不行再把板子放大。
-    if (!tries.some(r=>!r.wrong)) tries=[...tries,...await attempt([4,5,6])]
-    const best=tries.sort((a,b)=>a.wrong-b.wrong || a.cost-b.cost)[0]
+    if (!tries.some(r=>!r.wrong && !r.dry)) tries=[...tries,...await attempt([4,5,6])]
+    const best=tries.sort((a,b)=>a.wrong-b.wrong || a.dry-b.dry || a.cost-b.cost)[0]
     if (!best || spare && best.wrong>=spare.wrong) continue
     const text=labels(items,best.spots,width,height,holes)
     const moves=items.map((q,n):Move=>{

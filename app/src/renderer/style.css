@@ -1919,6 +1919,31 @@ main:not([data-motion="off"]) .pcb {
   margin-top: 1px;
   accent-color: var(--warn);
 }
+.review,
+.review ul {
+  display: grid;
+  gap: var(--s2);
+  list-style: none;
+}
+.review strong {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--s2);
+  font-size: 13px;
+}
+.review strong span {
+  flex: none;
+  font-weight: 400;
+  color: var(--muted);
+}
+.review strong .good {
+  color: var(--ok);
+}
+.review p {
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--muted);
+}
 .choices {
   display: flex;
   flex-wrap: wrap;

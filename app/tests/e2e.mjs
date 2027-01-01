@@ -334,6 +334,10 @@ const flows = {
     assert.deepEqual(await t.calls(), none, '没点就导出或下单了')
     assert.equal(await page.locator('.part-card').count(), 0, '定制板子时弹了题目')
     await t.both('custom-done')
+    await page.getByRole('button', { name: /^布局体检/ }).click()
+    await text('不影响导出和下单')
+    await t.both('custom-review')
+    await click('收起体检')
 
     // 做完后一块一块讲，电路和电路板可以来回看。
     await click('一块一块讲给我听')

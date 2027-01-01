@@ -6,9 +6,10 @@ import type {PcbIssue} from '../pcb/types.ts'
 import {groundVias} from './ground.ts'
 import {layout,limits,type Layout} from './layout.ts'
 import type {Design} from './model.ts'
+import {clockZone} from './review.ts'
 
 export type BoardStage='import'|'place'|'route'|'pour'|'check'
-export type BoardEvent={stage:BoardStage;block?:string;refs:string[];raw:RawBoard;again?:boolean}
+export type BoardEvent={stage:BoardStage;block?:string;refs:string[];raw:RawBoard;again?:boolean;issues?:PcbIssue[]}
 export type BoardResult={ok:boolean;raw:RawBoard;layout?:Layout;issues:PcbIssue[]}
 const order:BoardStage[]=['import','place','route','pour','check']
 
@@ -96,19 +97,26 @@ export async function makeBoard(d:Design,projectId:string,execute:Execute,{signa
   }
   let issues=stop('place')
   if (issues.length) return {ok:false,raw,layout:plan,issues}
+  const zones=d.parts.filter(p=>p.kind==='crystal').flatMap(({ref})=>{
+    const part=raw.parts.find(p=>p.ref===ref),box=part && clockZone(part)
+    return box?[{name:ref+' 下方不走线',box}]:[]
+  })
+  if (zones.length) raw=(await run({kind:'keepout',zones})).raw
   const net=ground(d),bare=raw
   const wide=d.nets.filter(n=>n.kind!=='signal' && n.name!==net).map(n=>n.name)
   // 布线器每次结果不同，没布通或规则没过就退回摆好的样子再布，电源线细一档。最后一次让布线器连地也一起布。
   // back 是走背面的代价：线尽量走正面，背面的地铜才不会被切碎，切断了就再加大。
   for (const [widths,back] of [[[40,25,15,10],2],[[25,15,10],4],[[25,15,10],0]] as const) {
-    if (raw!==bare) raw=(await run({kind:'undo',target:bare})).raw
-    onEvent?.({stage:'route',refs:[],raw,again:widths[0]<40})
+    // 头一次让线离板边 1 mm（RTE-013），布不通就不强求，先保证连得上。
+    const first=raw===bare
+    if (!first) raw=(await run({kind:'undo',target:bare})).raw
+    onEvent?.({stage:'route',refs:[],raw,again:widths[0]<40,issues})
     if (back) raw=(await run({kind:'ground',net,...groundVias(raw,net,size,'pins')})).raw
-    raw=(await run(back?{kind:'route',config:{keepExisting:true,layers:[{id:1,cost:1},{id:2,cost:back}],skipNets:[net],rules:{clearance:8,padClearance:8},
+    raw=(await run(back?{kind:'route',config:{keepExisting:true,layers:[{id:1,cost:1},{id:2,cost:back}],skipNets:[net],rules:{clearance:8,padClearance:8,...(first && {edge:42})},
       classes:[{name:'power',nets:wide,widths,priority:5},{name:'sig',nets:['*'],width:10}]}}
       :{kind:'route',power:[...wide,net],widths:[...widths]})).raw
     tell('pour')
-    if (back) raw=(await run({kind:'ground',net,...groundVias(raw,net,size,'stitch')})).raw
+    raw=(await run({kind:'ground',net,...groundVias(raw,net,size,'stitch')})).raw
     raw=(await run({kind:'pour',size,net})).raw
     issues=stop('pour')
     if (issues.length) continue

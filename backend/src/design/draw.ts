@@ -78,7 +78,7 @@ try{
     const pins=await pinsOf(id)
     // 库里脚名只写了编号的（继电器、电解电容），设计里用的是核对过的名字，这里只能对编号。
     if(pins.length!==p.pins.length || !p.pins.every(q=>pins.some(a=>a.number===q.number&&[q.name,a.number].includes(a.name))))
-      throw Error(p.designator+' 实际脚号或脚名与设计不一致')
+      throw Error(p.designator+' 实际脚号或脚名与设计不一致：库里是 '+pins.map(a=>a.number+'='+a.name).join('、'))
     for(const q of pins){
       const net=p.pins.find(a=>a.number===q.number).net
       if(!net) continue
@@ -119,7 +119,7 @@ return rows.flatMap(c=>Object.entries(c.pinInfoMap).map(([k,p])=>
   [c.props.Designator+'.'+(p.number??k),p.net??'']))
 `
 
-export async function draw(design:Design,eda:Eda,signal?:AbortSignal,onBatch?:(refs:string[])=>void) {
+export async function draw(design:Design,eda:Eda,signal?:AbortSignal,onBatch?:(refs:string[])=>void,tight=false):Promise<Undo[]> {
   const d=designSchema.parse(design)
   const {problems}=verify(d)
   if(problems.length) throw Error(problems[0]!.message)
@@ -142,7 +142,7 @@ export async function draw(design:Design,eda:Eda,signal?:AbortSignal,onBatch?:(r
       const batch=parts.slice(offset,i)
       onBatch?.(batch.map(p=>p.designator))
       signal?.throwIfAborted()
-      const result:Batch=await eda.run(edit,{...page,parts:batch,cursor,offset,dense:parts.length>24,
+      const result:Batch=await eda.run(edit,{...page,parts:batch,cursor,offset,dense:tight || parts.length>24,
         wireCount:items.reduce((n,item)=>n+item.after.length,0)},150000)
       items.push(result.undo)
       cursor=result.cursor
@@ -175,6 +175,8 @@ return true`
     if(reading) try{await eda.run(onPage+'if(!await eda.sch_Document.save()) throw Error("保存失败");return true',page,150000)}
     catch(e){failures.push(String(e))}
     if(failures.length) throw Error(String(error)+'；清理异常 '+failures.join('、'))
+    // 元件不多但有大芯片时，宽松的排法也可能放不下，清干净后挤紧一点重画一次。
+    if(!tight && parts.length<=24 && /图纸放不下/.test(String(error))) return draw(design,eda,signal,onBatch,true)
     throw error
   }
 }

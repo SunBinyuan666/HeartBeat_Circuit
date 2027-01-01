@@ -292,3 +292,18 @@ test('中途画线失败及最终网表不符都清掉全部批次，回读后�
     assert.equal(f.saved,mode==='wire'?0:1)
   }
 })
+
+test('元件不多却放不下时，清干净后挤紧一点重画一次；还放不下才报错',async()=>{
+  const d=await lamp(),f=fake(),seen:boolean[]=[]
+  const eda={...f.eda,run:((code:string,args:{dense?:boolean},ms:number)=>{
+    if (args.dense!==undefined) {seen.push(args.dense);if (!args.dense) throw Error('图纸放不下 R1')}
+    return f.eda.run(code,args,ms)
+  }) as typeof f.eda.run}
+  await draw(d,eda)
+  assert.equal(seen[0],false)
+  assert.ok(seen.length>1 && seen.slice(1).every(Boolean))
+  assert.equal(f.parts.size,d.parts.length)
+  const full=fake('tiny')
+  await assert.rejects(draw(d,full.eda),/放不下/)
+  assert.equal(full.parts.size,0)
+})
