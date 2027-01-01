@@ -163,8 +163,10 @@ export async function makeBoard(d:Design,projectId:string,execute:Execute,{signa
       const part=raw.parts.find(p=>p.ref===ref),box=part && clockZone(part)
       return box?[{name:ref+' 下方不走线',box}]:[]
     })
+    const shy=zones.map(z=>z.box)
     if (zones.length) await run({kind:'keepout',zones})
-    const bare=raw,pour={kind:'pour',size,net,...(layers===4 && {power})} as const
+    let bare=raw
+    const pour={kind:'pour',size,net,...(layers===4 && {power})} as const
     const check=()=>inspectBoard(d,raw,'pour').filter(i=>!i.soft)
     let failed:PcbIssue[]=[]
     // 背面代价高一些，地铜就不容易被切碎。最后一次让布线器连地和电源一起布。
@@ -172,7 +174,7 @@ export async function makeBoard(d:Design,projectId:string,execute:Execute,{signa
       const first=widths[0]===40
       if (!first) await run({kind:'undo',target:bare})
       onEvent?.({stage:'route',refs:[],raw,again:!first,issues:failed})
-      if (back) for (const name of planes) await run({kind:'ground',net:name,...groundVias(raw,name,size,'pins')})
+      if (back) for (const name of planes) await run({kind:'ground',net:name,...groundVias(raw,name,size,'pins',shy)})
       const nets=back?wide.filter(n=>!planes.includes(n)):[...wide,net]
       const config={
         layers:[{id:1,cost:1},{id:2,cost:back || 1},...(layers===4?[{id:15,use:'plane',net},{id:16,use:'plane',net:power}]:[])],
@@ -182,8 +184,17 @@ export async function makeBoard(d:Design,projectId:string,execute:Execute,{signa
       try {
         await run(back || layers===4?{kind:'route',config}:{kind:'route',power:nets,widths:[...widths]})
       } catch (e) {
-        // 只有布线器确认已停下且还原成功时，才可以继续写板。
-        if (!(e instanceof Error && e.message.includes('自动布线未完成，请检查飞线后再试。'))) throw e
+        // 只有布线器确认已停下时，才可以继续写板。
+        const replaced=e instanceof Error && e.message.includes('有图元已被替换')
+        if (!replaced && !(e instanceof Error && e.message.includes('自动布线未完成，请检查飞线后再试。'))) throw e
+        // 布线器中途停下时会换掉先打好的过孔，没法逐个还原。元件还是原来的，就退到刚导入的样子，照算好的坐标重摆。
+        if (replaced) {
+          raw=(await execute(projectId,{kind:'read'},undefined,signal)).raw
+          await reset()
+          await place(plan)
+          if (zones.length) await run({kind:'keepout',zones})
+          bare=raw
+        }
         failed=[{id:'route',title:'自动布线未完成',message:e.message,refs:[]}]
         continue
       }
@@ -192,7 +203,7 @@ export async function makeBoard(d:Design,projectId:string,execute:Execute,{signa
         continue
       }
       tell('pour')
-      await run({kind:'ground',net,...groundVias(raw,net,size,'stitch')})
+      await run({kind:'ground',net,...groundVias(raw,net,size,'stitch',shy)})
       let routed=raw
       await run(pour)
       failed=check()
@@ -201,7 +212,7 @@ export async function makeBoard(d:Design,projectId:string,execute:Execute,{signa
         const groups=Map.groupBy(raw.rats,r=>r.net)
         let changed=false
         for (const [name,rats] of groups) {
-          const more=mend(routed,rats,name,size,zones.map(z=>z.box))
+          const more=mend(routed,rats,name,size,shy)
           if (!more) continue
           if (!changed) await run({kind:'undo',target:routed})
           await run({kind:'ground',net:name,...more})

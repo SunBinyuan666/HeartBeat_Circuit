@@ -4,7 +4,7 @@ import {inspectBoard,makeBoard,type BoardEvent} from '../src/design/board.ts'
 import {groundVias,mend} from '../src/design/ground.ts'
 import {layout,limits} from '../src/design/layout.ts'
 import {designSchema,type Design} from '../src/design/model.ts'
-import {rotate,silk,type RawBoard} from '../src/pcb/board.ts'
+import {rotate,same,silk,type RawBoard} from '../src/pcb/board.ts'
 import {script,type Execute} from '../src/pcb/scripts.ts'
 import light from './fixtures/street-light.json' with {type:'json'}
 
@@ -282,6 +282,20 @@ test('布线器确认还原后可以重试，误用内层也要重试，工程�
   },{pause:0}),/工程已切换/)
   assert.ok(!g.ops.includes('undo'))
 })
+test('布线器停下时换掉了先打的过孔，就退到刚导入的样子重摆再布，不中途停下',async()=>{
+  const d=design(),f=fake(d)
+  let runs=0,undone=0
+  const execute:Execute=async(...args)=>{
+    const op=args[1]
+    if (op.kind==='route' && ++runs===1) throw Error('有图元已被替换，面板没法还原，请在嘉立创里按 Ctrl+Z')
+    if (op.kind==='undo') {undone++;assert.equal(op.target.outlines.length,undone===1?0:1)}
+    return f.execute(...args)
+  }
+  const r=await makeBoard(d,'p',execute,{layers:4,pause:0})
+  assert.ok(r.ok)
+  assert.equal(runs,2)
+  assert.equal(f.ops.filter(o=>o==='place').length%2,0)
+})
 test('没布通就退回摆好的样子再布，电源线细一档，最后才让布线器连地一起布',async()=>{
   const d=design()
   for (const [rats,want] of [[1,[['plane',40],['plane',25]]],[2,[['plane',40],['plane',25],['all',25]]]] as const) {
@@ -332,6 +346,26 @@ test('给地补线：绕开别的线，正面过不去就打孔走背面；四�
   assert.ok(round.stubs.length)
   for (const s of round.stubs) assert.ok(Math.max(s.x1,s.x2)<=shy[0] || Math.min(s.x1,s.x2)>=shy[2] || Math.min(s.y1,s.y2)>=shy[3] || Math.max(s.y1,s.y2)<=shy[1],'走进了禁布区')
   assert.equal(mend(raw,rats,'GND',size,[[500,-1000,700,0]]),undefined)
+})
+test('四脚晶振的电源脚和地脚打孔也避开晶振下面，不和自己画的禁布区打架',()=>{
+  // 80 件的 F407 板上真的碰到过：3.3V 的孔打在四个脚中间，规则检查报走线进了禁布区。
+  const pad=(number:string,net:string,x:number,y:number)=>({id:number,number,net,x,y,w:71,h:59,hole:null,rot:0})
+  const raw={...board(),parts:[{ref:'X1',layer:1,pads:[pad('1','+3V3',1530,-2773),pad('2','GND',1730,-2773),pad('3','HSE',1730,-2627),pad('4','+3V3',1530,-2627)]}]} as unknown as RawBoard
+  const size={width:5300,height:4100},zone=[1575,-2827,1685,-2582] as const
+  const inside=(x:number,y:number)=>x>zone[0] && x<zone[2] && y>zone[1] && y<zone[3]
+  for (const net of ['GND','+3V3']) {
+    assert.ok(groundVias(raw,net,size,'pins').stubs.length)
+    const made=groundVias(raw,net,size,'pins',[zone])
+    assert.equal(made.stubs.length,net==='GND'?1:2)
+    for (const t of made.stubs) assert.ok(!inside(t.x1,t.y1) && !inside(t.x2,t.y2),'走线进了禁布区')
+    for (const v of made.vias) assert.ok(!inside(v.x,v.y),'孔进了禁布区')
+  }
+})
+test('180° 和 -180° 是同一个方向，不算板子变了',()=>{
+  const at=(rot:number)=>({...board(),parts:[{id:'a',rot,pads:[{id:'p',rot}]}]}) as unknown as RawBoard
+  assert.equal(same(at(180)),same(at(-180)))
+  assert.equal(same(at(359.9999)),same(at(0)))
+  assert.notEqual(same(at(90)),same(at(-90)))
 })
 test('每个贴片地脚旁都有地孔：不压焊盘、不碰别的线、不出板，再在空处补孔缝地',async()=>{
   const d=design(),raw=imported(d),l=await layout(d,raw),size={width:l.width,height:l.height}

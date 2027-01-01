@@ -29,6 +29,8 @@ export type Undo = {
 }
 type Demo = Omit<Placement,'rotation'> & {deviceName:string; nets:[string,string]}
 const editTimeoutMs = 150_000
+// 小板布线只要几秒，八十件以上的板重布时两分钟还布不完。
+const routeTimeoutMs = 300_000
 
 export function hashFingerprint(state:object) {
   return createHash('sha256').update(JSON.stringify(state)).digest('hex')
@@ -54,7 +56,7 @@ export class EdaAdapter {
   }
 
   pcb:Execute=async(projectId,op,before,signal)=>{
-    const deadline=Date.now()+editTimeoutMs
+    const deadline=Date.now()+(op.kind==='route'?routeTimeoutMs:editTimeoutMs)
     const timeout=()=>Math.max(1,deadline-Date.now())
     // 参数走命令行，放不下整块板的快照和图片，它们只写在脚本里。
     const args={projectId,op:op.kind==='undo'||op.kind==='print'?{kind:op.kind}:op}

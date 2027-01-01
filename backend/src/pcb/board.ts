@@ -33,7 +33,9 @@ export type Move = Point & Item & {ref:string;rotation:number;label:Point;string
 export const W=1240,H=980
 export const holes=[100,W-100].flatMap(x=>[-100,100-H].map(y=>({x,y,d:87})))
 // 嘉立创来回挪动后坐标会有极小的浮点误差，比较时只看到 0.001 mil。飞线会自动重算，不参与比较。
-export const same=(raw:RawBoard)=>JSON.stringify({...raw,rats:undefined},(_,v)=>typeof v==='number'?Math.round(v*1000)/1000+0:v)
+// 转过再转回来，180° 可能读成 -180°，是同一个方向。
+export const same=(raw:RawBoard)=>JSON.stringify({...raw,rats:undefined},(k,v)=>typeof v!=='number'?v:
+  k==='rot'?(Math.round(v*1000)/1000%360+360)%360:Math.round(v*1000)/1000+0)
 export const mm=(mil:number)=>Math.round(mil*254)/10000
 export const distance=(a:Point,b:Point)=>Math.hypot(a.x-b.x,a.y-b.y)
 export function rotate(x:number,y:number,rot:number) {

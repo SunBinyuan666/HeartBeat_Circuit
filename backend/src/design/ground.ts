@@ -101,13 +101,15 @@ const toPad=(p:Point,q:{x:number;y:number;w:number;h:number})=>
 
 // 平面网络的贴片脚要在布线前打过孔，免得被别的线围住；
 // 为 stitch 时在布完线后的空地方补孔，把两面的地缝在一起。
-export function groundVias(raw:RawBoard,net:string,size:{width:number;height:number},step:'pins'|'stitch'):Ground {
+export function groundVias(raw:RawBoard,net:string,size:{width:number;height:number},step:'pins'|'stitch',shy:Zone[]=[]):Ground {
   const vias:Point[]=[],stubs:Stub[]=[]
   const pads=raw.parts.flatMap(p=>p.pads.map(q=>({...q,layer:q.hole==null?p.layer:0})))
   const toBox=toPad
   // layer 为 0 表示穿过所有层。
   function free(p:Point,r:number,layer:number,room=clear) {
     if (p.x-r<rim || p.y+r>-rim || size.width-p.x-r<rim || size.height+p.y-r<rim) return false
+    // 晶振下面不许走线，也不打这个网络的孔。地铜照铺，不受影响。
+    if (shy.some(([l,b,R,t])=>Math.hypot(Math.max(0,l-p.x,p.x-R),Math.max(0,b-p.y,p.y-t))<r+1)) return false
     return pads.every(q=>q.net===net || layer && q.layer && q.layer!==layer || toBox(p,q)>=r+room)
       && raw.tracks.every(t=>t.net===net || layer && t.layer!==layer || toLine(p,t)>=r+t.width/2+room)
       && raw.vias.every(v=>v.net===net || Math.hypot(p.x-v.x,p.y-v.y)>=r+(v.d ?? via.d)/2+room)
