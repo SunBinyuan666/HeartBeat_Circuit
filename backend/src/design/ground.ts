@@ -11,13 +11,95 @@ const clear=9,holeGap=12,rim=30,pitch=250,fence=180
 export const fine=(raw:RawBoard)=>raw.parts.some(p=>p.pads.length>32 && p.pads.some(narrow))
 const narrow=(q:{w:number;h:number})=>Math.min(q.w,q.h)<14
 
+const step=5
+// 铺完铜还有地脚连不上时，自己在空处找一条路补上：沿 5 mil 的格子走，可以打孔换面，不动别的线。
+// 嘉立创的布线器也能补，但有时两分钟都不收工。找不到路就返回 undefined。
+export function mend(raw:RawBoard,rats:RawBoard['rats'],net:string,size:{width:number;height:number}):Ground|undefined {
+  // 先按平时的线宽和间距找，实在挤不过去再细一档，仍比板厂的最小值 4 mil 宽。
+  return trace(raw,rats,net,size,10,8) ?? (fine(raw)?trace(raw,rats,net,size,8,6.5):undefined)
+}
+function trace(raw:RawBoard,rats:RawBoard['rats'],net:string,size:{width:number;height:number},width:number,room:number):Ground|undefined {
+  const W=Math.ceil(size.width/step)+1,H=Math.ceil(size.height/step)+1,vias:Point[]=[],stubs:Stub[]=[]
+  // 三张图：正面走线、背面走线、打孔，1 表示不行。
+  const shut=[new Uint8Array(W*H),new Uint8Array(W*H),new Uint8Array(W*H)]
+  const paint=(map:Uint8Array,[l,b,r,t]:readonly number[],far:(p:Point)=>number,keep:number)=>{
+    for (let i=Math.max(0,Math.floor((l!-keep)/step));i<=Math.min(W-1,Math.ceil((r!+keep)/step));i++)
+      for (let j=Math.max(0,Math.floor((-t!-keep)/step));j<=Math.min(H-1,Math.ceil((-b!+keep)/step));j++)
+        if (far({x:i*step,y:-j*step})<keep) map[j*W+i]=1
+  }
+  for (const [k,inset] of [rim+width/2,rim+width/2,rim+via.d/2].entries()) for (let j=0;j<H;j++) for (let i=0;i<W;i++)
+    if (i*step<inset || j*step<inset || size.width-i*step<inset || size.height-j*step<inset) shut[k]![j*W+i]=1
+  const disc=(map:Uint8Array,p:Point,keep:number)=>paint(map,[p.x,p.y,p.x,p.y],q=>Math.hypot(q.x-p.x,q.y-p.y),keep)
+  const half=width/2+room
+  for (const p of raw.parts) for (const q of p.pads) {
+    const box=[q.x-q.w/2,q.y-q.h/2,q.x+q.w/2,q.y+q.h/2] as const
+    const far=(a:Point)=>Math.hypot(Math.max(0,Math.abs(a.x-q.x)-q.w/2),Math.max(0,Math.abs(a.y-q.y)-q.h/2))
+    if (q.net!==net) for (const k of [0,1]) if (q.hole!=null || p.layer===k+1) paint(shut[k]!,box,far,half)
+    paint(shut[2]!,box,far,via.d/2+(q.net===net?5:room+1))
+  }
+  for (const t of raw.tracks) if (t.net!==net) {
+    const box=[Math.min(t.x1,t.x2),Math.min(t.y1,t.y2),Math.max(t.x1,t.x2),Math.max(t.y1,t.y2)] as const
+    if (t.layer===1 || t.layer===2) paint(shut[t.layer-1]!,box,a=>toLine(a,t),t.width/2+half)
+    paint(shut[2]!,box,a=>toLine(a,t),t.width/2+via.d/2+room+1)
+  }
+  for (const v of raw.vias) {
+    const r=(v.d ?? via.d)/2
+    if (v.net!==net) for (const k of [0,1]) disc(shut[k]!,v,r+half)
+    disc(shut[2]!,v,r+via.d/2+holeGap)
+  }
+  for (const h of raw.holes) for (const k of [0,1,2]) disc(shut[k]!,h,h.d/2+holeGap+(k<2?width/2:via.d/2))
+  // 这一点在哪几面有地铜：通孔和过孔两面都有，贴片脚和走线只有自己那面。
+  const sides=(p:Point)=>{
+    const on=new Set<number>()
+    for (const a of raw.parts) for (const q of a.pads) if (q.net===net && toPad(p,q)<1) for (const k of q.hole!=null?[0,1]:[a.layer-1]) on.add(k)
+    for (const v of raw.vias) if (v.net===net && Math.hypot(v.x-p.x,v.y-p.y)<(v.d ?? via.d)/2) {on.add(0);on.add(1)}
+    for (const t of raw.tracks) if (t.net===net && toLine(p,t)<=t.width/2+1) on.add(t.layer-1)
+    return [...on].filter(k=>k<2)
+  }
+  const cell=(p:Point)=>Math.round(-p.y/step)*W+Math.round(p.x/step),point=(c:number)=>({x:c%W*step,y:-Math.floor(c/W)*step})
+  for (const r of rats) {
+    const a={x:r.x1,y:r.y1},b={x:r.x2,y:r.y2},from=sides(a),to=new Set(sides(b)),goal=cell(b),n=W*H
+    if (!from.length || !to.size) return
+    // 按走过的长度分桶，每次取最短的。打一个孔算 60 mil。
+    const cost=new Int32Array(n*2).fill(1e9),back=new Int32Array(n*2).fill(-1),queue:number[][]=[]
+    const push=(s:number,c:number,prev:number)=>{if (c<cost[s]!) {cost[s]=c;back[s]=prev;(queue[c]??=[]).push(s)}}
+    for (const k of from) push(k*n+cell(a),0,-1)
+    let end=-1
+    for (let c=0;c<queue.length && end<0;c++) for (const s of queue[c] ?? []) {
+      if (cost[s]!==c) continue
+      const k=s>=n?1:0,i=s-k*n
+      if (i===goal && to.has(k)) {end=s;break}
+      for (const [dx,dy,w] of [[1,0,5],[-1,0,5],[0,1,5],[0,-1,5],[1,1,7],[1,-1,7],[-1,1,7],[-1,-1,7]] as const) {
+        const x=i%W+dx,y=Math.floor(i/W)+dy
+        if (x>=0 && y>=0 && x<W && y<H && (!shut[k]![y*W+x] || y*W+x===goal)) push(k*n+y*W+x,c+w,s)
+      }
+      if (!shut[2]![i] && !shut[1-k]![i]) push((1-k)*n+i,c+60,s)
+    }
+    if (end<0) return
+    const path:{k:number;p:Point}[]=[]
+    for (let s=end;s>=0;s=back[s]!) path.unshift({k:s>=n?1:0,p:point(s%n)})
+    // 两头落在真正的脚上，同一方向的格子并成一段。
+    const first=path[0]!,last=path.at(-1)!
+    for (const [e,p] of [[first,a],[last,b]] as const) if (e.p.x!==p.x || e.p.y!==p.y) stubs.push({layer:e.k+1,x1:p.x,y1:p.y,x2:e.p.x,y2:e.p.y,width})
+    let start=first
+    for (let i=1;i<path.length;i++) {
+      const was=path[i-1]!,now=path[i]!,then=path[i+1]
+      if (was.k!==now.k) {vias.push(now.p);disc(shut[2]!,now.p,via.d+holeGap);start=now;continue}
+      if (then && then.k===now.k && then.p.x-now.p.x===now.p.x-was.p.x && then.p.y-now.p.y===now.p.y-was.p.y) continue
+      stubs.push({layer:now.k+1,x1:start.p.x,y1:start.p.y,x2:now.p.x,y2:now.p.y,width}); start=now
+    }
+  }
+  return {vias,stubs}
+}
+const toPad=(p:Point,q:{x:number;y:number;w:number;h:number})=>
+  Math.hypot(Math.max(0,Math.abs(p.x-q.x)-q.w/2),Math.max(0,Math.abs(p.y-q.y)-q.h/2))
+
 // 地不走长线，靠两面铺铜连。step 为 pins 时在每个贴片地脚旁打一个过孔，要在布线前做，免得被别的线围住；
 // 为 stitch 时在布完线后的空地方补孔，把两面的地缝在一起。
 export function groundVias(raw:RawBoard,net:string,size:{width:number;height:number},step:'pins'|'stitch'):Ground {
   const vias:Point[]=[],stubs:Stub[]=[]
   const pads=raw.parts.flatMap(p=>p.pads.map(q=>({...q,layer:q.hole==null?p.layer:0})))
-  const toBox=(p:Point,q:{x:number;y:number;w:number;h:number})=>
-    Math.hypot(Math.max(0,Math.abs(p.x-q.x)-q.w/2),Math.max(0,Math.abs(p.y-q.y)-q.h/2))
+  const toBox=toPad
   // 一小片圆形铜放在这里行不行。layer 为 0 表示穿过两面。
   function free(p:Point,r:number,layer:number,room=clear) {
     if (p.x-r<rim || p.y+r>-rim || size.width-p.x-r<rim || size.height+p.y-r<rim) return false

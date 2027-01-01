@@ -117,7 +117,8 @@ async function solve(d:Design,items:Item[],width:number,height:number,holes:Layo
   }
   // 资料的建议还有几条没做到：电源脚旁没有电容，接口旁边太挤。
   const thirsty=()=>tight(items.map((_,i)=>boxOf(i))).count+feeds.filter(f=>Math.min(...f.caps.map(c=>reach(f.pins,c.pads)))>want.near-3).length
-  // 坐标按 10 mil 取整，挤在一起时会差一两 mil。打分用足间距，验收时放宽到 slack。
+  // 坐标按 10 mil 取整，挤在一起时会差一两 mil。打分用足间距，验收时放宽到 slack，元件之间仍有 0.5 mm。
+  const slack=8
   function clash(slack=0) {
     let bad=0
     const over=(v:number)=>Math.max(0,v-slack),boxes=items.map((_,i)=>boxOf(i))
@@ -175,7 +176,11 @@ async function solve(d:Design,items:Item[],width:number,height:number,holes:Layo
       const along=span('x')-span('y')
       // 插口朝板外，一排脚顺着板边，线才插得进去。摆错方向比离边远一点更糟。
       const rims=q.rims[spots[i]!.rot]!
-      if (q.plug) sum+=Math.max(0,Math.min(...sides.map(s=>s[0]))-limits.edge+20)*10
+      if (q.plug) {
+        const off=Math.min(...sides.map(s=>s[0]))-limits.edge+20
+        // 没到板边就先记一大笔，免得有的接口躲在另一排后面不出来。
+        if (off>0) sum+=off*10+4000
+      }
       sum+=Math.min(...sides.map(([gap,x,y],k)=>Math.max(0,gap-rims[k]!)*5+
         (q.plug && size>12?(1-(f.x*x+f.y*y)/size)*250:0)+(q.plug && (x?along:-along)>1?900:0)))
     }
@@ -269,7 +274,7 @@ async function solve(d:Design,items:Item[],width:number,height:number,holes:Layo
     const then=cost(penalty)
     if (then<=now || next()<Math.exp((now-then)/temperature)) now=then
     else for (const [n,old] of before) Object.assign(spots[n]!,old)
-    if (heat<0.4 && (now<best || wrong || dry) && clash(4)===0) {
+    if (heat<0.4 && (now<best || wrong || dry) && clash(slack)===0) {
       const miss=missed(),thirst=thirsty()
       if (miss<wrong || miss===wrong && (thirst<dry || thirst===dry && now<best)) {best=now;wrong=miss;dry=thirst;kept=spots.map(s=>({...s}))}
     }
@@ -294,7 +299,7 @@ async function solve(d:Design,items:Item[],width:number,height:number,holes:Layo
       for (let rot=0;rot<4;rot++) for (let dx=-span;dx<=span;dx+=20) for (let dy=-span;dy<=span;dy+=20) {
         Object.assign(spots[i]!,{x:snap(to.x+dx),y:snap(to.y+dy),rot})
         const box=boxOf(i)
-        if (box[0]<0 || box[2]>width || box[3]>0 || box[1]<-height || items.some((_,j)=>j!==i && apart(box,boxOf(j))<gap-4) || clash(4)) continue
+        if (box[0]<0 || box[2]>width || box[3]>0 || box[1]<-height || items.some((_,j)=>j!==i && apart(box,boxOf(j))<gap-slack) || clash(slack)) continue
         const r=rank()
         if ((r[0]-top[0] || r[1]-top[1] || r[2]-top[2])<0) {top=r;spot={...spots[i]!}}
       }
@@ -355,7 +360,8 @@ export async function layout(d:Design,raw:RawBoard,signal?:AbortSignal):Promise<
   const items=raw.parts.map(p=>item(d,p))
   if (items.length!==d.parts.length || items.some(q=>q.block<0)) throw Error('电路板上的元件和设计不一致，请重新导入。')
   // 先放大的，结果更稳。
-  items.sort((a,b)=>area(b.boxes[0]!)-area(a.boxes[0]!))
+  // 一样大的按位号排：嘉立创每次给的先后不同，不定死的话同一份设计会摆出不同的样子，有时还要多算几分钟。
+  items.sort((a,b)=>area(b.boxes[0]!)-area(a.boxes[0]!) || (a.part.ref<b.part.ref?-1:1))
   const need=items.reduce((s,q)=>{const [l,b,r,t]=q.boxes[0]!;return s+(r-l+gap+40)*(t-b+gap+40)},0)
   const longest=Math.max(...items.map(q=>{const [l,b,r,t]=q.boxes[0]!;return Math.max(r-l,t-b)}))
   const rounds=items.length>30?items.length*2000:4000+items.length*1200
@@ -376,7 +382,8 @@ export async function layout(d:Design,raw:RawBoard,signal?:AbortSignal):Promise<
     }
     let tries=await attempt([1,2,3])
     // 有要求没做到就多试几次，还不行再把板子放大。
-    if (!tries.some(r=>!r.wrong && !r.dry)) tries=[...tries,...await attempt([4,5,6])]
+    // 大板子算一次要好几秒，要求都做到了就不再为电容近零点几毫米多等。
+    if (!tries.some(r=>!r.wrong && (!r.dry || items.length>30))) tries=[...tries,...await attempt([4,5,6])]
     const best=tries.sort((a,b)=>a.wrong-b.wrong || a.dry-b.dry || a.cost-b.cost)[0]
     if (!best || spare && best.wrong>=spare.wrong) continue
     const text=labels(items,best.spots,width,height,holes)

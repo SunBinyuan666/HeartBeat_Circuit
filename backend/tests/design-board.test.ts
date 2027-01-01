@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {inspectBoard,makeBoard,type BoardEvent} from '../src/design/board.ts'
-import {groundVias} from '../src/design/ground.ts'
+import {groundVias,mend} from '../src/design/ground.ts'
 import {layout,limits} from '../src/design/layout.ts'
 import {designSchema,type Design} from '../src/design/model.ts'
 import {rotate,silk,type RawBoard} from '../src/pcb/board.ts'
@@ -25,7 +25,7 @@ function imported(d:Design):RawBoard {
   return {...board(),parts:structuredClone(light.parts).map(p=>({...p,id:'id-'+p.ref,rot:0,layer:1,box:p.box as [number,number,number,number],
     pads:p.pads.map(q=>({...q,net:net.get(p.ref+'.'+q.number) ?? null}))}))}
 }
-function fake(d:Design,{raw=board(),rats=0,island=0}={}) {
+function fake(d:Design,{raw=board(),rats=0,island=[] as string[]}={}) {
   const ops:string[]=[],widths:unknown[]=[],edges:unknown[]=[]
   const execute:Execute=async(_,op,before)=>{
     ops.push(op.kind)
@@ -45,13 +45,7 @@ function fake(d:Design,{raw=board(),rats=0,island=0}={}) {
       Object.assign(p,{x:m.x,y:m.y,rot:m.rotation,label:{id:'t',...m.label,...silk,visible:true},
         box:[Math.min(a.x,b.x),Math.min(a.y,b.y),Math.max(a.x,b.x),Math.max(a.y,b.y)]})
     }
-    // 只给地补线：信号线都要留着，也不能再布别的。
-    if (op.kind==='route' && op.config && !(op.config as {skipNets?:string[]}).skipNets) {
-      assert.deepEqual((op.config as {classes:{nets:string[]}[]}).classes[0]!.nets,['GND'])
-      assert.equal((op.config as {keepExisting?:boolean}).keepExisting,true)
-      assert.equal(raw.pours.length,0,'先撤掉铺铜再补线')
-      widths.push(['mend',15]); raw.rats=[]
-    } else if (op.kind==='route') {
+    if (op.kind==='route') {
       // 正常时布线器跳过地，最后一次才让它连地一起布。
       const {skipNets,classes,layers}=(op.config ?? {}) as {skipNets?:string[];layers?:{cost:number}[];classes?:{nets:string[];widths:number[]}[]}
       if (op.config) assert.ok(layers![1]!.cost>layers![0]!.cost,'背面要留给地')
@@ -66,7 +60,11 @@ function fake(d:Design,{raw=board(),rats=0,island=0}={}) {
       raw.vias.push(...op.vias.map((v,i)=>({...v,id:'v'+raw.vias.length+i,net:op.net})))
       raw.tracks.push(...op.stubs.map((t,i)=>({...t,layer:t.layer as 1|2,id:'t'+raw.tracks.length+i,net:op.net})))
     }
-    if (op.kind==='pour' && island-->0) raw.rats=[{net:'GND',x1:0,y1:0,x2:1,y2:1}]
+    if (op.kind==='pour') {
+      // 头一次铺铜后有两个地脚连不上，补过线就好了。
+      const [a,b]=island.splice(0).map(ref=>raw.parts.find(p=>p.ref===ref)!.pads.find(q=>q.net==='GND')!)
+      raw.rats=a && b?[{net:'GND',x1:a.x,y1:a.y,x2:b.x,y2:b.y}]:raw.rats.filter(r=>r.net!=='GND')
+    }
     if (op.kind==='pour') raw.pours=[1,2].map(layer=>({id:'p'+layer,net:op.net!,layer:layer as 1|2}))
     return {raw,...(op.kind==='drc'?{violations:[]}:{})}
   }
@@ -174,10 +172,24 @@ test('没布通就退回摆好的样子再布，电源线细一档，最后才�
   }
 })
 test('只剩地没连上时保留信号线，单独给地补线再铺一次，不整板重布',async()=>{
-  const d=design(),{execute,widths,ops}=fake(d,{island:1}),r=await makeBoard(d,'p',execute,{pause:0})
+  const d=design(),{execute,widths,ops}=fake(d,{island:['C4','C1']}),r=await makeBoard(d,'p',execute,{pause:0})
   assert.ok(r.ok,JSON.stringify(r.issues))
-  assert.deepEqual(widths.map(w=>(w as unknown[])[0]),['plane','mend'])
+  assert.equal(widths.length,1,'信号线只布一次')
   assert.equal(ops.filter(o=>o==='pour').length,2)
+})
+test('给地补线：绕开别的线，正面过不去就打孔走背面；四面围死时不硬画',()=>{
+  const pad=(ref:string,x:number,net:string)=>({id:ref,ref,x,y:-500,rot:0,layer:1,locked:false,box:[x-30,-530,x+30,-470],
+    pads:[{id:ref,locked:false,net,layer:1,number:'1',x,y:-500,shape:['RECT',50,50],rot:0,w:50,h:50,hole:null}]})
+  const wall=(layer:1|2,x:number,y1:number,y2:number)=>({id:layer+'w'+x,locked:false,net:'SIG',layer,x1:x,y1,x2:x,y2,width:10})
+  const raw={...board(),parts:[pad('A',300,'GND'),pad('B',900,'GND')],tracks:[wall(1,600,-10,-990)]} as unknown as RawBoard
+  const rats=[{net:'GND',x1:300,y1:-500,x2:900,y2:-500}],size={width:1200,height:1000},g=mend(raw,rats,'GND',size)!
+  assert.equal(g.vias.length,2)
+  assert.ok(g.stubs.some(s=>s.layer===2))
+  for (const s of g.stubs) if (s.layer===1) assert.ok(Math.min(s.x1,s.x2)>600+5+5+7.9 || Math.max(s.x1,s.x2)<600-5-5-7.9,'正面的线穿过了墙')
+  // 一段接一段，从 A 一直连到 B。
+  assert.deepEqual([g.stubs[0]!.x1,g.stubs.at(-1)!.x2],[300,900])
+  raw.tracks.push(wall(2,600,-10,-990) as RawBoard['tracks'][number])
+  assert.equal(mend(raw,rats,'GND',size),undefined)
 })
 test('每个贴片地脚旁都有地孔：不压焊盘、不碰别的线、不出板，再在空处补孔缝地',async()=>{
   const d=design(),raw=imported(d),l=await layout(d,raw),size={width:l.width,height:l.height}

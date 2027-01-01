@@ -3,7 +3,7 @@ import {bounds,mm,placed,same,type RawBoard} from '../pcb/board.ts'
 import {drcIssues} from '../pcb/check.ts'
 import type {Execute} from '../pcb/scripts.ts'
 import type {PcbIssue} from '../pcb/types.ts'
-import {fine,groundVias} from './ground.ts'
+import {fine,groundVias,mend} from './ground.ts'
 import {layout,limits,type Layout} from './layout.ts'
 import type {Design} from './model.ts'
 import {clockZone} from './review.ts'
@@ -125,17 +125,16 @@ export async function makeBoard(d:Design,projectId:string,execute:Execute,{signa
       :{kind:'route',power:[...wide,net],widths:[...widths]})).raw
     tell('pour')
     raw=(await run({kind:'ground',net,...groundVias(raw,net,size,'stitch')})).raw
-    const routed=raw
+    let routed=raw
     raw=(await run({kind:'pour',size,net})).raw
     issues=stop('pour')
     // 别的线都好了，只剩几个地脚被围住、铺铜流不进去：信号线不动，单独给地补几根线再铺，不用整板重来。
-    if (issues.length && issues.every(i=>i.id.startsWith('rats')) && raw.rats.every(r=>r.net===net)) {
-      onEvent?.({stage:'route',refs:[],raw,again:true,issues})
+    for (let k=0;k<2 && issues.length && issues.every(i=>i.id.startsWith('rats')) && raw.rats.every(r=>r.net===net);k++) {
+      const more=mend(routed,raw.rats,net,size)
+      if (!more) break
       raw=(await run({kind:'undo',target:routed})).raw
-      raw=(await run({kind:'route',config:{keepExisting:true,rules:{clearance:8,padClearance:8},classes:[{name:'power',nets:[net],widths:[15,10],priority:5},{name:'sig',nets:['*'],width:fine(raw)?8:10}]}})).raw
-      tell('pour')
-      raw=(await run({kind:'ground',net,...groundVias(raw,net,size,'stitch')})).raw
-      raw=(await run({kind:'pour',size,net})).raw
+      routed=(await run({kind:'ground',net,...more})).raw
+      raw=(await execute(projectId,{kind:'pour',size,net},routed,signal)).raw
       issues=stop('pour')
     }
     if (issues.length) continue
