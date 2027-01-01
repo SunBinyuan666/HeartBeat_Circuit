@@ -42,7 +42,8 @@ function drill(data:string,plated:boolean,expected:number[]) {
 
 // 用户自己的丝印，box 是左、上、右、下，单位 mm，从板子左上角算起。
 export type PrintMark={name:string;layer:number;box:[number,number,number,number]}
-type Dimensions=Pick<BoardView,'width'|'height'|'holes'>
+type Dimensions=Pick<BoardView,'width'|'height'|'holes'> & {layers?:number}
+const innerCopper=['Gerber_InnerLayer1.G1','Gerber_InnerLayer2.G2']
 function outline(data:string,board:Dimensions) {
   // 嘉立创导出为毫米，绝对坐标，省略前导零，X/Y 均为五位小数。
   if (!data.includes('%FSLAX45Y45*%') || !data.includes('%MOMM*%')) throw Error('板框坐标格式或单位不符。')
@@ -99,6 +100,8 @@ export function gerber(zip:Buffer,board:Dimensions,marks:PrintMark[]=[]) {
     ['顶层铜',/\.gtl$/],['底层铜',/\.gbl$/],['顶层阻焊',/\.gts$/],['底层阻焊',/\.gbs$/],
     ['丝印',/\.g[bt]o$/],['顶层锡膏 .GTP',/\.gtp$/]
   ] as const) if(!files.some(name=>re.test(name))) throw Error('Gerber.zip 缺少'+label+'文件。')
+  if (board.layers===4) for (const name of innerCopper) if (!entries.has(name.toLowerCase()))
+    throw Error('Gerber.zip 缺少内层铜文件 '+name+'。')
   const frame=files.find(name=>/\.(gko|gm1)$/.test(name))
   if (!frame) throw Error('Gerber.zip 缺少板框文件。')
   const corner=outline(entries.get(frame)!,board)

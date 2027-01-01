@@ -13,6 +13,21 @@ test('估的打板费和 2026-12-30 在下单页上点出来的价格相差不�
   ]
   for (const [p,w,h,price] of seen) assert.ok(Math.abs(plateCost(of(p),w,h)!-price)<=0.2,JSON.stringify([p,w,h,plateCost(of(p),w,h),price]))
 })
+test('四层按实际层数下单，价格和 2027-01-02 看到的相差不到两毛，没看过的选法写未知',()=>{
+  const board={width:60,height:50,layers:4}
+  for (const [finish,w,h,price] of [['hasl',50,50,7.1],['hasl',70,60,13.1],['hasl',100,80,13.2],['hasl',100,100,13.3],
+    ['gold',70,60,25.1],['gold',100,80,25.5],['gold',100,100,25.7],['osp',70,60,8]] as const)
+    assert.ok(Math.abs(plateCost({...plain,finish},w,h,4)!-price)<=0.2,finish+w)
+  for (const other of [{count:10},{color:'blue'},{thickness:'1.0'},{via:'plug'}] as const)
+    assert.equal(plateCost({...plain,...other},60,50,4),null)
+  assert.equal(plateCost(plain,101,50,4),null)
+  assert.equal(plateCost(plain,60,50,6),null)
+  assert.equal(plateCost(plain,60,50,2),plateCost(plain,60,50))
+  for (const to of ['cn','global'] as const) {
+    assert.equal(checklist(plain,board,to)[1]!.value,'4')
+    assert.equal(checklist(plain,null,to)[1]!.value,'2')
+  }
+})
 test('超过 100 mm 没核对过价格，写未知',()=>{
   assert.equal(plateCost(plain,101,50),null)
   assert.equal(plateCost(plain,0,50),null)

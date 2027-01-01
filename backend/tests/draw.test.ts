@@ -2,6 +2,7 @@ import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {EdaAdapter} from '../src/eda/adapter.ts'
 import {createCli} from '../src/eda/cli.ts'
+import {erase} from '../src/design/draw.ts'
 import {buildCircuit} from '../src/circuit.ts'
 import {checkGoal} from '../src/lesson/goals.ts'
 import {planGoal,type PinLayouts,type Plan} from '../src/lesson/plan.ts'
@@ -144,6 +145,26 @@ function canvas(fail='',now=Date.now){
   }})
   return {eda,views,adapter:new EdaAdapter('s',cli),parts,wires,events,calls,delays,placements}
 }
+
+test('清图失败后恢复旋转、镜像、阻值和长导线快照，页面切换时不动图',async()=>{
+  const {eda,parts,wires}=canvas()
+  wires[0]!.net='长网络'.repeat(12000)
+  const original=structuredClone({parts,wires})
+  let saves=0
+  Object.assign(eda.sch_Document,{save:()=>++saves>1})
+  const session={projectId:'u',pageId:'a',run(code:string,args:object,ms:number){
+    assert.deepEqual(args,{projectId:'u',pageId:'a'})
+    assert.ok(ms<=150000)
+    return new AsyncFunction('eda','__CLI__',code)(eda,{args})
+  }}
+  await assert.rejects(erase(session),/工程或页面已切换/)
+  assert.deepEqual({parts,wires},original)
+  eda.dmt_EditorControl.waitForDocumentReady('a')
+  await assert.rejects(erase(session),/保存失败$/)
+  assert.equal(saves,2)
+  assert.deepEqual(parts,[{...original.parts[0],id:parts[0]!.id}])
+  assert.deepEqual(wires,[{...original.wires[0],id:wires[0]!.id}])
+})
 
 test('单次调用切页、匹配器件和回读，空标题栏按原理图只查一次',async()=>{
   const {adapter,calls,events}=canvas()

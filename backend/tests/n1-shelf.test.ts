@@ -253,12 +253,37 @@ test('讲解只收得到的功能块和网络，回答过滤位号，正在画�
     {[id]:{say:'供电',flow:['VCC','GND']}})
   assert.deepEqual(await tell(d,async()=>({ok:false,reason:'timeout'})),{})
   assert.deepEqual(await tell(d,reply({乱:1})),{})
-  const said={reply:'换成 12V 要动 U1。',emotion:'happy',change:'改成 12V 供电',refs:['U1','U77']}
+  const said={reply:'换成 12V 要动 U1。',emotion:'happy',change:'改成 12V 供电',board:null,refs:['U1','U77']}
   const now={stage:'done',issues:[]}
   const free=await answer(d,'改成 12V',{...now,canChange:true},{provider:reply(said)})
   assert.ok(free.ok)
   assert.deepEqual([free.value.change,free.value.refs],['改成 12V 供电',['U1']])
-  const busy=await answer(d,'改成 12V',{...now,canChange:false},{provider:reply(said)})
-  assert.ok(busy.ok&&busy.value.change===null)
+  const busy=await answer(d,'改成 12V 和四层',{...now,canChange:false},{provider:reply({...said,board:{layers:4,size:null}})})
+  assert.ok(busy.ok&&busy.value.change===null&&busy.value.board===null)
   assert.deepEqual(await answer(d,'?',{...now,canChange:true},{provider:reply({...said,reply:' '})}),{ok:false,reason:'invalid_output'})
+})
+
+test('小芯把 PCB 指令和电路改动分开，单独重布也保留 board，层数和尺寸必须合法',async()=>{
+  const made=await designBoard('路灯',fake())
+  assert.ok(made.ok)
+  const ask=(said:string,board:unknown,change:string|null=null)=>answer(made.design,said,{stage:'done',issues:[],canChange:true},{
+    provider:async({system})=>{
+      assert.match(system,/顶层信号、第二层地、第三层电源、底层信号/)
+      assert.match(system,/四层打板更贵/)
+      assert.match(system,/飞线.*超出板框/)
+      assert.match(system,/嘉立创里手动拖动/)
+      return {ok:true,value:{reply:'准备调整',emotion:'happy',refs:[],board,change}}
+    }
+  })
+  for(const [said,board,change] of [
+    ['重新摆放并布线',{layers:null,size:null},null],['把板框放大',{layers:null,size:'bigger'},null],
+    ['改四层并缩小',{layers:4,size:'smaller'},null],['改两层并换电阻',{layers:2,size:null},'换电阻'],
+    ['把 R1 放到左上角',null,null]
+  ] as const){
+    const result=await ask(said,board,change)
+    assert.ok(result.ok)
+    assert.deepEqual([result.value.board,result.value.change],[board,change])
+  }
+  for(const board of [{layers:3,size:null},{layers:2,size:'large'},{layers:4}])
+    assert.deepEqual(await ask('重新布线',board),{ok:false,reason:'invalid_output'})
 })

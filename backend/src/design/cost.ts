@@ -1,10 +1,10 @@
 import prices from '../../content/prices.json' with {type:'json'}
 import {plain,plateCost,type Plate} from '../pcb/plate.ts'
 import type {BoardView} from '../pcb/types.ts'
-import type {Design} from './model.ts'
+import type {Design,sizes} from './model.ts'
 import {known} from './library.ts'
 
-export type Prefs={make:'hand'|'factory';size:'0805'|'0603'}
+export type Prefs={make:'hand'|'factory';size:'0805'|'0603';max?:typeof sizes[number]}
 type Price={from:string;pack:number;tiers:number[][];basic:boolean;model:string;footprint:string}
 export type Cost={
   at:string;boards:number;make:Prefs['make']
@@ -50,7 +50,7 @@ export function estimate(d:Design,make:Prefs['make'],board?:BoardView|null,plate
     assembly=cents(rate*(smt.setup+smt.stencil+special*smt.feeder+(pads.length-through)*boards*smt.joint
       +(through?smt.hand+through*boards*smt.handJoint:0)))
   }
-  const parts=cents(rows.reduce((s,r)=>s+(r.cost??0),0)),made=board?plateCost(plate,board.width,board.height):null,fab=made===null?null:cents(made*rate)
+  const parts=cents(rows.reduce((s,r)=>s+(r.cost??0),0)),made=board?plateCost(plate,board.width,board.height,board.layers):null,fab=made===null?null:cents(made*rate)
   return {at:prices.at,boards,make,rows,parts,global:rows.filter(r=>list[r.lcsc]?.from==='global').length,unknown:rows.filter(r=>r.cost===null).flatMap(r=>r.refs),
     board:fab,assembly,total:cents(parts+(fab??0)+(assembly??0))}
 }

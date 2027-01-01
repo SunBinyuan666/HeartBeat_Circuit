@@ -99,7 +99,7 @@ let name = '',
   session: string | undefined,
   stop: (() => Promise<void>) | undefined
 app.on('console', (message) => {
-  const match = /^已新建练习工程 · (芯动回路练习 \d{4}-\d{4}(?:-\d+)?)$/.exec(message.text())
+  const match = /^已新建工程 · (第一课点灯板(?:-\d+)?)$/.exec(message.text())
   if (match && !old.has(match[1])) name = match[1]
 })
 

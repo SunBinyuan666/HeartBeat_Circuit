@@ -1,5 +1,8 @@
 import {z} from 'zod'
 
+export const sizes=[40,60,80,100] as const
+export const most=100
+
 // 整块板只有这一份数据。小芯、检查程序、画图、PCB 摆放和讲解都读它。
 export const kinds=['resistor','capacitor','led','diode','transistor','mosfet','ic','mcu','regulator','connector',
   'sensor','switch','potentiometer','inductor','relay','buzzer','motor','fuse','crystal','module','other'] as const
@@ -21,7 +24,7 @@ export const designSchema=z.object({
   assumptions:z.array(text),questions:z.array(text).max(2),
   // 画图和讲解都按功能分组进行，每个器件恰好属于一组。
   blocks:z.array(z.object({id:text,name:text,purpose:text,refs:z.array(ref).min(1)})).min(1),
-  parts:z.array(z.object({ref,kind:z.enum(kinds),role:text,why:text,spec:text,device:deviceSchema})).min(1).max(40),
+  parts:z.array(z.object({ref,kind:z.enum(kinds),role:text,why:text,spec:text,device:deviceSchema})).min(1).max(most),
   nets:z.array(z.object({name:z.string().regex(/^[A-Z0-9_+]+$/),kind:z.enum(netKinds),
     voltage:z.number().nullable(),pins:z.array(pinId)})),
   nc:z.array(pinId),doubts:z.array(text),

@@ -15,6 +15,7 @@ export type RawPart = Omit<Component,'role'> & Item & {
 }
 export type RawBoard = {
   uuid:string
+  layers?:number
   parts:RawPart[]
   strings:(Silk & {text:string})[]
   outlines:(Item & {points:Point[]})[]
@@ -72,7 +73,7 @@ export function boardView(raw:RawBoard,role:Map<string,Role>=new Map()):BoardVie
   const at=(p:Point)=>({x:x(p.x),y:y(p.y)})
   const segment=(p:BoardView['rats'][number])=>({net:p.net,x1:x(p.x1),y1:y(p.y1),x2:x(p.x2),y2:y(p.y2)})
   return {
-    outline:raw.outlines.length>0 && width>0 && height>0,width:mm(width),height:mm(height),
+    outline:raw.outlines.length>0 && width>0 && height>0,width:mm(width),height:mm(height),layers:raw.layers ?? 2,
     parts:raw.parts.map(p=>{
       const [l,b,r,t]=p.box
       return {ref:p.ref,role:role.get(p.ref)??'other',...at(p),rot:p.rot,box:[x(l),y(t),x(r),y(b)],

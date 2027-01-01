@@ -8,11 +8,13 @@ import type {Violation} from './check.ts'
 type Size={width:number;height:number}
 export type Operation =
   | {kind:'undo';target:RawBoard}
-  | {kind:'read'|'drc'|'export'|'orderCn'|'shop'}
+  | {kind:'clear'}
+  | {kind:'layers';count:2|4;names?:string[]}
+  | {kind:'read'|'save'|'drc'|'export'|'orderCn'|'shop'}
   | {kind:'route';power?:string[];widths?:number[];config?:object}
   | {kind:'keepout';zones:{name:string;box:[number,number,number,number]}[]}
   | {kind:'ground';net:string;vias:Point[];stubs:Stub[]}
-  | {kind:'pour';size?:Size;net?:string}
+  | {kind:'pour';size?:Size;net?:string;power?:string}
   | {kind:'board';importParts:boolean;frame:boolean;holes:typeof holes;keep:string[];size?:Size}
   | {kind:'place';moves:Move[]}
   | {kind:'print';print:Print;remove:string[]}
@@ -45,13 +47,26 @@ await ensure()
 export const read=`
 const id=p=>p.getState_PrimitiveId(), xy=p=>({x:p.getState_X(),y:p.getState_Y()})
 const all=async key=>(await eda['pcb_Primitive'+key].getAll()).sort((a,b)=>id(a).localeCompare(id(b)))
+async function inner(){
+  if(!eda.pcb_Layer) return []
+  const layers=await eda.pcb_Layer.getAllLayers()
+  return layers.filter(l=>l.type==='SIGNAL' && l.layerStatus===1)
+    .map(l=>({id:l.id ?? l.layerId,name:l.name})).filter(l=>l.id>=15)
+}
 const item=p=>({id:id(p),locked:p.getState_PrimitiveLock?.(),net:p.getState_Net?.()||'',layer:p.getState_Layer?.()})
 const lettering=p=>({...item(p),...xy(p),rot:p.getState_Rotation(),size:p.getState_FontSize(),
   align:p.getState_AlignMode(),width:p.getState_LineWidth(),mirror:p.getState_Mirror?.()})
-async function read(){
+async function read(inventory){
+  const copper=[1,2,...(await inner()).map(l=>l.id)]
   const parts=[],strings=[],outlines=[],holes=[],tracks=[],vias=[],pours=[],rats=[],extra=[],images=[],pins=new Set()
-  const attrs=await all('Attribute')
-  for(const p of await all('Component')){
+  const collect=async key=>{
+    let rows=await all(key)
+    if(key==='Pad') rows=rows.filter(p=>!pins.has(id(p)) && !p.getState_ParentComponentPrimitiveId?.())
+    if(inventory) inventory[key]=rows.map(id)
+    return rows
+  }
+  const attrs=await collect('Attribute')
+  for(const p of await collect('Component')){
     const box=await eda.pcb_Primitive.getPrimitivesBBox([id(p)])
     if(!box) throw Error('元件外框没读全')
     const pads=(await p.getAllPins()).map(q=>{
@@ -76,14 +91,13 @@ async function read(){
       label:a && {...lettering(a),visible:a.getState_ValueVisible()}})
   }
   for(const a of attrs) extra.push({...lettering(a),key:a.getState_Key(),value:a.getState_Value(),visible:a.getState_ValueVisible()})
-  for(const s of await all('String')) strings.push({...lettering(s),text:s.getState_Text(),font:s.getState_FontFamily?.()})
-  for(const p of await all('Pad')){
-    if(pins.has(id(p)) || p.getState_ParentComponentPrimitiveId?.()) continue
+  for(const s of await collect('String')) strings.push({...lettering(s),text:s.getState_Text(),font:s.getState_FontFamily?.()})
+  for(const p of await collect('Pad')){
     const h=p.getState_Hole(),pad={...item(p),...xy(p),shape:p.getState_Pad(),hole:h,metal:p.getState_Metallization()}
     if(h?.[0]==='ROUND' && !pad.metal) holes.push({...pad,d:h[1]})
     else extra.push(pad)
   }
-  for(const p of await all('Polyline')){
+  for(const p of await collect('Polyline')){
     const poly=p.getState_Polygon(),data={...item(p),width:p.getState_LineWidth(),source:poly.getSource()}
     if(data.layer===11) {
       const points=(${outline})(data.source)
@@ -91,19 +105,19 @@ async function read(){
     }
     else extra.push(data)
   }
-  for(const p of [...await all('Line'),...await all('Arc')]){
+  for(const p of [...await collect('Line'),...await collect('Arc')]){
     const line={...item(p),x1:p.getState_StartX(),y1:p.getState_StartY(),x2:p.getState_EndX(),y2:p.getState_EndY(),
       width:p.getState_LineWidth(),angle:p.getState_ArcAngle?.()}
-    if([1,2].includes(line.layer)) tracks.push(line)
+    if(copper.includes(line.layer)) tracks.push(line)
     else extra.push(line)
   }
-  for(const p of await all('Via')) vias.push({...item(p),...xy(p),d:p.getState_Diameter(),hole:p.getState_HoleDiameter()})
-  for(const p of await all('Pour')) pours.push({...item(p),source:p.getState_ComplexPolygon().getSource(),
+  for(const p of await collect('Via')) vias.push({...item(p),...xy(p),d:p.getState_Diameter(),hole:p.getState_HoleDiameter()})
+  for(const p of await collect('Pour')) pours.push({...item(p),source:p.getState_ComplexPolygon().getSource(),
     name:p.getState_PourName(),priority:p.getState_PourPriority(),width:p.getState_LineWidth(),fill:p.getState_PourFillMethod()})
-  for(const p of await all('Image')) images.push({...item(p),...xy(p),w:p.getState_Width(),h:p.getState_Height(),
+  for(const p of await collect('Image')) images.push({...item(p),...xy(p),w:p.getState_Width(),h:p.getState_Height(),
     rot:p.getState_Rotation(),mirror:p.getState_HorizonMirror(),pieces:p.getState_ComplexPolygon()?.length})
   for(const key of ['Fill','Region','Dimension','Object']){
-    for(const p of await all(key)) extra.push({...item(p),data:p,source:p.getState_ComplexPolygon?.()?.getSource()})
+    for(const p of await collect(key)) extra.push({...item(p),data:p,source:p.getState_ComplexPolygon?.()?.getSource()})
   }
   // 取消布线后，嘉立创会把飞线计算留在停用状态，不重新打开就读不到飞线。
   if(await D.getCalculatingRatlineStatus?.()==='inactive') await D.startCalculatingRatline()
@@ -115,7 +129,8 @@ async function read(){
     if(page.hasMore && !cursor) throw Error('飞线没有读全')
   } while(cursor)
   await ensure()
-  return {uuid:pcb.uuid,parts,strings,outlines,holes,tracks,vias,pours,extra,rats,...(images.length && {images})}
+  return {uuid:pcb.uuid,parts,strings,outlines,holes,tracks,vias,pours,extra,rats,...(images.length && {images}),
+    ...(copper.length>2 && {layers:copper.length})}
 }
 async function focus(raw,refs){
   const S=eda.pcb_SelectControl
@@ -155,6 +170,13 @@ async function restore(now,want){
       if(arcs.length) await eda.pcb_PrimitiveArc.delete(arcs)
       if(ids.length) await eda['pcb_Primitive'+kind].delete(ids)
     }
+    // 晶振禁布区在 extra 里，重画板框前要清掉旧位置的禁布区。
+    const added=now.extra.filter(p=>has(first.extra,p) && !has(want.extra,p))
+    if(added.length){
+      const ids=(await all('Region')).filter(p=>has(added,{id:id(p)})).map(id)
+      await ensure()
+      if(ids.length) await eda.pcb_PrimitiveRegion.delete(ids)
+    }
     for(const p of want.parts){
       const q=now.parts.find(q=>q.id===p.id),a=p.label
       if(geometry({p})===geometry({p:q})) continue
@@ -167,8 +189,75 @@ async function restore(now,want){
     left=Object.keys(want).filter(key=>key!=='rats' && geometry({v:after[key]})!==geometry({v:want[key]}))
     if(!left.length) return after
   }
-  const names={parts:'元件',strings:'丝印',images:'图案',outlines:'板框',holes:'安装孔',tracks:'走线',vias:'过孔',pours:'铺铜',extra:'文字'}
+  const names={parts:'元件',strings:'丝印',images:'图案',outlines:'板框',holes:'安装孔',tracks:'走线',vias:'过孔',pours:'铺铜',extra:'文字或禁布区'}
   throw Error('没能完全还原（'+left.map(key=>names[key]??key).join('、')+'），请核对电路板，或在嘉立创里按 Ctrl+Z')
+}
+`
+const stack=`
+async function setLayers(count,names=[]){
+  await ensure()
+  const L=eda.pcb_Layer
+  if(!await L.setTheNumberOfCopperLayers(count)) throw Error('未能设为 '+count+' 层，请检查内层是否还有图元。')
+  for(const [i,name] of names.entries()){
+    await ensure()
+    if(!await L.modifyLayer(15+i,{name})) throw Error('内层 '+(15+i)+' 命名失败。')
+  }
+  const active=await inner()
+  if(active.length!==count-2 || count===4 && ![15,16].every((id,i)=>active.some(l=>l.id===id && (!names[i] || l.name===names[i]))))
+    throw Error('铜层数或内层名称回读不符，请检查叠层。')
+}
+`
+const clear=`
+const labels={Line:'走线',Arc:'圆弧',Via:'过孔',Pour:'铺铜',Region:'禁布区',Fill:'填充',String:'丝印文字',
+  Image:'图片',Polyline:'板框或多段线',Dimension:'尺寸',Object:'对象',Pad:'安装孔或独立焊盘',Component:'元件',Attribute:'属性文字'}
+const names=(await inner()).sort((a,b)=>a.id-b.id).map(l=>l.name)
+for(const key of Object.keys(labels)) if(key!=='Attribute' && inventory[key].length && !eda['pcb_Primitive'+key].delete)
+  throw Error('嘉立创不支持清除'+labels[key]+'，已停止清板。')
+async function cleared(){
+  const rest={},after=await read(rest)
+  const left=Object.keys(labels).filter(k=>rest[k].length).map(k=>labels[k]+' '+rest[k].length+' 个')
+  if(after.rats.length) left.push('飞线 '+after.rats.length+' 条')
+  if(left.length) throw Error('清板后还剩'+left.join('、')+'。')
+  return after
+}
+const {groupId}=await D.beginCommandGroup('芯动回路 清空 PCB')
+if(!groupId) throw Error('无法开始清板')
+let committed=false
+try {
+  for(const key of Object.keys(labels)){
+    let ids=inventory[key]
+    // 位号等属性随元件一起删除，只补删一开始就在板上的独立文字。
+    if(key==='Attribute' && ids.length) ids=(await all(key)).map(id).filter(i=>ids.includes(i))
+    if(!ids.length) continue
+    await ensure()
+    try {
+      await eda['pcb_Primitive'+key].delete(ids)
+    } catch(e) {
+      throw Error('清除'+labels[key]+'失败：'+e.message)
+    }
+  }
+  await cleared()
+  if(raw.layers) await setLayers(2)
+  if(!await D.commitCommandGroup(groupId)) throw Error('嘉立创未确认清板。')
+  committed=true
+  const after=await cleared()
+  if(after.layers) throw Error('清板后仍有 '+after.layers+' 层。')
+  return {raw:after}
+} catch(e) {
+  let reason=e.message,restored=false
+  try {
+    await ensure()
+    if(!committed){
+      if(raw.layers && !(await inner()).length) await setLayers(raw.layers,names)
+      if(D.rollbackCommandGroup) await D.rollbackCommandGroup(groupId)
+      else await D.commitCommandGroup(groupId)
+    }
+    restored=geometry(await read())===geometry(raw)
+  } catch(r) {
+    reason+=' '+r.message
+  }
+  if(restored) throw Error(reason+' 已核对，原板图元完整。')
+  throw Error(reason+' 未能确认已还原，PCB 可能只清除了一部分，请核对叠层和图元，必要时在嘉立创里按 Ctrl+Z。')
 }
 `
 const polygon=`
@@ -199,7 +288,7 @@ const edits={
       }
     }
   `,
-  // 晶振身下两面都不许走线，地铜照铺。区域留在工程里，用户以后自己改线也受它保护。
+  // 晶振身下不许走线，地铜照铺。区域留在工程里，用户以后自己改线也受它保护。
   keepout:`
     for(const {name,box:[l,b,r,t]} of op.zones){
       await ensure()
@@ -212,11 +301,13 @@ const edits={
     for(const s of op.stubs){await ensure();await eda.pcb_PrimitiveLine.create(op.net,s.layer,s.x1,s.y1,s.x2,s.y2,s.width)}
   `,
   pour:`
-    const net=op.net ?? 'GND'
-    for(const layer of [1,2]){
+    const gnd=op.net ?? 'GND'
+    for(const layer of raw.layers===4?[1,2,15,16]:[1,2]){
+      const net=layer===16?op.power ?? gnd:gnd
       await ensure()
-      if(raw.pours.some(p=>p.layer===layer && p.net===net)) continue
-      const pour=await eda.pcb_PrimitivePour.create(net,layer,poly(20),'solid',false,net+layer,0,10,false)
+      // 四层板布线时，布线器会自己铺好内层。后来又打了孔，要重新铺一遍才会避开它们。
+      const old=raw.pours.find(p=>p.layer===layer && p.net===net)
+      const pour=old?(await all('Pour')).find(p=>id(p)===old.id):await eda.pcb_PrimitivePour.create(net,layer,poly(20),'solid',false,net+layer,0,10,false)
       await pour.rebuildCopperRegion()
     }
   `,
@@ -246,7 +337,7 @@ const edits={
     }
   `,
   route:`
-    const {jobId}=await D.startAutoRouting({optimization:2,existingPrimitiveMode:op.config?'keep':undefined,engineConfig:op.config ?? {classes:[
+    const {jobId}=await D.startAutoRouting({optimization:2,existingPrimitiveMode:op.config?.keepExisting?'keep':undefined,engineConfig:op.config ?? {classes:[
       {name:'power',nets:op.power ?? ['3V3','GND'],widths:op.widths ?? [20,12,10],priority:5},{name:'sig',nets:['*'],width:10}]}})
     if(!jobId) throw Error('没有启动自动布线')
     return {jobId,groupId}
@@ -254,15 +345,22 @@ const edits={
 }
 export function script(op:Operation,before?:RawBoard) {
   // 大板的快照可能超过 Windows 命令行长度，随代码通过 stdin 传入。
-  const writes=!['read','locate','drc','orderCn','shop','export'].includes(op.kind)
+  const writes=!['read','save','locate','drc','orderCn','shop','export','clear','layers'].includes(op.kind)
   const start=open+read+`const geometry=${same}
 `+(writes?restore:'')+`
-const raw=await read()
+${op.kind==='clear'?'const inventory={}':''}
+const raw=await read(${op.kind==='clear'?'inventory':''})
 if(${before?'geometry(raw)!==geometry('+JSON.stringify(before)+')':'false'}) throw Error('板子已变化，已停止，请重新检查。')
 if(${['orderCn','export','drc'].includes(op.kind)} && raw.rats.length) throw Error('还有飞线，请重新检查。')
 `
   switch(op.kind){
     case 'read':return start+'return {raw}'
+    case 'save':return start+'if(!await D.save(pcb.uuid)) throw Error("电路板没有保存成功。");return {raw}'
+    case 'layers':return start+stack+`
+      if((op.names?.length ?? 0)>op.count-2) throw Error('内层名称数量超出铜层数。')
+      await setLayers(op.count,op.names)
+      return {raw:await read()}`
+    case 'clear':return start+stack+clear
     case 'locate':return start+'if(await focus(raw,op.refs)===false) throw Error("定位失败");return {raw}'
     case 'undo':return start+`
       return {raw:await restore(raw,${JSON.stringify(op.target)})}`

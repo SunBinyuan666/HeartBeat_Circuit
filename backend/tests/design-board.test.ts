@@ -25,12 +25,18 @@ function imported(d:Design):RawBoard {
   return {...board(),parts:structuredClone(light.parts).map(p=>({...p,id:'id-'+p.ref,rot:0,layer:1,box:p.box as [number,number,number,number],
     pads:p.pads.map(q=>({...q,net:net.get(p.ref+'.'+q.number) ?? null}))}))}
 }
-function fake(d:Design,{raw=board(),rats=0,island=[] as string[]}={}) {
+function fake(d:Design,{raw=board(),rats=0,island=[] as string[],powerIsland=[] as string[],drc=0}={}) {
   const ops:string[]=[],widths:unknown[]=[],edges:unknown[]=[]
+  const drilled:string[]=[]
   const execute:Execute=async(_,op,before)=>{
     ops.push(op.kind)
     if (before) assert.deepEqual(before,raw)
     raw=structuredClone(raw)
+    if (op.kind==='layers') {
+      assert.equal(raw.parts.length,0)
+      if (op.count===4) raw.layers=4
+      else delete raw.layers
+    }
     if (op.kind==='board') {
       if (op.importParts) raw.parts=imported(d).parts
       const {width:w,height:h}=op.size ?? {width:0,height:0}
@@ -47,28 +53,40 @@ function fake(d:Design,{raw=board(),rats=0,island=[] as string[]}={}) {
     }
     if (op.kind==='route') {
       // 正常时布线器跳过地，最后一次才让它连地一起布。
-      const {skipNets,classes,layers}=(op.config ?? {}) as {skipNets?:string[];layers?:{cost:number}[];classes?:{nets:string[];widths:number[]}[]}
-      if (op.config) assert.ok(layers![1]!.cost>layers![0]!.cost,'背面要留给地')
-      if (op.config) assert.deepEqual([skipNets,classes![0]!.nets],[['GND'],['VCC','LAMP_NEG']])
-      else assert.deepEqual(op.power,['VCC','LAMP_NEG','GND'])
-      if (op.config) edges.push((op.config as {rules:{edge?:number}}).rules.edge)
-      widths.push([op.config?'plane':'all',(classes?.[0]!.widths ?? op.widths)![0]])
+      const {skipNets,classes,layers}=(op.config ?? {}) as {
+        skipNets?:string[];layers?:{id:number;cost?:number;use?:string;net?:string}[];classes?:{nets:string[];widths:number[]}[]}
+      if (raw.layers===4) {
+        // 内层写明是平面，布线器才不会把信号线走进去。
+        assert.deepEqual(layers?.map(l=>[l.id,l.use]),[[1,undefined],[2,undefined],[15,'plane'],[16,'plane']])
+        assert.equal(layers?.[2]?.net,'GND')
+      }
+      if (skipNets) {
+        const power=raw.layers===4 && d.nets.some(n=>n.kind==='power')
+        assert.ok(layers![1]!.cost!>layers![0]!.cost!,'背面要留给地')
+        assert.deepEqual(skipNets,power?['GND','VCC']:['GND'])
+        assert.deepEqual(classes![0]!.nets,power?['LAMP_NEG']:['VCC','LAMP_NEG'])
+        edges.push((op.config as {rules:{edge?:number}}).rules.edge)
+      } else assert.deepEqual(classes?.[0]!.nets ?? op.power,['VCC','LAMP_NEG','GND'])
+      widths.push([skipNets?'plane':'all',(classes?.[0]!.widths ?? op.widths)![0]])
       if (rats-->0) raw.rats=[{net:'CTRL',x1:0,y1:0,x2:1,y2:1}]
     }
     if (op.kind==='undo') raw=structuredClone(op.target)
     if (op.kind==='ground') {
+      drilled.push(op.net)
       raw.vias.push(...op.vias.map((v,i)=>({...v,id:'v'+raw.vias.length+i,net:op.net})))
-      raw.tracks.push(...op.stubs.map((t,i)=>({...t,layer:t.layer as 1|2,id:'t'+raw.tracks.length+i,net:op.net})))
+      raw.tracks.push(...op.stubs.map((t,i)=>({...t,id:'t'+raw.tracks.length+i,net:op.net})))
     }
     if (op.kind==='pour') {
-      // 头一次铺铜后有两个地脚连不上，补过线就好了。
-      const [a,b]=island.splice(0).map(ref=>raw.parts.find(p=>p.ref===ref)!.pads.find(q=>q.net==='GND')!)
-      raw.rats=a && b?[{net:'GND',x1:a.x,y1:a.y,x2:b.x,y2:b.y}]:raw.rats.filter(r=>r.net!=='GND')
+      for (const [net,refs] of [['GND',island],['VCC',powerIsland]] as const) {
+        const [a,b]=refs.splice(0).map(ref=>raw.parts.find(p=>p.ref===ref)!.pads.find(q=>q.net===net)!)
+        raw.rats=raw.rats.filter(r=>r.net!==net)
+        if (a && b) raw.rats.push({net,x1:a.x,y1:a.y,x2:b.x,y2:b.y})
+      }
+      raw.pours=(raw.layers===4?[1,2,15,16]:[1,2]).map(layer=>({id:'p'+layer,net:layer===16?op.power!:op.net!,layer}))
     }
-    if (op.kind==='pour') raw.pours=[1,2].map(layer=>({id:'p'+layer,net:op.net!,layer:layer as 1|2}))
-    return {raw,...(op.kind==='drc'?{violations:[]}:{})}
+    return {raw,...(op.kind==='drc'?{violations:drc-->0?[{ruleName:'clearance'}]:[]}:{})}
   }
-  return {execute,ops,widths,edges,raw:()=>raw}
+  return {execute,ops,widths,edges,drilled,raw:()=>raw}
 }
 
 test('按用途摆：不重叠不出界，接口和光敏靠边，去耦贴芯片，光敏避开灯，结果可重复',async()=>{
@@ -140,13 +158,15 @@ test('写明一排的元件真的排成一排：同一条线、间隔相等、�
   assert.ok(Math.max(...steps.map(Math.abs))-Math.min(...steps.map(Math.abs))<=60,steps.join())
   assert.ok(l.width<=before.width*1.21)
 })
-test('有内容的板子不动，接错网、没布通、离得不对都不算完成',async()=>{
+test('有内容的板子不动，接错网、没布通都不算完成，距离只是建议',async()=>{
   const d=design(),used=board()
   used.outlines=[{id:'o',points:[]}]
   await assert.rejects(makeBoard(d,'p',fake(d,{raw:used}).execute),/已经有内容/)
 
-  const open=await makeBoard(d,'p',fake(d,{rats:9}).execute,{pause:0})
+  const f=fake(d,{rats:9}),open=await makeBoard(d,'p',f.execute,{pause:0})
   assert.equal(open.ok,false)
+  assert.equal(f.widths.length,6)
+  assert.equal(open.grow,1.3)
   assert.match(open.issues[0]!.message,/CTRL/)
 
   const raw=imported(d)
@@ -157,7 +177,110 @@ test('有内容的板子不动，接错网、没布通、离得不对都不算�
 
   const good=(await makeBoard(d,'p',fake(d).execute,{pause:0})).raw,led=good.parts.find(p=>p.ref==='LED1')!,ldr=good.parts.find(p=>p.ref==='LDR1')!
   led.box=[ldr.box[2]+20,ldr.box[1],ldr.box[2]+60,ldr.box[3]]
-  assert.ok(inspectBoard(d,good).some(i=>i.id==='apart:LDR1:LED1' && /避光/.test(i.message)))
+  assert.ok(inspectBoard(d,good).some(i=>i.id==='apart:LDR1:LED1' && i.soft && /避光/.test(i.message)))
+  d.layout.near.push({ref:'LDR1',to:'LED1',why:'测距离'})
+  led.box=[ldr.box[2]+400,ldr.box[1],ldr.box[2]+500,ldr.box[3]]
+  assert.ok(inspectBoard(d,good).some(i=>i.id==='near:LDR1:LED1' && i.soft))
+  led.box=ldr.box
+  assert.ok(inspectBoard(d,good).some(i=>i.id.startsWith('overlap:') && !i.soft))
+})
+test('只为建议重摆一次，优先选硬问题最少、其次建议最少的方案，重放旧方案也要核对',async()=>{
+  const d=design()
+  d.parts=d.parts.filter(p=>p.kind==='connector')
+  d.blocks=[{...d.blocks[0]!,refs:['J1','J2']}]
+  d.layout={edge:[],near:[],apart:[],rows:[]}
+  const attempt=async(boxes:number[])=>{
+    const f=fake(d),events:BoardEvent[]=[]
+    const execute:Execute=async(...args)=>{
+      const result=await f.execute(...args),{raw}=result,op=args[1]
+      if (op.kind==='board' && op.importParts) raw.parts=raw.parts.filter(p=>p.ref.startsWith('J'))
+      if (op.kind==='place') {
+        // 读回的封装外框可能和摆放器算出的不同。负数表示超出板框，正数表示接口离边太远。
+        const n=boxes.shift()!
+        raw.parts.forEach((p,i)=>{
+          const x=i<Math.abs(n)?n<0?-20:200:10,y=-200-i*250
+          p.box=[x,y-20,x+50,y]
+        })
+      }
+      return result
+    }
+    const r=await makeBoard(d,'p',execute,{pause:0,onEvent:e=>events.push(e)})
+    assert.equal(boxes.length,0)
+    assert.equal(f.ops.filter(k=>k==='board').length,f.ops.filter(k=>k==='place').length+1)
+    assert.equal(f.ops.includes('drc'),r.ok)
+    return {r,grown:events.filter(e=>e.grown).length}
+  }
+  const soft=await attempt([1,2,1])
+  assert.deepEqual([soft.grown,soft.r.grow,soft.r.ok,soft.r.issues,soft.r.hints.length],[1,1,true,[],1])
+  assert.ok(soft.r.hints[0]!.soft && soft.r.hints[0]!.id.startsWith('edge:'))
+  const tied=await attempt([1,1,1])
+  assert.deepEqual([tied.grown,tied.r.ok,tied.r.grow],[1,true,1])
+  const fixed=await attempt([-1,-2,1])
+  assert.deepEqual([fixed.grown,fixed.r.grow,fixed.r.ok,fixed.r.hints.length],[2,1.25**2,true,1])
+  const hard=await attempt([-2,-1,-2,-1])
+  assert.deepEqual([hard.grown,hard.r.grow,hard.r.ok,hard.r.issues.length],[2,1.25,false,1])
+  assert.ok(hard.r.issues[0]!.id.startsWith('outside:') && !hard.r.issues[0]!.soft)
+})
+test('三次 DRC 都没过才从导入快照放大重布，初始 grow 保留',async()=>{
+  const d=design(),f=fake(d,{drc:3}),events:BoardEvent[]=[]
+  const r=await makeBoard(d,'p',f.execute,{pause:0,grow:1.1,onEvent:e=>events.push(e)})
+  assert.ok(r.ok)
+  assert.equal(r.grow,1.1*1.3)
+  assert.equal(f.widths.length,4)
+  const grown=events.filter(e=>e.grown)
+  assert.equal(grown.length,1)
+  assert.deepEqual(grown[0]!.raw,imported(d))
+})
+test('四层先定叠层，给地和最大电源网分别打孔、补线，两个平面都核对网络',async()=>{
+  const d=design()
+  d.nets.find(n=>n.name==='LAMP_NEG')!.kind='power'
+  d.nets.reverse()
+  const f=fake(d,{island:['C4','C1'],powerIsland:['C3','C4']})
+  const r=await makeBoard(d,'p',f.execute,{layers:4,pause:0})
+  assert.deepEqual(f.ops.slice(0,3),['read','layers','board'])
+  assert.deepEqual([r.ok,r.layers,r.grow,r.issues],[true,4,1,[]])
+  assert.equal(f.widths.length,1)
+  assert.deepEqual(f.drilled,['GND','VCC','GND','GND','VCC'])
+  assert.deepEqual(r.raw.pours.map(p=>[p.layer,p.net]),[[1,'GND'],[2,'GND'],[15,'GND'],[16,'VCC']])
+  const vias=r.raw.vias.filter(v=>v.net==='VCC')
+  assert.ok(vias.length)
+  for (const v of vias) for (const g of r.raw.vias.filter(v=>v.net==='GND')) assert.ok(Math.hypot(v.x-g.x,v.y-g.y)>=36)
+  r.raw.pours[2]!.net='VCC'
+  r.raw.pours[3]!.net='GND'
+  const missing=inspectBoard(d,r.raw).filter(i=>!i.soft)
+  assert.deepEqual(missing.map(i=>i.id),['pour15','pour16'])
+  assert.match(missing[0]!.message,/内层地平面/)
+  assert.match(missing[1]!.message,/内层电源平面.*VCC/)
+})
+test('四层兜底也只走外层，没电源网时两个平面都铺地且只打一次地脚孔',async()=>{
+  const d=design(),f=fake(d,{rats:2})
+  assert.ok((await makeBoard(d,'p',f.execute,{layers:4,pause:0})).ok)
+  assert.deepEqual(f.widths,[['plane',40],['plane',25],['all',25]])
+  d.nets.find(n=>n.name==='VCC')!.kind='load'
+  const g=fake(d),r=await makeBoard(d,'p',g.execute,{layers:4,pause:0})
+  assert.ok(r.ok)
+  assert.deepEqual(g.drilled,['GND','GND'])
+  assert.deepEqual(r.raw.pours.map(p=>p.net),Array(4).fill('GND'))
+})
+test('布线器确认还原后可以重试，误用内层也要重试，工程切换则立刻停',async()=>{
+  const d=design(),f=fake(d)
+  let runs=0
+  const execute:Execute=async(...args)=>{
+    const op=args[1]
+    if (op.kind==='route' && ++runs===1) throw Error('自动布线未完成，请检查飞线后再试。')
+    const result=await f.execute(...args)
+    if (op.kind==='route' && runs===2) result.raw.tracks.push({id:'t',net:'CTRL',layer:15,x1:60,y1:-60,x2:90,y2:-60,width:12})
+    return result
+  }
+  const r=await makeBoard(d,'p',execute,{layers:4,pause:0})
+  assert.ok(r.ok && r.raw.tracks.every(t=>t.layer<=2))
+  assert.equal(runs,3)
+  const g=fake(d)
+  await assert.rejects(makeBoard(d,'p',async(...args)=>{
+    if (args[1].kind==='route') throw Error('工程已切换')
+    return g.execute(...args)
+  },{pause:0}),/工程已切换/)
+  assert.ok(!g.ops.includes('undo'))
 })
 test('没布通就退回摆好的样子再布，电源线细一档，最后才让布线器连地一起布',async()=>{
   const d=design()
@@ -177,6 +300,12 @@ test('只剩地没连上时保留信号线，单独给地补线再铺一次，�
   assert.equal(widths.length,1,'信号线只布一次')
   assert.equal(ops.filter(o=>o==='pour').length,2)
 })
+test('两层板上别的线只差一两条时也自己补，不整板重布',async()=>{
+  const d=design(),f=fake(d,{powerIsland:['C3','C4']}),r=await makeBoard(d,'p',f.execute,{pause:0})
+  assert.ok(r.ok,JSON.stringify(r.issues))
+  assert.equal(f.widths.length,1)
+  assert.ok(f.drilled.includes('VCC'))
+})
 test('给地补线：绕开别的线，正面过不去就打孔走背面；四面围死时不硬画',()=>{
   const pad=(ref:string,x:number,net:string)=>({id:ref,ref,x,y:-500,rot:0,layer:1,locked:false,box:[x-30,-530,x+30,-470],
     pads:[{id:ref,locked:false,net,layer:1,number:'1',x,y:-500,shape:['RECT',50,50],rot:0,w:50,h:50,hole:null}]})
@@ -188,8 +317,21 @@ test('给地补线：绕开别的线，正面过不去就打孔走背面；四�
   for (const s of g.stubs) if (s.layer===1) assert.ok(Math.min(s.x1,s.x2)>600+5+5+7.9 || Math.max(s.x1,s.x2)<600-5-5-7.9,'正面的线穿过了墙')
   // 一段接一段，从 A 一直连到 B。
   assert.deepEqual([g.stubs[0]!.x1,g.stubs.at(-1)!.x2],[300,900])
+  const four={...structuredClone(raw),layers:4}
+  four.parts[0]!.pads[0]!.hole=30
+  four.parts.pop()
+  four.vias.push({id:'v',x:900,y:-500,net:'GND'})
+  const back=mend(four,rats,'GND',size)!
+  assert.deepEqual(back.vias,[])
+  assert.ok(back.stubs.length && back.stubs.every(t=>t.layer===2))
   raw.tracks.push(wall(2,600,-10,-990) as RawBoard['tracks'][number])
   assert.equal(mend(raw,rats,'GND',size),undefined)
+  // 晶振下面不许走线：背面有空也要绕过去，整块拦住就算找不到路。
+  raw.tracks=[]
+  const shy=[500,-900,700,-100] as const,round=mend(raw,rats,'GND',size,[shy])!
+  assert.ok(round.stubs.length)
+  for (const s of round.stubs) assert.ok(Math.max(s.x1,s.x2)<=shy[0] || Math.min(s.x1,s.x2)>=shy[2] || Math.min(s.y1,s.y2)>=shy[3] || Math.max(s.y1,s.y2)<=shy[1],'走进了禁布区')
+  assert.equal(mend(raw,rats,'GND',size,[[500,-1000,700,0]]),undefined)
 })
 test('每个贴片地脚旁都有地孔：不压焊盘、不碰别的线、不出板，再在空处补孔缝地',async()=>{
   const d=design(),raw=imported(d),l=await layout(d,raw),size={width:l.width,height:l.height}

@@ -20,7 +20,7 @@ type Row={ref:string;device:{uuid:string};x:number;y:number}
 const AsyncFunction=Object.getPrototypeOf(async()=>{}).constructor
 export function fake(mode='',override?:(schema:Request['schema'],data:any)=>unknown){
   const requests:Request[]=[],words:string[]=[],parts=new Map<string,Row>(),wires=new Map<string,{line:number[];net:string}>()
-  const views:number[][]=[]
+  const views:number[][]=[],opened:string[]=[]
   let busy=false,count=0,saved=0
   const lookup=(uuid:string)=>lamp.parts.find(p=>p.uuid===uuid)!
   // 试跑电解只有脚号。正常用例模拟库中带明确正负脚名的版本。
@@ -39,7 +39,8 @@ export function fake(mode='',override?:(schema:Request['schema'],data:any)=>unkn
     return p[0]>q[2]||q[0]>p[2]||p[1]>q[3]||q[1]>p[3]
   }
   const api={
-    dmt_EditorControl:{zoomToRegion(...area:number[]){
+    dmt_Schematic:{getAllSchematicPagesInfo:()=>[{uuid:'page'}]},
+    dmt_EditorControl:{openDocument(id:string){opened.push(id);return 'tab'},waitForDocumentReady:()=>true,zoomToRegion(...area:number[]){
       views.push(area)
       if(mode==='tiny') throw Error('缩放失败')
     }},
@@ -144,5 +145,5 @@ export function fake(mode='',override?:(schema:Request['schema'],data:any)=>unkn
     if(schema===selectSchema) value={named:[],note:'',...value as object}
     return {ok:true,value}
   }
-  return {provider,eda,clear,extent,parts,wires,requests,words,views,get saved(){return saved}}
+  return {provider,eda,api,clear,extent,parts,wires,requests,words,views,opened,get saved(){return saved}}
 }

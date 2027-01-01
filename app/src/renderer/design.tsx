@@ -214,6 +214,8 @@ function Progress({ stage }: { stage: CustomStage | null }) {
 const money = (v: number) => `¥${v.toFixed(2)}`
 const makers = { hand: '自己焊', factory: '工厂贴片' }
 const sizes = { '0805': '好焊（0805）', '0603': '小巧（0603）' }
+const limits = { '40': '40', '60': '60', '80': '80', '100': '100' }
+const sheets = { '2': '两层', '4': '四层' }
 
 // 点开一个元件，看它是什么、为什么选它，也能换。
 function Parts({ plan, swap }: { plan: Plan; swap: (ref: string, lcsc: string) => void }) {
@@ -261,7 +263,9 @@ function Parts({ plan, swap }: { plan: Plan; swap: (ref: string, lcsc: string) =
               ) : (
                 <small>没有核对过的替换件。想换可以直接在下面告诉小芯。</small>
               )}
-              {p.options.length > 0 && <small>换完会另建一个工程重新画、重新检查。</small>}
+              {p.options.length > 0 && (
+                <small>换完会在原来的工程里重新画、重新检查，上一版会先留备份。</small>
+              )}
             </div>
           )}
         </li>
@@ -462,6 +466,8 @@ export function Design({
   const [layer, setLayer] = useState<Layer>('both')
   const [list, setList] = useState<'parts' | 'cost' | 'print' | 'review'>()
   const [prefs, setPrefs] = useState(c.prefs)
+  const [name, setName] = useState('')
+  const [layers, setLayers] = useState<2 | 4>(2)
   const [buy, setBuy] = useState<Buy>()
   const online = state.settings.ai !== 'off'
   const unseen = c.confirm.filter((x) => !x.ok).length
@@ -529,8 +535,9 @@ export function Design({
             onSubmit={(e) => {
               e.preventDefault()
               if (!text.trim()) return
-              act({ type: 'start', text: text.trim(), prefs })
+              act({ type: 'start', text: text.trim(), prefs, layers, name: name.trim() })
               setText('')
+              setName('')
             }}
           >
             <div className="feed">
@@ -563,9 +570,36 @@ export function Design({
                   value={prefs.size}
                   set={(size) => setPrefs({ ...prefs, size })}
                 />
+                <Toggle
+                  title="最多用多少个元件？"
+                  names={limits}
+                  value={`${prefs.max ?? 60}` as keyof typeof limits}
+                  set={(n) => setPrefs({ ...prefs, max: Number(n) as Prefs['max'] })}
+                />
+                <Toggle
+                  title="电路板几层？"
+                  names={sheets}
+                  value={`${layers}` as const}
+                  set={(n) => setLayers(n === '4' ? 4 : 2)}
+                />
+                <label className="name">
+                  工程名字
+                  <input
+                    placeholder="空着就按板子的主题取"
+                    maxLength={40}
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                  />
+                </label>
               </div>
               <small>
-                会新建一个练习工程，不动你自己的图。目前做 24V
+                {layers === 4
+                  ? '四层板中间多一层地和一层电源，线多、芯片脚多时好布，打板更贵。'
+                  : '一般的板两层就够，线太多布不通时可以再换成四层。'}
+                元件越多，画得越久。
+              </small>
+              <small>
+                会新建一个工程，不动你自己的图；之后再改，都在这个工程里改。目前做 24V
                 以内的低压小板，WiFi、蓝牙用现成模块插上去。不做市电和锂电池充电。
               </small>
             </div>
@@ -658,7 +692,9 @@ export function Design({
             <button type="button" onClick={() => setView(onBoard ? 'plan' : 'board')}>
               {onBoard ? '看电路' : '看电路板'}
             </button>
-            {onBoard && board.tracks.length > 0 && <Layers layer={layer} set={setLayer} />}
+            {onBoard && board.tracks.length > 0 && (
+              <Layers layer={layer} set={setLayer} count={board.layers} />
+            )}
           </div>
         )}
       </section>
@@ -729,6 +765,19 @@ export function Design({
                 </Bubble>
               )}
               {c.issues.length > 0 && <Issues issues={c.issues} disabled />}
+              {status === 'failed' && !running && c.issues.length > 0 && c.nets.length > 0 && (
+                <div className="choices">
+                  <button type="button" onClick={() => act({ type: 'board', size: 'bigger' })}>
+                    放大板子，重新摆放和布线
+                  </button>
+                  {c.layers === 2 && (
+                    <button type="button" onClick={() => act({ type: 'board', layers: 4 })}>
+                      换成四层板，重新布线
+                    </button>
+                  )}
+                  <small>原理图不变，也不用再问 AI。重做前会先留一份备份。</small>
+                </div>
+              )}
               {c.files && (
                 <Order
                   pcb={c}
@@ -759,6 +808,16 @@ export function Design({
                   >
                     {list === 'parts' ? '收起清单' : `${plan.parts.length} 个元件`}
                   </button>
+                  {c.back && (
+                    <button
+                      type="button"
+                      className="quiet"
+                      title="在同一个工程里把改之前的那一版重新画出来"
+                      onClick={() => act({ type: 'back' })}
+                    >
+                      换回上一版
+                    </button>
+                  )}
                   {c.cost && (
                     <button
                       type="button"

@@ -68,6 +68,8 @@ export const ways = ['auto', 'together', 'self'] as const
 export type Way = (typeof ways)[number]
 export const demoActions = ['pause', 'stop', 'undoLast', 'undoAll', 'allow', 'deny'] as const
 export type DemoAction = (typeof demoActions)[number]
+// 板子几层，面积在默认基础上放大几倍。
+export type Shape = { layers: 2 | 4; grow: number }
 export type CustomStage = 'plan' | 'parts' | 'wire' | 'draw' | 'place' | 'route' | 'check'
 export type CustomState = {
   revision: number
@@ -92,6 +94,9 @@ export type CustomState = {
     })[]
   } | null
   prefs: Prefs
+  layers: 2 | 4
+  // 有上一版可以换回去。
+  back: boolean
   cost: Cost | null
   // 板子做成什么样：颜色、板厚、表面、过孔、数量。
   plate: Plate
@@ -127,7 +132,8 @@ export type CustomState = {
   }[]
 }
 export type CustomAction =
-  | { type: 'start'; text: string; prefs?: Prefs }
+  | { type: 'start'; text: string; prefs?: Prefs; name?: string; layers?: 2 | 4 }
+  | { type: 'board'; layers?: 2 | 4; size?: 'bigger' | 'smaller' }
   | { type: 'say'; text: string }
   | { type: 'swap'; ref: string; lcsc: string }
   | { type: 'make'; make: Prefs['make'] }
@@ -141,6 +147,7 @@ export type CustomAction =
         | 'stop'
         | 'retry'
         | 'redraw'
+        | 'back'
         | 'check'
         | 'export'
         | 'folder'

@@ -144,8 +144,9 @@ if(footprint){
 if(!pins.length || pins.some(p=>!p.number)){
   await ensure(pageId)
   const before=await snapshot(pageId)
-  if(before.parts.length || before.lines.length) throw Error('临时读脚需要空白页')
-  const part=await components.create(device,500,400,'',0,false,true,true)
+  // 改板子时页面上已经有图，放到最右边的空处，不碰到别的线。
+  const x=Math.max(0,...before.parts.map(p=>p.x),...before.lines.flatMap(w=>w.line.filter((_,i)=>i%2===0)))+1000
+  const part=await components.create(device,x,400,'',0,false,true,true)
   const id=part?.getState_PrimitiveId()
   if(!id) throw Error('无法临时放置器件')
   try{pins=await readPins(id)}

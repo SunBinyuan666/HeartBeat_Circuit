@@ -179,9 +179,9 @@ const flows = {
     await page.getByLabel('想做什么板').fill('我想做一个 STM32 点灯板')
     await page.keyboard.press('Enter')
     await text('点灯板方案，10 个元件')
-    await page.getByText('新建练习工程').waitFor()
+    await page.getByText('新建工程「第一课点灯板」').waitFor()
     await page.getByText('当前工程').getByText('点灯板', { exact: true }).waitFor()
-    assert.ok(await page.getByLabel('新建练习工程').isChecked())
+    assert.ok(await page.getByLabel('新建工程「第一课点灯板」').isChecked())
     await click('改一改')
     const other = content.steps.needs[1]
     await click(other.options[1 - other.lesson])
@@ -512,9 +512,9 @@ const flows = {
     await wish.fill('光敏电阻自动路灯')
     await click('开始画')
     await text('没把新工程打开')
-    assert.equal(await wish.inputValue(), '光敏电阻自动路灯', '失败后需求没留下')
-    await click('开始画')
-    await until((c) => c.stuck, '没有停下来问')
+    // 工程打不开时方案已经定好，都留着，从这里接着做。
+    await click('接着做')
+    await until((c) => c.stuck?.asks.length, '没有停下来问')
     await text('没有合适的 U1（比较光线强弱）')
     await text('其他元件都选好了')
     await button('去掉这部分功能').waitFor()
@@ -532,6 +532,42 @@ const flows = {
     await click('导出生产文件')
     await until((c) => c.files, '确认后没有导出')
     assert.equal((await custom()).confirm[0].ok, true)
+    await t.close()
+  },
+
+  // 起名字、选四层；再把板子放大，只重做电路板，还在同一个工程里。
+  async layers(data) {
+    const t = await open(data, {
+      XINDONG_CUSTOM: '1',
+      XINDONG_FAKE_BOARD: '{"layers":null,"size":"bigger"}',
+    })
+    const { page, button, click, text } = t
+    const custom = async () => (await t.read()).custom
+    const until = (check, message) => t.until(async (s) => check(s.custom), message, 20000)
+    await t.save({ ai: 'codex' })
+    await page.getByLabel('想做什么板').fill('光敏电阻自动路灯')
+    await page.getByLabel('工程名字').fill('校门口的灯')
+    await page
+      .getByRole('group', { name: '最多用多少个元件？' })
+      .getByRole('button', { name: '100' })
+      .click()
+    await click('四层')
+    await t.look('layers-form-dark')
+    await click('开始画')
+    await until((c) => c.status === 'done', '四层板没有做完')
+    assert.equal((await custom()).board.layers, 4)
+    for (const name of ['地层', '电源层']) {
+      await click(name)
+      await t.look(`layers-${name === '地层' ? 'ground' : 'power'}-light`)
+    }
+    const before = (await custom()).board.width
+    await page.getByLabel('问小芯，或者说想改什么').fill('板子大一点')
+    await click('发送')
+    await until((c) => c.status === 'running', '没有开始重做电路板')
+    await until((c) => c.status === 'done', '重做电路板没有完成')
+    assert.ok((await custom()).board.width > before, '板子没有变大')
+    assert.ok(await button('导出生产文件').isEnabled())
+    await text('检查通过')
     await t.close()
   },
 

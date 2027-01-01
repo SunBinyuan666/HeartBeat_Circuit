@@ -51,6 +51,16 @@ test('打板按选的工艺和数量算，元件跟着块数买',()=>{
   assert.ok(one.board!>15&&one.board!<30&&more.board!>150,JSON.stringify([one.board,more.board]))
 })
 
+test('四层板按四层的价算，元件费和贴片费不变，没看过的选法写未知',()=>{
+  const d={parts:[part('R1','C25804')]} as any
+  const b=board(50,[{hole:null}]),two=estimate(d,'factory',b),four=estimate(d,'factory',{...b,layers:4})
+  assert.ok(four.board!>two.board!)
+  assert.deepEqual([four.parts,four.assembly],[two.parts,two.assembly])
+  const blue=estimate(d,'factory',{...b,layers:4},{...plain,color:'blue'})
+  assert.equal(blue.board,null)
+  assert.equal(blue.total,Math.round((four.parts+four.assembly!)*100)/100)
+})
+
 test('工厂贴片另算开机、钢网、换料和焊点，没画板前写未知',()=>{
   const d={parts:[part('R1','C25804')]} as any
   assert.equal(estimate(d,'factory').assembly,null)

@@ -12,13 +12,14 @@ export const fine=(raw:RawBoard)=>raw.parts.some(p=>p.pads.length>32 && p.pads.s
 const narrow=(q:{w:number;h:number})=>Math.min(q.w,q.h)<14
 
 const step=5
-// 铺完铜还有地脚连不上时，自己在空处找一条路补上：沿 5 mil 的格子走，可以打孔换面，不动别的线。
-// 嘉立创的布线器也能补，但有时两分钟都不收工。找不到路就返回 undefined。
-export function mend(raw:RawBoard,rats:RawBoard['rats'],net:string,size:{width:number;height:number}):Ground|undefined {
+// 铺完铜还有脚连不上时，沿 5 mil 的格子走，可以打孔换面，不动别的线。
+// 嘉立创的布线器也能补，但有时两分钟都不收工。找不到路就返回 undefined。shy 是晶振下面这类不许走线的地方。
+export function mend(raw:RawBoard,rats:RawBoard['rats'],net:string,size:{width:number;height:number},shy:Zone[]=[]):Ground|undefined {
   // 先按平时的线宽和间距找，实在挤不过去再细一档，仍比板厂的最小值 4 mil 宽。
-  return trace(raw,rats,net,size,10,8) ?? (fine(raw)?trace(raw,rats,net,size,8,6.5):undefined)
+  return trace(raw,rats,net,size,shy,10,8) ?? (fine(raw)?trace(raw,rats,net,size,shy,8,6.5):undefined)
 }
-function trace(raw:RawBoard,rats:RawBoard['rats'],net:string,size:{width:number;height:number},width:number,room:number):Ground|undefined {
+type Zone=readonly [number,number,number,number]
+function trace(raw:RawBoard,rats:RawBoard['rats'],net:string,size:{width:number;height:number},shy:Zone[],width:number,room:number):Ground|undefined {
   const W=Math.ceil(size.width/step)+1,H=Math.ceil(size.height/step)+1,vias:Point[]=[],stubs:Stub[]=[]
   // 三张图：正面走线、背面走线、打孔，1 表示不行。
   const shut=[new Uint8Array(W*H),new Uint8Array(W*H),new Uint8Array(W*H)]
@@ -47,14 +48,18 @@ function trace(raw:RawBoard,rats:RawBoard['rats'],net:string,size:{width:number;
     if (v.net!==net) for (const k of [0,1]) disc(shut[k]!,v,r+half)
     disc(shut[2]!,v,r+via.d/2+holeGap)
   }
+  for (const z of shy) for (const k of [0,1,2]) paint(shut[k]!,z,p=>Math.hypot(Math.max(0,z[0]-p.x,p.x-z[2]),Math.max(0,z[1]-p.y,p.y-z[3])),k<2?width/2+1:via.d/2+1)
   for (const h of raw.holes) for (const k of [0,1,2]) disc(shut[k]!,h,h.d/2+holeGap+(k<2?width/2:via.d/2))
-  // 这一点在哪几面有地铜：通孔和过孔两面都有，贴片脚和走线只有自己那面。
+  // 通孔和过孔贯穿整个叠层，但补线只能从外层进出，不能切开内层平面。
   const sides=(p:Point)=>{
     const on=new Set<number>()
-    for (const a of raw.parts) for (const q of a.pads) if (q.net===net && toPad(p,q)<1) for (const k of q.hole!=null?[0,1]:[a.layer-1]) on.add(k)
-    for (const v of raw.vias) if (v.net===net && Math.hypot(v.x-p.x,v.y-p.y)<(v.d ?? via.d)/2) {on.add(0);on.add(1)}
-    for (const t of raw.tracks) if (t.net===net && toLine(p,t)<=t.width/2+1) on.add(t.layer-1)
-    return [...on].filter(k=>k<2)
+    if (raw.vias.some(v=>v.net===net && Math.hypot(v.x-p.x,v.y-p.y)<(v.d ?? via.d)/2)) return [0,1]
+    for (const a of raw.parts) for (const q of a.pads) if (q.net===net && toPad(p,q)<1) {
+      if (q.hole!=null) return [0,1]
+      on.add(a.layer)
+    }
+    for (const t of raw.tracks) if (t.net===net && toLine(p,t)<=t.width/2+1) on.add(t.layer)
+    return [1,2].filter(layer=>on.has(layer)).map(layer=>layer-1)
   }
   const cell=(p:Point)=>Math.round(-p.y/step)*W+Math.round(p.x/step),point=(c:number)=>({x:c%W*step,y:-Math.floor(c/W)*step})
   for (const r of rats) {
@@ -94,13 +99,13 @@ function trace(raw:RawBoard,rats:RawBoard['rats'],net:string,size:{width:number;
 const toPad=(p:Point,q:{x:number;y:number;w:number;h:number})=>
   Math.hypot(Math.max(0,Math.abs(p.x-q.x)-q.w/2),Math.max(0,Math.abs(p.y-q.y)-q.h/2))
 
-// 地不走长线，靠两面铺铜连。step 为 pins 时在每个贴片地脚旁打一个过孔，要在布线前做，免得被别的线围住；
+// 平面网络的贴片脚要在布线前打过孔，免得被别的线围住；
 // 为 stitch 时在布完线后的空地方补孔，把两面的地缝在一起。
 export function groundVias(raw:RawBoard,net:string,size:{width:number;height:number},step:'pins'|'stitch'):Ground {
   const vias:Point[]=[],stubs:Stub[]=[]
   const pads=raw.parts.flatMap(p=>p.pads.map(q=>({...q,layer:q.hole==null?p.layer:0})))
   const toBox=toPad
-  // 一小片圆形铜放在这里行不行。layer 为 0 表示穿过两面。
+  // layer 为 0 表示穿过所有层。
   function free(p:Point,r:number,layer:number,room=clear) {
     if (p.x-r<rim || p.y+r>-rim || size.width-p.x-r<rim || size.height+p.y-r<rim) return false
     return pads.every(q=>q.net===net || layer && q.layer && q.layer!==layer || toBox(p,q)>=r+room)
@@ -126,7 +131,7 @@ export function groundVias(raw:RawBoard,net:string,size:{width:number;height:num
       const edge=Math.min(c?q.w/2/Math.abs(c):Infinity,s?q.h/2/Math.abs(s):Infinity)
       options.push({x:Math.round(q.x+c*(edge+via.d/2+far)),y:Math.round(q.y+s*(edge+via.d/2+far))})
     }
-    // 旁边已经有地孔就共用，不重复打。
+    // 旁边已经有同网过孔就共用，不重复打。
     const shared=vias.filter(v=>toBox(v,q)<60).find(v=>reach(q,v,width,q.layer,room))
     const spot=shared ?? options.find(p=>drilled(p) && reach(q,p,width,q.layer,room))
     if (!spot) continue

@@ -1,4 +1,5 @@
 import type {Undo} from '../eda/adapter.ts'
+import {openCopyPage} from '../eda/scripts.ts'
 import {onPage,type Eda} from './library.ts'
 import {designSchema,type Design} from './model.ts'
 import {verify} from './verify.ts'
@@ -6,8 +7,11 @@ import {verify} from './verify.ts'
 // columns 是这一行里已经摆过的列，y 是列里下一个空位的上沿。
 type Cursor={columns:{x:number;w:number;y:number}[];x:number;top:number;height:number;block:string;left:number;right:number;bottom:number}
 type Batch={undo:Undo;cursor:Cursor}
-const edit=onPage+`
-const {parts,cursor,offset,wireCount}=__CLI__.args
+// 快照和多脚器件可能超过 Windows 命令行长度，随脚本走 stdin。
+const inline=(data:unknown)=>'JSON.parse('+JSON.stringify(JSON.stringify(data))+')'
+const edit=(batch:object[])=>onPage+`
+const parts=${inline(batch)}
+const {cursor,offset,wireCount}=__CLI__.args
 const before=await snapshot(pageId)
 if(before.parts.length!==offset||before.lines.length!==wireCount)
   throw Error(offset?'原理图已变化':'需要空白原理图')
@@ -124,6 +128,78 @@ return rows.flatMap(c=>Object.entries(c.pinInfoMap).map(([k,p])=>
   [c.props.Designator+'.'+(p.number??k),p.net??'']))
 `
 
+type Sheet={parts:Undo['removed'];lines:Undo['before']}
+const save=`
+if(!await eda.sch_Document.save()) throw Error('保存失败')
+return true`
+// 做完电路板后，嘉立创停在 PCB 那一页。要动原理图，先切回来。
+export const front=(eda:Eda)=>eda.run<string>(openCopyPage,{pcb:false},30000)
+// 留备份前先存盘，用户在嘉立创里改了还没保存的也要备进去。
+export async function keep(eda:Eda){
+  await front(eda)
+  await eda.run<true>(onPage+save,{projectId:eda.projectId,pageId:eda.pageId},60000)
+}
+
+export async function erase(eda:Eda,signal?:AbortSignal):Promise<void>{
+  const page={projectId:eda.projectId,pageId:eda.pageId}
+  async function run<T>(code:string){
+    const result=await eda.run<T>(onPage+code,page,150000)
+    if(result==null) throw Error('工程已关闭')
+    return result
+  }
+  signal?.throwIfAborted()
+  const before=await run<Sheet>('return await snapshot(pageId)')
+  signal?.throwIfAborted()
+  try{
+    for(const key of ['lines','parts'] as const){
+      const rows=before[key]
+      for(let i=0;i<rows.length;i+=64){
+        const batch=rows.slice(i,i+64)
+        await run(`
+const batch=${inline(batch)},now=(await snapshot(pageId)).${key}
+if(!batch.every(p=>now.some(q=>q.id===p.id&&same(p,q)))) throw Error('原理图已变化')
+await remove(${key==='lines'?'wires':'components'},batch.map(p=>p.id))
+return true`)
+        signal?.throwIfAborted()
+      }
+    }
+    await run(`
+const back=await snapshot(pageId)
+if(back.parts.length||back.lines.length) throw Error('原理图未清空')
+${save}`)
+    signal?.throwIfAborted()
+  }catch(error){
+    // 删除可能只完成了一部分。先补元件再补导线，按画图时的批量限制恢复。
+    try{
+      const now=await run<Sheet>('return await snapshot(pageId)')
+      const removed=before.parts.filter(p=>!now.parts.some(q=>q.id===p.id))
+      const lines=before.lines.filter(w=>!now.lines.some(q=>q.id===w.id))
+      const failures=[]
+      while(removed.length||lines.length){
+        const batch=removed.splice(0,6)
+        const item={...page,added:[],after:[],removed:batch,before:batch.length?[]:lines.splice(0,48)}
+        try{await run(`await restore(${inline(item)},await snapshot(pageId))
+return true`)}catch(e){failures.push(String(e))}
+      }
+      if(failures.length) throw Error(failures.join('、'))
+      await run(`
+const before=${inline(before)},back=await snapshot(pageId)
+function matches(a,b){
+  if(a.length!==b.length) return false
+  for(const p of a){
+    const i=b.findIndex(q=>same(p,q))
+    if(i<0) return false
+    b.splice(i,1)
+  }
+  return true
+}
+if(!matches(before.parts,back.parts)||!matches(before.lines,back.lines)) throw Error('画布与原图不一致')
+${save}`)
+    }catch(e){throw Error(String(error)+'；恢复不完整 '+String(e))}
+    throw error
+  }
+}
+
 export async function draw(design:Design,eda:Eda,signal?:AbortSignal,onBatch?:(refs:string[])=>void,tight=false):Promise<Undo[]> {
   const d=designSchema.parse(design)
   const {problems}=verify(d)
@@ -147,7 +223,7 @@ export async function draw(design:Design,eda:Eda,signal?:AbortSignal,onBatch?:(r
       const batch=parts.slice(offset,i)
       onBatch?.(batch.map(p=>p.designator))
       signal?.throwIfAborted()
-      const result:Batch=await eda.run(edit,{...page,parts:batch,cursor,offset,dense:tight || parts.length>24,wide:parts.some(p=>p.pins.length>60),
+      const result:Batch=await eda.run(edit(batch),{...page,cursor,offset,dense:tight || parts.length>24,wide:parts.some(p=>p.pins.length>60),
         wireCount:items.reduce((n,item)=>n+item.after.length,0)},150000)
       items.push(result.undo)
       cursor=result.cursor
@@ -166,9 +242,8 @@ export async function draw(design:Design,eda:Eda,signal?:AbortSignal,onBatch?:(r
   }catch(error){
     const failures=[]
     for(const item of items.reverse()){
-      // 大批导线的撤销快照可能超过 Windows 命令行长度，随脚本走 stdin。
       const code=onPage+`
-const item=JSON.parse(${JSON.stringify(JSON.stringify(item))})
+const item=${inline(item)}
 await restore(item,await snapshot(pageId))
 const back=await snapshot(pageId)
 if(item.added.some(p=>back.parts.some(x=>x.id===p.id))||item.after.some(w=>back.lines.some(x=>x.id===w.id)))
@@ -177,7 +252,7 @@ return true`
       try{await eda.run(code,page,150000)}catch(e){failures.push(String(e))}
     }
     // getNetlist 会存盘，失败时也要把撤销结果写回。
-    if(reading) try{await eda.run(onPage+'if(!await eda.sch_Document.save()) throw Error("保存失败");return true',page,150000)}
+    if(reading) try{await eda.run(onPage+save,page,150000)}
     catch(e){failures.push(String(e))}
     if(failures.length) throw Error(String(error)+'；清理异常 '+failures.join('、'))
     // 元件不多但有大芯片时，宽松的排法也可能放不下，清干净后挤紧一点重画一次。

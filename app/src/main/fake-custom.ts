@@ -74,6 +74,8 @@ export function fakeCustom(env: NodeJS.ProcessEnv): {
   ports: Ports
   engine: Engine
   moved: () => RawBoard | undefined
+  names: string[]
+  kept: string[]
 } {
   let raw: RawBoard = empty()
   let design = sample('自动路灯')
@@ -101,6 +103,8 @@ export function fakeCustom(env: NodeJS.ProcessEnv): {
       return pads.slice(1).map((q, i) => ({ net: name, x1: pads[i].x, y1: pads[i].y, x2: q.x, y2: q.y }))
     })
   }
+  const names: string[] = []
+  const kept: string[] = []
   const pcb: Execute = async (_, op, _before, signal) => {
     await delay(Number(env.XINDONG_FAKE_PCB_MS ?? 150))
     signal?.throwIfAborted()
@@ -131,13 +135,19 @@ export function fakeCustom(env: NodeJS.ProcessEnv): {
     }
     if (op.kind === 'place') for (const m of op.moves) place(m.id, m.x, m.y, m.rotation, m.label)
     if (op.kind === 'undo') raw = structuredClone(op.target)
+    if (op.kind === 'clear') raw = empty()
+    if (op.kind === 'layers' && op.count > 2) raw.layers = op.count
     if (op.kind === 'route') {
       if (env.XINDONG_FAKE_PCB_ROUTE_FAIL === '1') return { raw }
       raw.tracks = links().map((t, i) => ({ ...t, id: `t${i}`, layer: 1, width: 15 }))
       raw.rats = []
     }
     if (op.kind === 'pour')
-      raw.pours = ([1, 2] as const).map((layer) => ({ id: `p${layer}`, net: 'GND', layer }))
+      raw.pours = (raw.layers ? [1, 15, 16, 2] : [1, 2]).map((layer) => ({
+        id: `p${layer}`,
+        net: layer === 16 ? 'VCC' : 'GND',
+        layer,
+      }))
     if (op.kind === 'print') {
       const { texts, stamps } = op.print
       const made = [...texts, ...stamps].map(() => `s${++serial}`)
@@ -184,10 +194,9 @@ export function fakeCustom(env: NodeJS.ProcessEnv): {
   // XINDONG_FAKE_STUCK 让选料停下来一次，XINDONG_FAKE_CONFIRM 留一处要用户看的地方。
   const make = async (
     text: string,
-    { signal, onEvent }: Parameters<typeof designBoard>[1],
+    { signal, onEvent, eda }: Parameters<typeof designBoard>[1],
     answer?: string,
   ): ReturnType<typeof designBoard> => {
-    raw = empty()
     design = sample(text, env.XINDONG_FAKE_CHANGE)
     if (answer) design.changes = ['U1 换成同样引脚的 LM393，原来那只商城没有。']
     if (env.XINDONG_FAKE_CONFIRM === '1')
@@ -223,26 +232,36 @@ export function fakeCustom(env: NodeJS.ProcessEnv): {
     onEvent?.({ stage: 'plan', message: '理解需求并拟定低压方案', refs: [] })
     await wait(signal)
     onEvent?.({ stage: 'search', message: '在嘉立创器件库里找元件', refs, plan })
+    const notes: string[] = []
+    const resume = {
+      picks: [],
+      tried: [['U1', ['LM393X']]],
+      problems: [],
+      doubts: [],
+      notes,
+      answers: notes,
+    }
+    const halted = {
+      ok: false as const,
+      problems: [],
+      doubts: [],
+      design: undefined,
+      resume: resume as never,
+    }
+    try {
+      if (typeof eda === 'function') await eda(title)
+    } catch (e) {
+      return {
+        ...halted,
+        reason: signal?.aborted ? 'aborted' : 'error',
+        message: (e as Error).message,
+        stuck: [],
+      }
+    }
     await wait(signal)
     if (env.XINDONG_FAKE_STUCK === '1' && !answer) {
-      const notes: string[] = []
-      return {
-        ok: false,
-        reason: 'selection',
-        message: '没有选到 U1',
-        problems: [],
-        doubts: [],
-        design: undefined,
-        stuck: [{ ref: 'U1', role: '比较光线强弱' }],
-        resume: {
-          picks: [],
-          tried: [['U1', ['LM393X']]],
-          problems: [],
-          doubts: [],
-          notes,
-          answers: notes,
-        } as never,
-      }
+      const stuck = [{ ref: 'U1', role: '比较光线强弱' }]
+      return { ...halted, reason: 'selection', message: '没有选到 U1', stuck }
     }
     for (const { refs } of design.blocks) {
       onEvent?.({ stage: 'pins', message: '核对器件真实引脚', refs })
@@ -257,7 +276,16 @@ export function fakeCustom(env: NodeJS.ProcessEnv): {
     }
     return { ok: true, design, problems: [], doubts: [], diff: undefined, undo: [] }
   }
+  function link(projectId: string) {
+    const run = async () => {
+      throw Error('模拟环境不执行脚本')
+    }
+    return { projectId, path: 'fake', pcb, eda: { projectId, pageId: 'P1', run } }
+  }
   return {
+    // 新建过的工程名，和留过备份的工程名。
+    names,
+    kept,
     ports: {
       provider: () => async () => ({
         ok: true,
@@ -266,18 +294,21 @@ export function fakeCustom(env: NodeJS.ProcessEnv): {
           emotion: 'happy',
           refs: ['R1', 'LDR1'],
           change: env.XINDONG_FAKE_CHANGE || null,
+          board: JSON.parse(env.XINDONG_FAKE_BOARD || 'null'),
         },
       }),
-      create: async () => {
+      create: async (name) => {
         if (env.XINDONG_FAKE_OPEN_FAIL === '1') {
           env.XINDONG_FAKE_OPEN_FAIL = ''
           throw Error('嘉立创一直没把新工程打开。')
         }
-        const projectId = `custom-${++serial}`
-        const run = async () => {
-          throw Error('模拟环境不执行脚本')
-        }
-        return { projectId, path: 'fake', pcb, eda: { projectId, pageId: 'P1', run } }
+        raw = empty()
+        names.push(name)
+        return link(`custom-${++serial}`)
+      },
+      reopen: async ({ projectId }) => (env.XINDONG_FAKE_GONE === '1' ? null : link(projectId)),
+      backup: async () => {
+        kept.push(names.at(-1) ?? '')
       },
       current: () => null,
       async open(url) {
@@ -296,12 +327,11 @@ export function fakeCustom(env: NodeJS.ProcessEnv): {
     },
     engine: {
       designBoard: make,
-      proceed: (_, text, answer, options) => make(text, options, answer || '接着做'),
+      proceed: (_, text, answer, options) => make(text, options, answer),
       learn: () => [],
       revise: (from, text, options) => make(`${from.request}\n${text}`, options),
       async exchange(from, ref, lcsc, { signal }) {
         await wait(signal)
-        raw = empty()
         design = structuredClone(from)
         const part = design.parts.find((p) => p.ref === ref)
         const to = known.get(lcsc)
@@ -318,6 +348,9 @@ export function fakeCustom(env: NodeJS.ProcessEnv): {
         }
       },
       draw: async () => [],
+      erase: async () => {},
+      front: async () => 'P1',
+      keep: async () => {},
       makeBoard: (d, id, execute, options) =>
         makeBoard(d, id, execute, { ...options, pause: Number(env.XINDONG_FAKE_PAUSE_MS ?? 200) }),
       tell: async (d) =>

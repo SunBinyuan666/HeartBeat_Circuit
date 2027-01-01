@@ -138,7 +138,9 @@ export function inOrder(tracks: Track[]) {
   return done
 }
 
-export type Layer = 'both' | 'top' | 'bottom'
+export type Layer = 'both' | 'top' | 'bottom' | 'ground' | 'power'
+// 每种看法显示哪几层铜，后画的在上面。15 和 16 是四层板中间的两层。
+const shows: Record<Layer, number[]> = { both: [2, 1], top: [1], bottom: [2], ground: [15], power: [16] }
 const drawTime = 1300
 export function PcbBoard({
   board,
@@ -184,7 +186,8 @@ export function PcbBoard({
   const spots = labels(board)
   const order = inOrder(board.tracks)
   const delay = (i: number) => (routed ? 0 : (i / Math.max(1, order.length)) * drawTime)
-  const sides = ([2, 1] as const).filter((n) => layer === 'both' || (layer === 'top') === (n === 1))
+  const sides = shows[layer]
+  const copper = (n: number) => board.pours.find((p) => p.layer === n)?.net ?? 'GND'
   const dim = (on: boolean) => (active.length && !on ? ' dim' : '')
   const pads = board.parts.flatMap((p) => p.pads)
   const chosen = board.parts.filter((p) => active.includes(p.ref)).map((p) => p.box)
@@ -217,7 +220,7 @@ export function PcbBoard({
                 >
                   <rect x="0.5" y="0.5" width={board.width - 1} height={board.height - 1} fill="#fff" />
                   {board.tracks
-                    .filter((t) => t.layer === n && t.net !== 'GND')
+                    .filter((t) => t.layer === n && t.net !== copper(n))
                     .map((t) => (
                       <path
                         key={idOf(t)}
@@ -228,7 +231,7 @@ export function PcbBoard({
                       />
                     ))}
                   {pads
-                    .filter((q) => q.net !== 'GND' && (n === 1 || q.hole))
+                    .filter((q) => q.net !== copper(n) && (n === 1 || q.hole))
                     .map((q) => (
                       <rect
                         key={`${q.x},${q.y}`}
@@ -240,7 +243,7 @@ export function PcbBoard({
                       />
                     ))}
                   {board.vias
-                    .filter((v) => v.net !== 'GND')
+                    .filter((v) => v.net !== copper(n))
                     .map((v) => (
                       <circle key={`${v.x},${v.y}`} cx={v.x} cy={v.y} r="0.5" />
                     ))}
@@ -313,9 +316,10 @@ export function PcbBoard({
             locate={locate}
           />
         ))}
-        {print?.view && (layer === 'both' || (layer === 'top') === (print.view.side === 'front')) && (
-          <Prints view={print.view} draft={print.draft} />
-        )}
+        {print?.view &&
+          (layer === 'both' || layer === (print.view.side === 'front' ? 'top' : 'bottom')) && (
+            <Prints view={print.view} draft={print.draft} />
+          )}
       </g>
     </svg>
   )
@@ -592,19 +596,38 @@ export function PcbTrack({ pcb, pulse }: { pcb: PcbState; pulse?: PcbStep }) {
   )
 }
 
-export function Layers({ layer, set }: { layer: Layer; set: (layer: Layer) => void }) {
-  const names = { both: '两面', top: '正面', bottom: '背面' } as const
+export function Layers({
+  layer,
+  set,
+  count = 2,
+}: {
+  layer: Layer
+  set: (layer: Layer) => void
+  count?: number
+}) {
+  const names = {
+    both: '两面',
+    top: '正面',
+    ...(count > 2 && { ground: '地层', power: '电源层' }),
+    bottom: '背面',
+  }
   return (
     <fieldset className="ways" aria-label="看哪一面">
-      {(Object.keys(names) as Layer[]).map((key) => (
+      {(Object.entries(names) as [Layer, string][]).map(([key, name]) => (
         <button
           key={key}
           type="button"
           aria-pressed={layer === key}
-          title={key === 'bottom' ? '从正面透过板子看背面' : undefined}
+          title={
+            {
+              bottom: '从正面透过板子看背面',
+              ground: '夹在中间的整层地铜',
+              power: '夹在中间的整层电源铜',
+            }[key as string]
+          }
           onClick={() => set(key)}
         >
-          {names[key]}
+          {name}
         </button>
       ))}
     </fieldset>

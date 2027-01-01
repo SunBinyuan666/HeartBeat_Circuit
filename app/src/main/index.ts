@@ -17,7 +17,12 @@ import { known, tune } from '../../../backend/src/ai/models.ts'
 import { createProvider, type Vendor } from '../../../backend/src/ai/provider.ts'
 import { codexModels } from '../../../backend/src/ai/providers/codex.ts'
 import { classifyDrc, EdaAdapter } from '../../../backend/src/eda/adapter.ts'
-import { createPractice, openPractice } from '../../../backend/src/eda/practice.ts'
+import {
+  backup,
+  createPractice,
+  openPractice,
+  reopenPractice,
+} from '../../../backend/src/eda/practice.ts'
 import { invoke } from '../../../backend/src/eda/session.ts'
 import { lesson } from '../../../backend/src/lesson/content.ts'
 import { edaLocator } from '../../../backend/src/locate.ts'
@@ -62,11 +67,11 @@ function start() {
   const practicePaths = new Map<string, string>()
   const board = fake ? fakeEda() : undefined
   const store = storage(app.getPath('userData'))
-  async function newPractice(signal: AbortSignal) {
+  async function newPractice(name: string, signal: AbortSignal) {
     const parent =
       (!app.isPackaged && process.env.XINDONG_PRACTICE_DIR) || join(app.getPath('documents'), '芯动回路')
-    const path = await createPractice(parent)
-    console.info(`已新建练习工程 · ${basename(path, '.eprj3')}`)
+    const path = await createPractice(parent, name)
+    console.info(`已新建工程 · ${basename(path, '.eprj3')}`)
     signal.throwIfAborted()
     const opened = await openPractice(path)
     practicePaths.set(opened.projectId, path)
@@ -95,7 +100,7 @@ function start() {
           return adapter.runDrc()
         },
         {
-          practice: async (signal) => (await newPractice(signal)).opened,
+          practice: async (signal) => (await newPractice('第一课点灯板', signal)).opened,
           pcb: {
             async execute(id, op, before, signal) {
               if (!adapter.pcb) throw Error('嘉立创未连接')
@@ -133,24 +138,37 @@ function start() {
   // 换了型号后，正在画的那块板还在用旧的一路，等它空下来再关。
   let retired: Client[] = []
   const model = board && fakeCustom(process.env)
+  function link(
+    { projectId, pageId, sessionId }: Awaited<ReturnType<typeof openPractice>>,
+    path: string,
+  ) {
+    return {
+      projectId,
+      path,
+      pcb: new EdaAdapter(sessionId).pcb,
+      eda: {
+        projectId,
+        pageId,
+        run: <T>(code: string, args: object, timeoutMs: number) =>
+          invoke<T>(sessionId, code, args, timeoutMs),
+      },
+    }
+  }
   const custom = customBoard(
     customStorage(app.getPath('userData'), app.getVersion()),
     model?.ports ?? {
       provider: client,
-      async create(signal) {
-        const { opened, path } = await newPractice(signal)
-        const { projectId, pageId, sessionId } = opened
-        return {
-          projectId,
-          path,
-          pcb: new EdaAdapter(sessionId).pcb,
-          eda: {
-            projectId,
-            pageId,
-            run: (code, args, timeoutMs) => invoke(sessionId, code, args, timeoutMs),
-          },
-        }
+      async create(name, signal) {
+        const { opened, path } = await newPractice(name, signal)
+        return link(opened, path)
       },
+      async reopen({ path }) {
+        const opened = path && (await reopenPractice(path))
+        if (!opened) return null
+        practicePaths.set(opened.projectId, path)
+        return link(opened, path)
+      },
+      backup,
       current() {
         const { status } = state
         return status.kind === 'connected' && status.projectId && adapter.pcb

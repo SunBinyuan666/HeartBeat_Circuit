@@ -179,9 +179,9 @@ test('一根线都没写当场退回重写，不算电路有错，也不进修�
 
 test('规则说清无线用现成模块能做，自己画射频不做',async()=>{
   const {rules}=await import('../src/design/prompts.ts')
-  assert.match(rules,/蓝牙[^\n]*支持/)
-  assert.match(rules,/自己画天线或射频电路[^\n]*不支持/)
-  assert.match(rules,/不要做成两条排母/)
+  assert.match(rules(60),/蓝牙[^\n]*支持/)
+  assert.match(rules(60),/自己画天线或射频电路[^\n]*不支持/)
+  assert.match(rules(60),/不要做成两条排母/)
 })
 
 test('嘉立创刚启动、元件库没准备好时等一会儿再查，别的错照样报',async()=>{

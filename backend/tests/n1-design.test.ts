@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {z} from 'zod'
-import {designBoard,revise,type Event} from '../src/design/agent.ts'
+import {designBoard,proceed,revise,type Event} from '../src/design/agent.ts'
+import {normalize,readDevice,search} from '../src/design/library.ts'
+import {designSchema,most,sizes} from '../src/design/model.ts'
 import {verify} from '../src/design/verify.ts'
-import {draw} from '../src/design/draw.ts'
+import {draw,erase,keep} from '../src/design/draw.ts'
 import {planSchema,repairSchema,selectSchema,wiringSchema} from '../src/design/prompts.ts'
 import {fake,plan,wiring} from './n1-fake.ts'
 
@@ -13,6 +15,138 @@ async function lamp(){
   assert.ok(result.ok,JSON.stringify(result).slice(0,500))
   return result.design
 }
+
+test('方案通过才按主题创建一次工程，续做从读脚恢复也只打开一次',async()=>{
+  const title='光敏自动路灯'
+  const f=fake('',s=>s===planSchema?{...plan,title}:undefined)
+  const opened:string[]=[]
+  const eda=async(name:string)=>{
+    assert.equal(f.requests.filter(r=>r.schema===planSchema).length,1)
+    if(!opened.length) assert.equal(f.words.length,0)
+    opened.push(name)
+    return f.eda
+  }
+  const controller=new AbortController()
+  const r=await designBoard(text,{...f,eda,signal:controller.signal,onEvent:e=>{
+    if(e.stage==='review') controller.abort()
+  }})
+  assert.ok(!r.ok&&r.reason==='aborted'&&r.resume)
+  assert.deepEqual(opened,[title])
+  const count=f.requests.length
+  const next=await proceed(r.resume,text,'',{...f,eda})
+  assert.ok(next.ok)
+  assert.equal(f.requests.length,count)
+  assert.deepEqual(opened,[title,title])
+  assert.match(f.requests[0]!.system,/title.*4 到 16.*光敏自动路灯.*件数/)
+  assert.ok(!f.requests.some(r=>r.system.includes('只做原理图')))
+})
+
+test('取消、AI 失败、不支持、续做时超限都不建工程',async()=>{
+  let calls=0
+  const f=fake(),eda=async()=>{calls++;return f.eda}
+  for(const stage of ['plan','search']){
+    const c=new AbortController()
+    const r=await designBoard(text,{...f,eda,signal:c.signal,onEvent:e=>{
+      if(e.stage===stage&&(stage==='search'||e.plan)) c.abort()
+    }})
+    assert.ok(!r.ok&&r.reason==='aborted')
+  }
+  const bad=await designBoard(text,{eda,provider:async()=>({ok:false,reason:'network'})})
+  assert.ok(!bad.ok&&bad.reason==='network')
+  const denied=await designBoard(text,{...fake('',()=>({...plan,unsupported:'超出范围'})),eda})
+  assert.ok(!denied.ok&&denied.reason==='unsupported')
+  const limit=await designBoard(text,{...fake('',()=>({...plan,parts:[],unsupported:'元件超限'})),eda})
+  assert.ok(!limit.ok&&limit.reason==='unsupported')
+  assert.match(limit.message,/上限 60 件.*开始页/)
+  for(const max of sizes){
+    const tooMany={...plan,parts:Array(max+1).fill(plan.parts[0])}
+    const opts={...fake('',()=>tooMany),eda,prefs:{make:'hand',size:'0805',max} as const}
+    const r=await designBoard(text,opts)
+    assert.ok(!r.ok&&r.reason==='unsupported')
+    assert.ok(r.message.includes(String(max)))
+    assert.equal(r.message.includes('开始页'),max<most)
+    const resume={plan:tooMany,picks:[],tried:[],problems:[],doubts:[],notes:[],answers:[]}
+    const next=await proceed(resume,text,'',opts)
+    assert.ok(!next.ok&&next.reason==='unsupported')
+  }
+  assert.equal(calls,0)
+})
+
+test('100 件搜词和候选分批不漏位号，画完可沿用工程，调低上限后仍能改原板',async()=>{
+  const r=plan.parts.find(p=>p.ref==='R1')!
+  const parts=Array.from({length:100},(_,i)=>({...r,ref:'R'+(i+1),searches:[r.spec,'未命中'+i]}))
+  const blocks=[{...plan.blocks[0]!,refs:parts.map(p=>p.ref)}]
+  const nets=wiring.nets.slice(0,2).map((n,i)=>({...n,pins:parts.map(p=>p.ref+'.'+(i+1))}))
+  const w={...wiring,nets,nc:[],layout:{edge:[],near:[],apart:[],rows:[]}}
+  const f=fake('',s=>s===planSchema?{...plan,parts,blocks}:s===wiringSchema?w:undefined)
+  const search=f.api.lib_Device.search
+  f.api.lib_Device.search=key=>search(key).map(hit=>({...hit,description:'长描述'.repeat(100)}))
+  const prefs={make:'hand',size:'0805',max:100} as const
+  const result=await designBoard(text,{...f,prefs})
+  assert.ok(result.ok,!result.ok?result.message:'')
+  assert.equal(f.words.length,101)
+  const batches=f.requests.filter(q=>q.schema===selectSchema).map(q=>JSON.parse(q.user).candidates)
+  assert.ok(batches.length>1)
+  assert.deepEqual(batches.flatMap(b=>Object.keys(b)),blocks[0]!.refs)
+  assert.ok(f.requests.every(q=>q.system.includes('超过100件')))
+  const d=result.design
+  assert.equal(d.parts.length,100)
+  assert.equal(designSchema.safeParse({...d,parts:[...d.parts,{...d.parts[0],ref:'R101'}]}).success,false)
+  assert.equal(f.parts.size,100)
+  assert.equal(f.wires.size,200)
+  const edited=fake('',s=>s===planSchema?{...plan,blocks,parts:[]}:s===wiringSchema?{...w,nets:[]}:undefined)
+  const revision=await revise(d,'沿用原电路，重布线',{...edited,prefs:{...prefs,max:40}})
+  assert.ok(revision.ok)
+  assert.ok(edited.requests.every(q=>q.system.includes('超过100件')))
+  const run=f.eda.run,saves=f.saved
+  // 从 PCB 那页切回原理图再存。
+  await keep(f.eda)
+  assert.deepEqual(f.opened,['page'])
+  assert.equal(f.saved,saves+1)
+  let deletes=0
+  const remove=f.api.sch_PrimitiveWire.delete
+  f.api.sch_PrimitiveWire.delete=ids=>{deletes++;return remove(ids)}
+  f.eda.run=(code,args,ms)=>{
+    assert.deepEqual(args,{projectId:'project',pageId:'page'})
+    return run(code,args,ms)
+  }
+  await erase(f.eda)
+  assert.ok(deletes>1)
+  assert.equal(f.parts.size+f.wires.size,0)
+  assert.equal(f.saved,saves+2)
+  f.eda.run=run
+  await draw(d,f.eda)
+  assert.equal(f.parts.size,100)
+})
+
+test('清空保留图框，删除中断、图元残留、取消或存盘失败时恢复并存盘',async()=>{
+  const d=await lamp()
+  for(const mode of ['ok','partial','left','abort','save']){
+    const f=fake('sheet'),controller=new AbortController()
+    await draw(d,f.eda)
+    const state=()=>structuredClone({parts:[...f.parts.values()].sort((a,b)=>a.ref.localeCompare(b.ref)),wires:[...f.wires.values()]})
+    const before=state()
+    const {sch_PrimitiveComponent:components,sch_Document:doc}=f.api
+    const remove=components.delete,save=doc.save
+    components.delete=ids=>{
+      assert.ok(!ids.includes('sheet'))
+      if(mode==='partial'){remove(ids.slice(0,3));return false}
+      if(mode==='left') return remove(ids.slice(1))
+      if(mode==='abort') controller.abort()
+      return remove(ids)
+    }
+    if(mode==='save') doc.save=()=>{doc.save=save;return 0}
+    if(mode==='ok'){
+      await erase(f.eda)
+      assert.deepEqual(state(),{parts:[],wires:[]})
+      assert.equal(components.getAll()[0]!.getState_PrimitiveId(),'sheet')
+    }else{
+      await assert.rejects(erase(f.eda,controller.signal),/删除图元失败|未清空|AbortError|保存失败/)
+      assert.deepEqual(state(),before,mode)
+    }
+    assert.equal(f.saved,1)
+  }
+})
 
 test('路灯分区串行放置，按移动后的真实坐标连线并逐脚回读',async()=>{
   const f=fake('cold'),events:Event[]=[]
@@ -100,6 +234,12 @@ test('库几何缺失时临时放置读脚，清理后才能开始画图',async(
   const r=await designBoard(text,f)
   assert.ok(r.ok,JSON.stringify(r).slice(0,300))
   assert.equal(f.parts.size,17)
+  // 改板子时页面上已经有图，放到空处读完再拿走，原来的图不动。
+  const before=structuredClone([[...f.parts],[...f.wires]])
+  const {device}=r.design.parts[0]!
+  const found=(await search(f.eda,[device.name])).get(normalize(device.name))![0]!
+  assert.deepEqual((await readDevice(f.eda,found)).pins.length,device.pins.length)
+  assert.deepEqual([[...f.parts],[...f.wires]],before)
 })
 
 test('搜不到时保留已选项、提供历史并换词，也能调整方案',async()=>{
@@ -209,14 +349,14 @@ test('画原理图前先把整张图纸放进视野',async()=>{
 test('AI 拒绝越界意图，程序再次核对电压和数量',async()=>{
   for(const reason of ['市电220V','锂电池充电','射频高速','数量','电压']){
     const f=fake('',s=>{
-      if(s===planSchema&&reason==='数量') return {...plan,parts:Array(41).fill(plan.parts[0])}
+      if(s===planSchema&&reason==='数量') return {...plan,parts:Array(61).fill(plan.parts[0])}
       if(reason==='电压') return s===wiringSchema?{...wiring,nets:[{...wiring.nets[0],voltage:25}]}:undefined
       return {...plan,unsupported:reason}
     })
     const r=await designBoard(reason,f)
     assert.ok(!r.ok)
     assert.equal(r.reason,'unsupported')
-    assert.match(r.message,/5V/)
+    assert.match(r.message,reason==='数量'?/上限 60 件.*开始页/:/5V/)
     assert.equal(f.parts.size,0)
   }
 })

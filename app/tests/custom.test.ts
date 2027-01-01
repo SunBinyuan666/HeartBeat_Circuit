@@ -83,18 +83,22 @@ test('重开后回到上次的板，没打开工程时不能检查', async () =>
   expect(again.snapshot().message).toContain('打开这块板的工程')
 }, 20000)
 
-test('说清楚就地改：另建工程，旧板原样留着', async () => {
+test('说清楚就地改：还在原来的工程里，先留备份，能换回上一版', async () => {
   const change = '改成 12V 供电'
-  const { board, store, until } = setup({ XINDONG_FAKE_CHANGE: change })
+  const { board, store, until, fake } = setup({ XINDONG_FAKE_CHANGE: change })
   board.act({ type: 'start', text })
   await until((s) => s.status === 'done')
   const old = store.load()?.projectId
   board.act({ type: 'say', text: change })
   await until((s) => s.status === 'running')
   await until((s) => s.status === 'done')
-  expect(store.load()?.projectId).not.toBe(old)
+  expect(store.load()?.projectId).toBe(old)
+  expect(fake.names).toHaveLength(1)
+  expect(fake.kept).toHaveLength(1)
   expect(board.snapshot().chat[0]).toMatchObject({ said: change, status: 'done' })
   expect(board.snapshot().changes).toBeTruthy()
+  expect(board.snapshot().back).toBe(true)
+  expect(board.snapshot().plan?.assumptions).toContain(change)
 }, 30000)
 
 test('开工前的选择交给引擎，成本跟着算；换谁来焊立刻重算，重开还在', async () => {
@@ -111,20 +115,20 @@ test('开工前的选择交给引擎，成本跟着算；换谁来焊立刻重�
       },
     },
   )
-  expect(board.snapshot().prefs).toEqual({ make: 'hand', size: '0805' })
-  board.act({ type: 'start', text, prefs: { make: 'factory', size: '0603' } })
+  expect(board.snapshot().prefs).toEqual({ make: 'hand', size: '0805', max: 60 })
+  board.act({ type: 'start', text, prefs: { make: 'factory', size: '0603', max: 100 } })
   await until((s) => s.cost !== null)
   expect(board.snapshot().cost?.assembly).toBeNull()
   await until((s) => s.status !== 'running')
-  expect(given).toEqual([{ make: 'factory', size: '0603' }])
+  expect(given).toEqual([{ make: 'factory', size: '0603', max: 100 }])
   board.act({ type: 'make', make: 'hand' })
   expect(board.snapshot().cost).toMatchObject({ make: 'hand', assembly: 0 })
-  expect(store.load()?.prefs).toEqual({ make: 'hand', size: '0603' })
+  expect(store.load()?.prefs).toEqual({ make: 'hand', size: '0603', max: 100 })
   board.act({ type: 'make', make: '乱写' as 'hand' })
   expect(board.snapshot().prefs.make).toBe('hand')
 }, 20000)
 
-test('换元件只换点到的那个，另建工程；表外的型号不收', async () => {
+test('换元件只换点到的那个，不另建工程；表外的型号不收', async () => {
   const { board, store, until } = setup()
   board.act({ type: 'start', text })
   await until((s) => s.status === 'done')
@@ -141,7 +145,7 @@ test('换元件只换点到的那个，另建工程；表外的型号不收', as
   expect(s.plan?.parts.find((p) => p.ref === 'J1')?.lcsc).toBe(to)
   expect(s.changes).toMatch(/^换料 J1（[^、]*）$/)
   expect(s.checked).toBe(true)
-  expect(store.load()?.projectId).not.toBe(old)
+  expect(store.load()?.projectId).toBe(old)
 }, 30000)
 
 test('脚位对不上时请 AI 重新接线', async () => {
@@ -231,8 +235,8 @@ test('印上去后规则没过就擦掉，板子回到原样', async () => {
   const { board, until, store, ports } = setup()
   const { create } = ports
   let strings = 0
-  ports.create = async (signal) => {
-    const made = await create(signal)
+  ports.create = async (name, signal) => {
+    const made = await create(name, signal)
     return {
       ...made,
       async pcb(...args) {
@@ -258,10 +262,12 @@ test('印上去后规则没过就擦掉，板子回到原样', async () => {
 
 test('改板子后重新印字半路出错，不能说检查通过', async () => {
   const { board, until, ports } = setup()
-  const { create } = ports
+  const { create, reopen } = ports
   let broken = false
-  ports.create = async (signal) => {
-    const made = await create(signal)
+  ports.create = async (name, signal) => watch(await create(name, signal))
+  ports.reopen = async (home, signal) => watch((await reopen(home, signal)) as Made)
+  type Made = Awaited<ReturnType<typeof create>>
+  function watch(made: Made): Made {
     return {
       ...made,
       async pcb(...args) {
@@ -400,9 +406,9 @@ test('缺元件时停下来问，选了做法从原处接着做，还用原来�
   let made = 0
   const create = ports.create
   let project = ''
-  ports.create = async (signal) => {
+  ports.create = async (name, signal) => {
     made++
-    const m = await create(signal)
+    const m = await create(name, signal)
     project = m.projectId
     return m
   }
@@ -570,3 +576,103 @@ test('坏参数和太长的需求不理会', () => {
   expect(board.busy()).toBe(false)
   expect(board.snapshot().status).toBe('idle')
 })
+
+test('工程按板子主题取名，自己起的名字优先；从头重做还用那个工程', async () => {
+  const { board, store, until, fake } = setup()
+  board.act({ type: 'start', text })
+  await until((s) => s.status === 'done')
+  expect(fake.names).toEqual(['光敏自动路灯'])
+  board.act({ type: 'retry' })
+  await until((s) => s.status === 'done')
+  expect(fake.names).toHaveLength(1)
+  board.act({ type: 'start', text, name: '  校门口的灯 ' })
+  await until((s) => s.status === 'done')
+  expect(fake.names).toEqual(['光敏自动路灯', '校门口的灯'])
+  expect(store.load()?.projectId).toBe('custom-2')
+}, 30000)
+
+// 备份要在清空之前，原理图要先切回那一页再擦，次序错了会丢掉上一版或擦到一半停下。
+test('就地重画的次序：存盘、备份、清电路板、切回原理图、擦掉、再画', async () => {
+  const steps: string[] = []
+  const log =
+    <T>(name: string, value: T) =>
+    async () => {
+      steps.push(name)
+      return value
+    }
+  const { board, until } = setup(
+    { XINDONG_FAKE_CHANGE: '加一盏灯' },
+    {
+      engine: {
+        front: log('切回', 'P1'),
+        keep: log('存盘', undefined),
+        erase: log('擦掉', undefined),
+        draw: log('画', []),
+      },
+      ports: { backup: log('备份', undefined) },
+    },
+  )
+  board.act({ type: 'start', text })
+  await until((s) => s.status === 'done')
+  steps.length = 0
+  board.act({ type: 'say', text: '加一盏灯' })
+  await until((s) => s.status === 'running')
+  await until((s) => s.status === 'done')
+  expect(steps).toEqual(['存盘', '备份', '切回', '擦掉', '画'])
+}, 30000)
+
+test('方案不支持时不留下空工程', async () => {
+  const { board, until, fake } = setup()
+  board.act({ type: 'start', text: '220V 市电台灯' })
+  await until((s) => s.status === 'failed')
+  expect(fake.names).toEqual([])
+}, 20000)
+
+test('原来的工程找不到了，改板子时才新建', async () => {
+  const { board, until, fake } = setup({ XINDONG_FAKE_CHANGE: '加一盏灯', XINDONG_FAKE_GONE: '1' })
+  board.act({ type: 'start', text })
+  await until((s) => s.status === 'done')
+  board.act({ type: 'say', text: '加一盏灯' })
+  await until((s) => s.status === 'running')
+  await until((s) => s.status === 'done')
+  expect(fake.names).toEqual(['光敏自动路灯', '光敏自动路灯'])
+  expect(fake.kept).toEqual([])
+}, 30000)
+
+test('让小芯改板子：只重做电路板，不动原理图也不问设计 AI', async () => {
+  let drawn = 0
+  let revised = 0
+  const { board, store, until, fake } = setup(
+    { XINDONG_FAKE_BOARD: '{"layers":4,"size":"bigger"}' },
+    {
+      engine: {
+        draw: async () => {
+          drawn++
+          return []
+        },
+        revise: async () => {
+          revised++
+          throw Error('不该走到这里')
+        },
+      },
+    },
+  )
+  board.act({ type: 'start', text })
+  await until((s) => s.status === 'done')
+  const small = board.snapshot().board
+  expect(small?.layers).toBe(2)
+  board.act({ type: 'say', text: '板子放大一点，换成四层' })
+  await until((s) => s.status === 'running')
+  await until((s) => s.status === 'done')
+  const s = board.snapshot()
+  expect([drawn, revised]).toEqual([0, 0])
+  expect(s.checked).toBe(true)
+  expect(s.layers).toBe(4)
+  expect(s.board?.layers).toBe(4)
+  expect(s.board?.pours.map((p) => p.layer).sort((a, b) => a - b)).toEqual([1, 2, 15, 16])
+  expect((s.board?.width ?? 0) * (s.board?.height ?? 0)).toBeGreaterThan(
+    (small?.width ?? 0) * (small?.height ?? 0),
+  )
+  expect(fake.names).toHaveLength(1)
+  expect(store.load()?.shape?.layers).toBe(4)
+}, 30000)

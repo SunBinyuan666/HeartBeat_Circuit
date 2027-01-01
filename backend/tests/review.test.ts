@@ -51,6 +51,8 @@ test('晶振身下穿过别的线、贴着接口、线离板边太近、直角�
   assert.equal(crosses({x1:1300,y1:-800,x2:1300,y2:-1200},zone),true)
   assert.equal(crosses({x1:1100,y1:-800,x2:1100,y2:-1200},zone),false)
   assert.equal(of(board(),'RTE-041')!.ok,true)
+  assert.match(of(board({layers:4}),'RTE-041')!.message,/各层/)
+  assert.equal(of(board({layers:4,tracks:[{...line('SIG',1300,-700,1300,-1300),layer:15}]}),'RTE-041')!.ok,false)
   const bad=board({tracks:[line('VCC',1300,-700,1300,-1300),line('VCC',1300,-1300,1600,-1300),line('X1',500,-20,900,-20)]})
   assert.equal(of(bad,'RTE-041')!.ok,false)
   assert.equal(of(bad,'RTE-017')!.ok,false)

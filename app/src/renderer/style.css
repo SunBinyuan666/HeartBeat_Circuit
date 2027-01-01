@@ -723,6 +723,14 @@ header > button[aria-pressed="true"] {
   padding: 0 4px;
   font-size: 13px;
 }
+.wishes .name {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: var(--s2);
+  align-items: center;
+  padding-left: var(--s2);
+  font-size: 13px;
+}
 .print-form {
   display: grid;
   gap: var(--s2);
@@ -1667,6 +1675,13 @@ main:not([data-motion="full"]) .packet:nth-of-type(3) {
   fill: var(--bottom);
   opacity: 0.28;
 }
+.pcb.show-ground .pour > rect {
+  opacity: 0.4;
+}
+.pcb.show-power .pour > rect {
+  fill: var(--copper);
+  opacity: 0.4;
+}
 .pcb mask {
   fill: #000;
 }
@@ -1702,12 +1717,12 @@ main:not([data-motion="full"]) .packet:nth-of-type(3) {
   opacity: 0.4;
 }
 /* 看背面时，贴在正面的元件只留个轮廓 */
-.pcb.show-bottom .shell {
+.pcb:is(.show-bottom, .show-ground, .show-power) .shell {
   fill: none;
   stroke-dasharray: 3 3;
   opacity: 0.6;
 }
-.pcb.show-bottom .pad.flat {
+.pcb:is(.show-bottom, .show-ground, .show-power) .pad.flat {
   opacity: 0.12;
 }
 .pcb .fault .shell {
@@ -2213,6 +2228,18 @@ textarea {
   background: var(--bg);
   border: 1px solid var(--line);
   border-radius: var(--r2);
+}
+/* 开始页要填的多，画布让出地方，输入框也不许被压扁 */
+.feed textarea {
+  min-height: 84px;
+}
+.lesson:has(.welcome) .stage {
+  flex: 0 0 150px;
+  min-height: 0;
+}
+.lesson:has(.welcome) .dock {
+  flex: 1;
+  max-height: none;
 }
 textarea::placeholder {
   color: var(--muted);

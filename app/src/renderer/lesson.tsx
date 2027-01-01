@@ -522,7 +522,7 @@ export function Lesson({
     const text = rounds.find((item) => item.goal === (drawing?.goal ?? r?.goal))
     speech =
       busy.kind === 'opening'
-        ? '正在打开练习工程，第一次会久一点。'
+        ? '正在打开工程，第一次会久一点。'
         : busy.kind === 'undo'
           ? '正在撤销，你自己改过的地方会留着。'
           : checking

@@ -37,10 +37,16 @@ export function isPlate(v:unknown):v is Plate {
     && Object.hasOwn(vias,p.via) && Object.hasOwn(thicknesses,p.thickness) && counts.includes(p.count)
 }
 
-// 打板费，美元，不含运费和税。只核对过 100 mm 以内的双面板，更大的不估。
-export function plateCost(p:Plate,width:number,height:number):number|null {
+// 打板费，美元，不含运费和税。只核对过 100 mm 以内的，更大的不估。
+// 四层板是 2027-01-02 在 JLCPCB 下单页上看的，只看了 5 块、绿色、1.6 mm、过孔盖油，别的选法不估。
+export function plateCost(p:Plate,width:number,height:number,layers=2):number|null {
   if (!(width>0 && height>0 && Math.max(width,height)<=100)) return null
   const area=width*height*p.count/1e6
+  if (layers===4) {
+    if (p.count!==5 || p.color!=='green' || p.thickness!=='1.6' || p.via!=='tent') return null
+    return (Math.max(width,height)<=50?2:8)+{osp:0,hasl:5+5.2*area,gold:16.6+23.5*area}[p.finish]
+  }
+  if (layers!==2) return null
   const base=p.count===5?2:p.count===10?5:4+96.5*area
   const finish={osp:0,hasl:1.1+4.6*area,gold:16.6+23.5*area}[p.finish]
   return base+finish+(p.via==='plug'?16.55+1.5*area:0)
@@ -48,11 +54,12 @@ export function plateCost(p:Plate,width:number,height:number):number|null {
 
 export type Site='cn'|'global'
 // 照着网页从上往下排，左边是网页上的叫法。
-export function checklist(p:Plate,size:{width:number;height:number}|null,to:Site,smt=false):{name:string;hint?:string;value:string}[] {
+export function checklist(p:Plate,size:{width:number;height:number;layers?:number}|null,to:Site,smt=false):{name:string;hint?:string;value:string}[] {
   const color=colors[p.color][to],finish=finishes[p.finish][to],via=vias[p.via][to]
+  const layers=String(size?.layers ?? 2)
   if (to==='cn') return [
     {name:'板材类别',value:'FR-4'},
-    {name:'板子层数',value:'2'},
+    {name:'板子层数',value:layers},
     {name:'板子尺寸',value:size?(size.width/10).toFixed(2)+' × '+(size.height/10).toFixed(2)+' CM':'按文件里的'},
     {name:'板子数量',value:String(p.count)},
     {name:'成品板厚',value:p.thickness},
@@ -64,7 +71,7 @@ export function checklist(p:Plate,size:{width:number;height:number}|null,to:Site
   ]
   return [
     {name:'Base Material',hint:'板材',value:'FR-4'},
-    {name:'Layers',hint:'层数',value:'2'},
+    {name:'Layers',hint:'层数',value:layers},
     {name:'Dimensions',hint:'尺寸',value:size?size.width.toFixed(1)+' * '+size.height.toFixed(1)+' mm':'按文件里的'},
     {name:'PCB Qty',hint:'数量',value:String(p.count)},
     {name:'PCB Thickness',hint:'板厚',value:p.thickness+'mm'},

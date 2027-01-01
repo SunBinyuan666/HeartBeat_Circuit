@@ -39,7 +39,7 @@ export function Start({ state, cancel }: { state: State; cancel?: () => void }) 
   const project = status.kind === 'connected' && status.projectId ? (status.project ?? '当前工程') : ''
   // 不是练习工程时，默认新建一个，避免画进用户自己的设计。
   const [target, setTarget] = useState<'current' | 'practice'>()
-  const goal = target ?? (project.startsWith('芯动回路练习') ? 'current' : 'practice')
+  const goal = target ?? (/^(第一课点灯板|芯动回路练习)/.test(project) ? 'current' : 'practice')
   const into = goal === 'current' && project ? 'current' : 'practice'
   function next() {
     const result = understand(text)
@@ -161,7 +161,7 @@ export function Start({ state, cancel }: { state: State; cancel?: () => void }) 
                     checked={into === 'practice'}
                     onChange={() => setTarget('practice')}
                   />
-                  新建练习工程
+                  新建工程「第一课点灯板」
                 </label>
                 {project && (
                   <label>

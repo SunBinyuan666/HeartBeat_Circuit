@@ -1,6 +1,7 @@
 // 从一句话（或已存的设计 JSON）一直做到电路板检查通过，全程在隐藏的临时工程里。
 // 对已存设计写「换 R1 C25804」只换那一个元件，不问 AI。开工前的选择用环境变量 PREFS=factory,0603。
 // PRINT=<字> 另外在正反两面各印一次字和一个圆形图案，擦掉一次，再从生产文件里核对。
+// LAYERS=4 做四层板，GROW=1.35 把板子放大。REDO=1 先备份、清空，再在同一个工程里重画一遍，看旧工程能不能接着用。
 // 在 app 目录运行：node ../backend/probes/n2-board.ts <codex|claude|deepseek|design.json> ["<需求，或对已存设计的修改>"]
 import {review} from '../src/design/review.ts'
 import {mkdir,mkdtemp,readFile,writeFile} from 'node:fs/promises'
@@ -8,14 +9,14 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {createProvider,vendors} from '../src/ai/provider.ts'
 import {tune,type Level} from '../src/ai/models.ts'
-import {createPractice} from '../src/eda/practice.ts'
+import {backup,createPractice} from '../src/eda/practice.ts'
 import {closeSession,invoke,openProject} from '../src/eda/session.ts'
 import {EdaAdapter} from '../src/eda/adapter.ts'
 import {openCopyPage} from '../src/eda/scripts.ts'
 import {estimate,type Prefs} from '../src/design/cost.ts'
 import {designBoard,exchange,revise,type Event} from '../src/design/agent.ts'
 import {makeBoard} from '../src/design/board.ts'
-import {draw} from '../src/design/draw.ts'
+import {draw,erase,front,keep} from '../src/design/draw.ts'
 import {designSchema,type Design} from '../src/design/model.ts'
 import {produce} from '../src/pcb/files.ts'
 import {boardView,same} from '../src/pcb/board.ts'
@@ -29,6 +30,7 @@ const prefs={make,size} as Prefs
 const swap=saved?text.match(/^换 (\S+) (C\d+)$/):null
 const vendor=saved?text&&!swap?'codex':undefined:vendors.find(v=>v===from)
 if(!saved&&!(vendor&&text)) throw Error('n2-board <codex|claude|deepseek|design.json> ["<需求>"] [fast|normal|careful] [型号]')
+const layers=process.env.LAYERS==='4'?4:2,grow=Number(process.env.GROW??1)
 const out='.artifacts/n2'
 await mkdir(out,{recursive:true})
 const provider=vendor&&createProvider(vendor,vendor==='claude'?process.env.ANTHROPIC_API_KEY:process.env.DEEPSEEK_API_KEY,
@@ -69,6 +71,20 @@ try{
     design=old!
     await draw(design,eda)
     log('原理图画好')
+    if(process.env.REDO){
+      const pcb=new EdaAdapter(id).pcb
+      const first=await makeBoard(design,project.uuid,pcb,{pause:0,layers,grow})
+      log('第一版',first.ok,first.raw.tracks.length+' 段线')
+      await keep(eda)
+      await pcb(project.uuid,{kind:'save'})
+      log('备份',await backup(path))
+      const {raw}=await pcb(project.uuid,{kind:'clear'})
+      await front(eda)
+      await erase(eda)
+      log('清空',raw.parts.length+raw.tracks.length+raw.pours.length+raw.vias.length,'层数',raw.layers??2)
+      await draw(design,eda)
+      log('原理图重画好')
+    }
   }
   if(design) await writeFile(join(out,name+'.design.json'),JSON.stringify(design))
   if(design){
@@ -80,10 +96,11 @@ try{
     log('原理图通过',design.title,design.parts.length+' 件',JSON.stringify(design.doubts))
     log('和最初方案不同',JSON.stringify(design.changes),'要确认',JSON.stringify(design.confirm))
     let last=''
-    const r=await makeBoard(design,project.uuid,new EdaAdapter(id).pcb,{pause:0,onEvent:e=>{if(e.stage!==last) log(last=e.stage);if(e.issues?.length) log('  重布：',e.issues.map(i=>i.message).join('；').slice(0,300))}})
+    const r=await makeBoard(design,project.uuid,new EdaAdapter(id).pcb,{pause:0,layers,grow,onEvent:e=>{if(e.stage!==last) log(last=e.stage);if(e.grown) log('  放大板子重摆');if(e.issues?.length) log('  重布：',e.issues.map(i=>i.message).join('；').slice(0,300))}})
     await writeFile(join(out,name+'.board.json'),JSON.stringify(r.raw))
     log(r.ok?'电路板通过':'电路板没通过',r.layout&&[r.layout.width,r.layout.height].map(v=>(v*.0254).toFixed(1)).join(' x ')+' mm',
       r.raw.tracks.length+' 段线',r.raw.vias.length+' 过孔',r.raw.rats.length+' 飞线')
+    log('层数',r.layers,'放大',r.grow.toFixed(2),'没做到的摆放要求',r.hints.map(i=>i.message).join('；')||'无')
     for(const i of r.issues) log(' ',i.title,i.message)
     for(const i of review(design,r.raw)) log(' ',i.ok===true?'好':i.ok===false?'差':'看',i.rule,i.title,i.message)
     if(!r.ok) process.exitCode=2

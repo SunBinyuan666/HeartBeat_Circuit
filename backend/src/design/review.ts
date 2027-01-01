@@ -119,7 +119,7 @@ export function review(d:Design,raw:RawBoard):Review[] {
     add('PLC-024','晶振离板边 10 mm 以上',rim>=want.clockEdge?true:null,c.ref+' 离最近的板边 '+size(rim)+(rim>=want.clockEdge?'。':'，板子小时做不到很常见，别让它挨着接口就行。'),[c.ref])
     const zone=clockZone(own) ?? own.box
     const under=[...new Set(raw.tracks.filter(t=>!nets.includes(t.net) && t.net!==ground && crosses(t,zone)).map(t=>t.net))]
-    add('RTE-041','晶振身下没有别的线',!under.length,under.length?c.ref+' 下面穿过了 '+under.join('、')+'。':c.ref+' 下面两面都是干净的。',[c.ref])
+    add('RTE-041','晶振身下没有别的线',!under.length,under.length?c.ref+' 下面穿过了 '+under.join('、')+'。':c.ref+' 下面各层都没有别的走线。',[c.ref])
   }
 
   const plugs=raw.parts.filter(p=>kind.get(p.ref)==='connector')

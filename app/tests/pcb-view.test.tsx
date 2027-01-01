@@ -34,6 +34,7 @@ const board: BoardView = {
   width: 30,
   height: 20,
   outline: true,
+  layers: 2,
   parts: [part('C1', 10, 10), part('C2', 50, 40)],
   tracks: [
     { net: '3V3', layer: 1, x1: 0, y1: 0, x2: 5, y2: 0, width: 0.5 },

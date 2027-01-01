@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os'
 import {crc32,deflateRawSync} from 'node:zlib'
 import {EdaAdapter} from '../src/eda/adapter.ts'
 import {buildCircuit} from '../src/circuit.ts'
-import {Fixable,H,W,holes,placement,placed,type RawBoard} from '../src/pcb/board.ts'
+import {boardView,Fixable,H,W,holes,placement,placed,type RawBoard} from '../src/pcb/board.ts'
 import {inspect,drcIssues,connections} from '../src/pcb/check.ts'
 import {gerber,produce,missingNumbers,orderUrl,verifyFiles} from '../src/pcb/files.ts'
 import {poll,script,type Operation} from '../src/pcb/scripts.ts'
@@ -252,6 +252,14 @@ test('实测 Gerber 分开核对两类钻孔，过孔不重复统计，顶层锡
   bad[60]=bad[60]!^255
   assert.throws(()=>gerber(bad,board),/损坏/)
 })
+test('四层 Gerber 两个内层铜文件都要有内容，两层文件不受影响',()=>{
+  const {board}=sample().report(),four={...board,layers:4}
+  assert.equal(board.layers,2)
+  const a='Gerber_InnerLayer1.G1',b='Gerber_InnerLayer2.G2'
+  assert.throws(()=>gerber(zip(),four),/内层铜.*G1/)
+  assert.throws(()=>gerber(zip({...layers,[a]:'x',[b]:''}),four),/内层铜.*G2/)
+  assert.deepEqual(gerber(zip({...layers,[a]:'x',[b]:'y'}),four),gerber(zip(),board))
+})
 test('自己的丝印要在交给工厂的文件里真的找得到，印在哪面就查哪面',()=>{
   const {board}=sample().report(),top=Object.keys(layers).find(n=>/\.GTO$/i.test(n))!
   const mark={name:'小明',layer:3,box:[4,5,10,8] as [number,number,number,number]}
@@ -398,6 +406,115 @@ test('执行读板和摆放脚本，焊盘不算安装孔，文字回读失败�
   const third=await run(op,raw)
   eda.pcb_PrimitiveComponent.modify=()=>{}
   await assert.rejects(run({kind:'undo',target:raw},third),/没能完全还原（元件）/)
+})
+
+test('脚本按启用状态读内层，设层回读核对，铺铜不改层类型，重摆撤掉旧禁布区，清板后才减层',async()=>{
+  const stack=[15,16,17].map(id=>({id,name:'Inner'+(id-14),type:'SIGNAL',layerStatus:0}))
+  const events:string[]=[]
+  type Primitive={getState_PrimitiveId:()=>string}
+  const rows=new Map<string,Primitive[]>(),shape={getSource:()=>[0,0,'L',100,0,100,-80,0,-80,0,0]}
+  let saved=new Map<string,Primitive[]>(),stuck='',rename=true
+  const eda={
+    dmt_Project:{getCurrentProjectInfo:()=>({uuid:'p'})},dmt_Pcb:{getAllPcbsInfo:()=>[{uuid:'b',name:'PCB1'}]},
+    dmt_EditorControl:{openDocument:()=>1,waitForDocumentReady:()=>true,activateDocument:()=>true},
+    dmt_SelectControl:{getCurrentDocumentInfo:()=>({uuid:'b',documentType:3,parentProjectUuid:'p'})},
+    pcb_Layer:{getAllLayers:()=>stack,setTheNumberOfCopperLayers:(count:number)=>{
+      events.push('layers'+count)
+      if (count===2 && rows.get('Pour')!.length) return false
+      stack.forEach((l,i)=>l.layerStatus=Number(i<count-2))
+      return true
+    },modifyLayer:(id:number,{name}:{name:string})=>{
+      if (rename) stack[id-15]!.name=name
+      return true
+    }},
+    pcb_Document:{getRatlines:()=>({items:[]}),save:(id:string)=>events.push('save '+id),beginCommandGroup:()=>{
+      saved=new Map(rows)
+      return {groupId:'g'}
+    },commitCommandGroup:async()=>true,rollbackCommandGroup:()=>{
+      for (const [k,v] of saved) rows.set(k,v)
+    }},
+    pcb_MathPolygon:{createPolygon:(points:unknown[])=>({getSource:()=>points})},
+    pcb_Primitive:{getPrimitivesBBox:()=>({minX:0,minY:-40,maxX:20,maxY:0})}
+  }
+  const add=(kind:string,id:string,fields:Record<string,unknown>={})=>{
+    const data={X:0,Y:0,Rotation:0,Layer:1,StartX:0,StartY:0,EndX:10,EndY:10,LineWidth:10,Width:10,Height:10,
+      HorizonMirror:false,Diameter:24,HoleDiameter:12,Hole:null,Pad:['RECT',20,20],PadNumber:1,Metallization:true,
+      Net:'GND',Text:'test',FontSize:60,AlignMode:5,Polygon:shape,Designator:'R1',SupplierId:'C1',ManufacturerId:'R',
+      Footprint:{uuid:'f'},OtherProperty:{},AddIntoBom:true,PourName:'p',PourPriority:0,PourFillMethod:'solid',...fields}
+    const p={getState_PrimitiveId:()=>id,...Object.fromEntries(Object.entries(data).map(([k,v])=>['getState_'+k,()=>v]))}
+    rows.get(kind)!.push(p)
+    return p
+  }
+  for (const key of ['Line','Arc','Via','Pour','Region','Fill','String','Image','Polyline','Dimension','Object','Pad','Component','Attribute']) {
+    rows.set(key,[])
+    Object.assign(eda,{['pcb_Primitive'+key]:{
+      getAll:()=>[...rows.get(key)!],
+      delete:(ids:string[])=>{
+        events.push(key+':'+ids.join())
+        if (key===stuck) return false
+        rows.set(key,rows.get(key)!.filter(p=>!ids.includes(p.getState_PrimitiveId())))
+        if (key==='Component') rows.set('Pad',[])
+        return true
+      },
+      create:(Net:string,Layer:number,ComplexPolygon:typeof shape)=>{
+        assert.equal(key,'Pour')
+        assert.equal(ComplexPolygon.getSource()[0],20)
+        return Object.assign(add(key,'p'+Layer,{Net,Layer,ComplexPolygon}),{rebuildCopperRegion:()=>events.push('pour'+Layer)})
+      }
+    }})
+  }
+  const run=async(op:Operation,before?:RawBoard):Promise<RawBoard>=>{
+    const result=await new AsyncFunction('eda','__CLI__',script(op,before))(eda,{args:{projectId:'p',op}})
+    return JSON.parse(JSON.stringify(result.raw))
+  }
+  const empty=await run({kind:'read'})
+  assert.equal(JSON.stringify(empty),'{"uuid":"b","parts":[],"strings":[],"outlines":[],"holes":[],"tracks":[],"vias":[],"pours":[],"extra":[],"rats":[]}')
+  assert.deepEqual(await run({kind:'save'}),empty)
+  assert.equal(events.at(-1),'save b')
+  const op:Operation={kind:'layers',count:4,names:['GND','VCC']}
+  rename=false
+  await assert.rejects(run(op,empty),/回读/)
+  rename=true
+  const four=await run(op)
+  assert.equal(four.layers,4)
+  assert.deepEqual(stack.slice(0,2).map(l=>[l.name,l.type]),[['GND','SIGNAL'],['VCC','SIGNAL']])
+  add('Region','old')
+  assert.deepEqual(await run({kind:'undo',target:four}),four)
+  const poured=await run({kind:'pour',net:'GND',power:'VCC'},four)
+  assert.deepEqual(poured.pours.map(p=>[p.layer,p.net]).sort(),[[1,'GND'],[15,'GND'],[16,'VCC'],[2,'GND']])
+  assert.equal(events.filter(e=>e.startsWith('pour')).length,4)
+  // 已经铺好的也要重新铺，后来打的孔才会被避开，不然内层会和它们短路。
+  assert.deepEqual(await run({kind:'pour',net:'GND',power:'VCC'},poured),poured)
+  assert.equal(events.filter(e=>e.startsWith('pour')).length,8)
+  await assert.rejects(run({kind:'layers',count:2},poured),/内层/)
+  add('Line','top',{Layer:1})
+  add('Line','unused',{Layer:17})
+  add('Arc','inside',{Layer:16,ArcAngle:90})
+  for (const key of ['Via','Fill','String','Region','Dimension','Object']) add(key,key)
+  add('Image','img',{ComplexPolygon:[]})
+  add('Polyline','frame',{Layer:11})
+  add('Pad','hole',{Hole:['ROUND',100],Metallization:false})
+  add('Pad','solo')
+  const pin=add('Pad','pin')
+  add('Pad','child',{ParentComponentPrimitiveId:'r'})
+  Object.assign(add('Component','r'),{getAllPins:()=>[pin]})
+  const full=await run({kind:'read'}),view=boardView(full)
+  assert.deepEqual([view.layers,view.tracks.map(t=>t.layer)],[4,[1,16]])
+  await assert.rejects(run({kind:'clear'},empty),/板子已变化/)
+  stuck='Region'
+  await assert.rejects(run({kind:'clear'},full),/还剩禁布区.*原板图元完整/)
+  assert.deepEqual(await run({kind:'read'}),full)
+  stuck=''
+  events.length=0
+  assert.deepEqual(await run({kind:'clear'},full),empty)
+  assert.ok(events.includes('Pad:hole,solo'))
+  assert.equal(events.at(-1),'layers2')
+  assert.ok(events.includes('Arc:inside') && events.includes('Line:top,unused'))
+  add('Via','v')
+  add('Fill','f')
+  stuck='Fill'
+  Reflect.deleteProperty(eda.pcb_Document,'rollbackCommandGroup')
+  await assert.rejects(run({kind:'clear'}),/还剩填充.*只清除了一部分.*Ctrl\+Z/)
 })
 
 test('撤销整块板时，命令行参数里不带快照，免得超过 Windows 的长度上限',async()=>{
