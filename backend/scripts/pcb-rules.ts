@@ -13,7 +13,7 @@ export function collect() {
       const body=part.split(/^#{1,2} /m)[0]!
       const field=(name:string)=>body.match(new RegExp('\\*\\*'+name+'\\*\\*：(.*)'))?.[1]!.trim() ?? ''
       return [{id:head[1]!,title:head[2]!.trim(),rule:field('规则'),when:field('适用与例外'),params:field('参数'),
-        plain:field('给初学者'),mistake:field('常见错误'),source:field('出处')}]
+        plain:field('给初学者'),mistake:field('常见错误')}]
     })
   })
 }

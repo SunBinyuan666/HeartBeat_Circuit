@@ -50,7 +50,7 @@ export async function answer(d:Design,said:string,now:{stage:string;issues:strin
   // 体检里没做到的几条，问「板子怎么样」时用得上，把依据一起给他。
   const placing=/放|摆|近|远|位置/.test(said)?d.parts.filter(p=>new RegExp('(^|[^A-Za-z0-9])'+p.ref+'(?![0-9])').test(said)).map(p=>nouns[p.kind] ?? '').join(' '):''
   const rules=[...new Set([...consult(said+' '+placing),...review.filter(x=>x.ok===false).slice(0,3).map(x=>rulebook.get(x.rule)!)])]
-    .map(({title,rule,params,plain,source})=>({title,rule,params,plain,source}))
+    .map(({title,rule,params,plain})=>({title,rule,params,plain}))
   const r=await provider({signal,history,schema:replySchema,
     user:JSON.stringify({said,now:rest,review:review.map(({title,ok,message})=>({title,ok,message})),rules,design:brief(d)}),
     system:'你是小芯，陪大学生做他自己这块板的搭档，活泼、口语化。'+data

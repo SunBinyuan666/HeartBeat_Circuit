@@ -33,7 +33,7 @@ test('规则数据和知识库一致，改了知识库没重新生成就报错�
   const now=JSON.parse(readFileSync(target,'utf8'))
   assert.deepEqual(now,collect(),'请运行 node scripts/pcb-rules.ts')
   assert.equal(now.length,120)
-  for (const r of now) assert.ok(r.title && r.rule && r.plain && r.source,r.id)
+  for (const r of now) assert.ok(r.title && r.rule && r.plain,r.id)
   for (const r of review(design,board())) assert.ok(rulebook.has(r.rule),r.rule)
 })
 test('去耦电容按电源脚逐个量，接到电源的复位脚不算电源脚',()=>{
@@ -72,11 +72,11 @@ test('问布局布线能找到对应规则，别的话不硬套；小芯收到�
   for (const [said,id] of [['拐弯为什么是斜的','RTE-017'],['为什么板边有一圈孔','RTE-039'],['晶振下面为什么不能走线','RTE-041'],['过孔能打在焊盘上吗','RTE-026']] as const)
     assert.ok(consult(said).some(r=>r.id===id),said)
   for (const said of ['你好','换成红色的灯','怎么下单','今天天气怎么样']) assert.deepEqual(consult(said),[],said)
-  let seen:{rules:{title:string;source:string}[];review:unknown[];now:object}|undefined
+  let seen:{rules:{title:string}[];review:unknown[];now:object}|undefined
   const provider=(async({user}:{user:string})=>{seen=JSON.parse(user);return {ok:true,value:{reply:'好',emotion:'happy',change:null,refs:[]}}}) as unknown as Provider
   const rows=review(design,board())
   await answer(design,'C1 为什么放这里',{stage:'done',issues:[],canChange:true,review:rows},{provider})
-  assert.ok(seen!.rules.some(r=>/去耦/.test(r.title) && r.source))
+  assert.ok(seen!.rules.some(r=>/去耦/.test(r.title)))
   assert.equal(seen!.review.length,rows.length)
   assert.ok(!('review' in seen!.now))
 })
