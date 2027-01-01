@@ -272,17 +272,18 @@ async function solve(d:Design,items:Item[],width:number,height:number,holes:Layo
   // 随机挪到最后常差零点几毫米：把没到位的小件，在目标旁边逐格试一遍，只收更好的。
   for (let pass=0;kept.length && pass<2;pass++) {
     for (const [i,s] of kept.entries()) Object.assign(spots[i]!,s)
-    const loose=new Map<number,Point>(),boxes=items.map((_,i)=>boxOf(i))
+    const loose=new Map<number,Point>(),thirst:[number,Point][]=[],boxes=items.map((_,i)=>boxOf(i))
     for (const f of feeds) if (Math.min(...f.caps.map(c=>reach(f.pins,c.pads)))>want.near-3) {
       const pin=f.pins[0]!
-      for (const c of f.caps) if (!loose.has(c.pads[0]!.i)) loose.set(c.pads[0]!.i,padOf(pin.i,pin.j))
+      // 每个缺电容的脚都要轮到，各试最近的几颗；几个脚共用一批电容时，不能全往第一个脚旁边挤。
+      for (const c of f.caps.map(c=>({i:c.pads[0]!.i,far:reach([pin],c.pads)})).sort((a,b)=>a.far-b.far).slice(0,4)) thirst.push([c.i,padOf(pin.i,pin.j)])
     }
     for (const [i,j] of near) if (apart(boxes[i]!,boxes[j]!)>limits.near-15) loose.set(i,center(boxes[j]!))
     for (const [i,a] of boxes.entries()) for (const [j,b] of boxes.entries())
       if (items[i]!.plug && !items[j]!.plug && apart(a,b)<want.plug && !loose.has(j)) loose.set(j,center(b))
-    if (!loose.size) break
+    if (!loose.size && !thirst.length) break
     const rank=()=>[missed(),thirsty(),cost(30)] as const
-    for (const [i,to] of loose) {
+    for (const [i,to] of [...loose,...thirst]) {
       let top=rank(),spot={...spots[i]!}
       const size=items[i]!.boxes[0]!,span=Math.min(400,160+Math.max(size[2]-size[0],size[3]-size[1]))
       for (let rot=0;rot<4;rot++) for (let dx=-span;dx<=span;dx+=20) for (let dy=-span;dy<=span;dy+=20) {
