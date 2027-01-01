@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {ascii} from '../src/eda/session.ts'
+import {ascii,invoke,packed} from '../src/eda/session.ts'
 import { readFileSync } from 'node:fs'
 import { EdaAdapter } from '../src/eda/adapter.ts'
 import { createCli } from '../src/eda/cli.ts'
@@ -274,7 +274,7 @@ test('画图和撤销都允许命令行等待 150 秒，并透传 REQUEST_TIMEOU
     assert.equal(args[args.indexOf('--timeout')+1],'150000')
     assert.equal(timeout,155000)
     const input=JSON.parse(args[args.indexOf('--args')+1]!)
-    assert.equal(input.startTimeoutMs,code===ascii(scripts.draw)?60000:undefined)
+    assert.equal(input.startTimeoutMs,code===ascii(packed(scripts.draw))?60000:undefined)
     return {stdout:JSON.stringify({ok:false,error}),exitCode:1}
   }})
   const adapter=new EdaAdapter('id',cli)
@@ -356,4 +356,18 @@ test('第二根线、落盘或回读失败都撤销本次写入并等待落盘',
     await assert.rejects(adapter.demonstrateResistor(demo),/不存在|回读不一致/)
     assert.deepEqual(events,['add',...(stage==='wire'?[]:['persist','w2']),'w1','rtrue','persist'])
   }
+})
+test('嘉立创返回的内容也只走英文字符，分段处不会多出乱码',async()=>{
+  const value={parts:[{props:{说明:'工作电压:150V；±1%','引号':'a"b\\n'}}],空:null,n:1.5}
+  const wire:string[]=[]
+  const cli=async(_:string[],code:string)=>{
+    const result=await new AsyncFunction('value0',code.replace('VALUE','value0'))(value)
+    wire.push(code,JSON.stringify(result))
+    return JSON.parse(JSON.stringify(result??null))
+  }
+  assert.deepEqual(await invoke('id','return VALUE // 末尾有注释',{},1000,cli as any),value)
+  assert.ok(wire.every(x=>/^[\x00-\x7f]*$/.test(x)))
+  assert.equal(await invoke('id','return null',{},1000,cli as any),null)
+  assert.equal(await invoke('id','return',{},1000,cli as any),null)
+  assert.equal(await invoke('id','return false',{},1000,cli as any),false)
 })

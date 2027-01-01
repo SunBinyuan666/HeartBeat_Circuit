@@ -22,7 +22,8 @@ test('发给嘉立创的脚本不含汉字，读出来仍是原来的内容', as
   await invoke('1', 'return ' + JSON.stringify(text), {}, 1000, cli)
   const code = calls[0]!.at(-1)!
   assert.match(code, /^[\x00-\x7f]*$/)
-  assert.equal(Function(code)(), text)
+  const run = Object.getPrototypeOf(async () => {}).constructor(code)
+  assert.equal(JSON.parse((await run()).ascii), text)
 })
 test('没有可见窗口与窗口空闲分别报错', async () => {
   await assert.rejects(findStudentSession(undefined,fake([{...visible,headless:true},{...home,status:'closed'}]).cli),{code:'NO_WINDOW'})
