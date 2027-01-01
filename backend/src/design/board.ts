@@ -125,8 +125,19 @@ export async function makeBoard(d:Design,projectId:string,execute:Execute,{signa
       :{kind:'route',power:[...wide,net],widths:[...widths]})).raw
     tell('pour')
     raw=(await run({kind:'ground',net,...groundVias(raw,net,size,'stitch')})).raw
+    const routed=raw
     raw=(await run({kind:'pour',size,net})).raw
     issues=stop('pour')
+    // 别的线都好了，只剩几个地脚被围住、铺铜流不进去：信号线不动，单独给地补几根线再铺，不用整板重来。
+    if (issues.length && issues.every(i=>i.id.startsWith('rats')) && raw.rats.every(r=>r.net===net)) {
+      onEvent?.({stage:'route',refs:[],raw,again:true,issues})
+      raw=(await run({kind:'undo',target:routed})).raw
+      raw=(await run({kind:'route',config:{keepExisting:true,rules:{clearance:8,padClearance:8},classes:[{name:'power',nets:[net],widths:[15,10],priority:5},{name:'sig',nets:['*'],width:fine(raw)?8:10}]}})).raw
+      tell('pour')
+      raw=(await run({kind:'ground',net,...groundVias(raw,net,size,'stitch')})).raw
+      raw=(await run({kind:'pour',size,net})).raw
+      issues=stop('pour')
+    }
     if (issues.length) continue
     tell('check')
     const before=same(raw),result=await run({kind:'drc'})

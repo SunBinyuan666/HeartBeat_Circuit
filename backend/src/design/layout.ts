@@ -157,6 +157,11 @@ async function solve(d:Design,items:Item[],width:number,height:number,holes:Layo
       const [l,b,r,t]=boxes[i]!
       sum+=Math.max(0,want.clockEdge-Math.min(l,width-r,-t,height+b))*0.5
     }
+    // 上百个脚的芯片四面都要出线，放在板子中间，不要挤到一边。
+    for (const [i,q] of items.entries()) if (q.part.pads.length>60) {
+      const c=center(boxes[i]!)
+      sum+=Math.hypot(c.x-width/2,c.y+height/2)*12
+    }
     for (const [k,[i,j]] of near.entries()) sum+=close(k)*3+Math.max(0,apart(boxes[i]!,boxes[j]!)-limits.near+20)*8
     for (const [i,j] of away) {
       const far=Math.max(0,apart(boxes[i]!,boxes[j]!))

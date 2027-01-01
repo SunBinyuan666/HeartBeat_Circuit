@@ -25,7 +25,7 @@ function imported(d:Design):RawBoard {
   return {...board(),parts:structuredClone(light.parts).map(p=>({...p,id:'id-'+p.ref,rot:0,layer:1,box:p.box as [number,number,number,number],
     pads:p.pads.map(q=>({...q,net:net.get(p.ref+'.'+q.number) ?? null}))}))}
 }
-function fake(d:Design,{raw=board(),rats=0}={}) {
+function fake(d:Design,{raw=board(),rats=0,island=0}={}) {
   const ops:string[]=[],widths:unknown[]=[],edges:unknown[]=[]
   const execute:Execute=async(_,op,before)=>{
     ops.push(op.kind)
@@ -45,7 +45,13 @@ function fake(d:Design,{raw=board(),rats=0}={}) {
       Object.assign(p,{x:m.x,y:m.y,rot:m.rotation,label:{id:'t',...m.label,...silk,visible:true},
         box:[Math.min(a.x,b.x),Math.min(a.y,b.y),Math.max(a.x,b.x),Math.max(a.y,b.y)]})
     }
-    if (op.kind==='route') {
+    // 只给地补线：信号线都要留着，也不能再布别的。
+    if (op.kind==='route' && op.config && !(op.config as {skipNets?:string[]}).skipNets) {
+      assert.deepEqual((op.config as {classes:{nets:string[]}[]}).classes[0]!.nets,['GND'])
+      assert.equal((op.config as {keepExisting?:boolean}).keepExisting,true)
+      assert.equal(raw.pours.length,0,'先撤掉铺铜再补线')
+      widths.push(['mend',15]); raw.rats=[]
+    } else if (op.kind==='route') {
       // 正常时布线器跳过地，最后一次才让它连地一起布。
       const {skipNets,classes,layers}=(op.config ?? {}) as {skipNets?:string[];layers?:{cost:number}[];classes?:{nets:string[];widths:number[]}[]}
       if (op.config) assert.ok(layers![1]!.cost>layers![0]!.cost,'背面要留给地')
@@ -60,6 +66,7 @@ function fake(d:Design,{raw=board(),rats=0}={}) {
       raw.vias.push(...op.vias.map((v,i)=>({...v,id:'v'+raw.vias.length+i,net:op.net})))
       raw.tracks.push(...op.stubs.map((t,i)=>({...t,layer:t.layer as 1|2,id:'t'+raw.tracks.length+i,net:op.net})))
     }
+    if (op.kind==='pour' && island-->0) raw.rats=[{net:'GND',x1:0,y1:0,x2:1,y2:1}]
     if (op.kind==='pour') raw.pours=[1,2].map(layer=>({id:'p'+layer,net:op.net!,layer:layer as 1|2}))
     return {raw,...(op.kind==='drc'?{violations:[]}:{})}
   }
@@ -165,6 +172,12 @@ test('没布通就退回摆好的样子再布，电源线细一档，最后才�
     assert.deepEqual(widths,want)
     assert.equal(ops.filter(o=>o==='undo').length,rats)
   }
+})
+test('只剩地没连上时保留信号线，单独给地补线再铺一次，不整板重布',async()=>{
+  const d=design(),{execute,widths,ops}=fake(d,{island:1}),r=await makeBoard(d,'p',execute,{pause:0})
+  assert.ok(r.ok,JSON.stringify(r.issues))
+  assert.deepEqual(widths.map(w=>(w as unknown[])[0]),['plane','mend'])
+  assert.equal(ops.filter(o=>o==='pour').length,2)
 })
 test('每个贴片地脚旁都有地孔：不压焊盘、不碰别的线、不出板，再在空处补孔缝地',async()=>{
   const d=design(),raw=imported(d),l=await layout(d,raw),size={width:l.width,height:l.height}
