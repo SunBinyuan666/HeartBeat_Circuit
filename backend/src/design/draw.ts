@@ -40,15 +40,18 @@ try{
       cursor.right=box.maxX-45
       cursor.bottom=box.minY+120
     }
-    // 练习工程是「无图纸」，取不到图框，就按默认的画图范围看。
-    await look(box??{minX:0,maxX:1170,minY:0,maxY:825})
+    else{
+      // 练习工程是「无图纸」，没有边界：排不下就往下接着排，有上百个脚的芯片时再放宽一点。
+      cursor.bottom=-100000
+      if(__CLI__.args.wide) cursor.right=1710
+    }
+    await look(box??{minX:0,maxX:cursor.right+60,minY:0,maxY:825})
   }
   for(const p of parts){
     checkTime()
     await ensure(pageId,false)
-    // 先在未使用的下一格量尺寸，避免移动时牵动上一批导线。
-    const sx=cursor.x+120<=cursor.right?cursor.x+60:cursor.left+60
-    const sy=cursor.top-(sx<cursor.x?cursor.height+10:0)-55
+    // 先在右边的空地上量尺寸再搬过来。大芯片有几百格高，直接放在旁边会盖住画好的元件，搬动时还会牵动它们的导线。
+    const sx=Math.round(cursor.right/5)*5+1000,sy=Math.round(cursor.top/5)*5-400
     const id=await put({...p,x:sx,y:sy,rotation:0,mirror:false},id=>added.add(id))
     const measured=await pinsOf(id)
     const box=await eda.sch_Primitive?.getPrimitivesBBox([id])
@@ -99,6 +102,8 @@ try{
     }
   }
   await ensure(pageId)
+  const low=cursor.top-cursor.height
+  if(low<0) await look({minX:0,maxX:cursor.right+60,minY:low-40,maxY:825})
   const undo=await delta()
   if(undo.added.length!==parts.length||undo.after.length!==drawn.size||
      parts.some(p=>!undo.added.some(a=>a.designator===p.designator))) throw Error('图元回读不完整')
@@ -142,7 +147,7 @@ export async function draw(design:Design,eda:Eda,signal?:AbortSignal,onBatch?:(r
       const batch=parts.slice(offset,i)
       onBatch?.(batch.map(p=>p.designator))
       signal?.throwIfAborted()
-      const result:Batch=await eda.run(edit,{...page,parts:batch,cursor,offset,dense:tight || parts.length>24,
+      const result:Batch=await eda.run(edit,{...page,parts:batch,cursor,offset,dense:tight || parts.length>24,wide:parts.some(p=>p.pins.length>60),
         wireCount:items.reduce((n,item)=>n+item.after.length,0)},150000)
       items.push(result.undo)
       cursor=result.cursor

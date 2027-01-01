@@ -293,6 +293,18 @@ test('中途画线失败及最终网表不符都清掉全部批次，回读后�
   }
 })
 
+test('上百个脚的大芯片比一张图纸还高，量尺寸和放好后都不压别的元件',async()=>{
+  const d=await lamp(),f=fake('tall')
+  await draw(d,f.eda)
+  assert.equal(f.parts.size,d.parts.length)
+  const ids=[...f.parts.keys()],u1=ids.find(id=>f.parts.get(id)!.ref==='U1')!,[,low,,high]=f.extent(u1)
+  assert.ok(high-low>825,'这块芯片要比图纸高才测得到')
+  for(const [i,a] of ids.entries()) for(const b of ids.slice(i+1))
+    assert.ok(f.clear(a,b),f.parts.get(a)!.ref+' 和 '+f.parts.get(b)!.ref+' 重叠')
+  // 画到默认范围下面时，视野要跟着放大，用户才看得到。
+  assert.ok(f.views.some(v=>Math.min(...v)<low))
+})
+
 test('元件不多却放不下时，清干净后挤紧一点重画一次；还放不下才报错',async()=>{
   const d=await lamp(),f=fake(),seen:boolean[]=[]
   const eda={...f.eda,run:((code:string,args:{dense?:boolean},ms:number)=>{

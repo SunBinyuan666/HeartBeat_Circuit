@@ -15,8 +15,9 @@ type Item={
 }
 export type Layout={width:number;height:number;holes:(Point & {d:number})[];groups:{block:string;moves:Move[]}[]}
 const gap=28,rim=30,corner=250,letter=44
-// 摆完要满足的用途要求，单位 mil：接口离板边、该靠近的、该离远的（占对角线的比例）。
-export const limits={edge:4/0.0254,near:8/0.0254,apart:0.2}
+// 摆完要满足的用途要求，单位 mil：接口离板边、该靠近的、该离远的。
+// 离远按板子对角线的两成算，最多 15 mm：发热和干扰看的是实际距离，板子大了不用跟着越离越远。
+export const limits={edge:4/0.0254,near:8/0.0254,apart:(diagonal:number)=>Math.min(diagonal*0.2,15/0.0254)}
 
 // 同一份设计每次都得到同样的摆法，讲解、撤销和复查才对得上。
 function random(seed:number) {
@@ -56,6 +57,13 @@ async function solve(d:Design,items:Item[],width:number,height:number,holes:Layo
   const next=random(seed),index=new Map(items.map((q,i)=>[q.part.ref,i]))
   const pair=(a:string,b:string)=>[index.get(a),index.get(b)] as const
   const near=d.layout.near.map(n=>pair(n.ref,n.to)).filter((p):p is readonly [number,number]=>p.every(i=>i!==undefined))
+  // 该靠近的两件之间哪些脚连在一起，先算好：上百个脚的芯片每挪一步都重找一遍会很慢。除非只有地相连，否则不算地。
+  const ground=new Set(d.nets.filter(n=>n.kind==='ground').map(n=>n.name))
+  const links=near.map(([i,j])=>{
+    const all=items[i]!.pads[0]!.flatMap((p,m)=>items[j]!.pads[0]!.flatMap((q,n)=>p.net && p.net===q.net?[{net:p.net,pair:[m,n] as const}]:[]))
+    const signal=all.filter(l=>!ground.has(l.net))
+    return (signal.length?signal:all).map(l=>l.pair)
+  })
   const away=d.layout.apart.map(n=>pair(n.ref,n.from)).filter((p):p is readonly [number,number]=>p.every(i=>i!==undefined))
   const rows=d.layout.rows.map(r=>r.refs.map(ref=>index.get(ref)).filter(i=>i!==undefined)).filter(r=>r.length>1)
   // 每个电源脚要有一颗电容守着（PLC-014），稳压芯片旁小电容比大电容更近（PLC-013）。
@@ -71,6 +79,14 @@ async function solve(d:Design,items:Item[],width:number,height:number,holes:Layo
     const to=p.net?items.flatMap((q,n)=>q.regulator || q.part.pads.length<6?[]:q.part.pads.flatMap((o,m)=>o.net===p.net?[{i:n,j:m}]:[])):[]
     return to.length && d.nets.find(n=>n.name===p.net)?.kind!=='ground'?[{to,own:[{i,j}],far:130}]:[]
   }))]
+  // 接口直接贴到某一边的走法：插口朝外、一排脚顺着板边。接口多时光靠随机挪，总有几个留在板子中间。
+  const docks=items.map(q=>!q.plug?[]:[0,1,2,3].flatMap(rot=>[[-1,0],[1,0],[0,1],[0,-1]].flatMap(([x,y],side)=>{
+    const f=q.face[rot]!,size=Math.hypot(f.x,f.y),pads=q.pads[rot]!
+    const span=(key:'x'|'y')=>Math.max(...pads.map(p=>p[key]))-Math.min(...pads.map(p=>p[key]))
+    const along=span('x')-span('y')
+    return (size<=12 || f.x*x!+f.y*y!>size*0.7) && (x?along:-along)<=1?[{rot,side}]:[]
+  })))
+  const plugs=docks.flatMap((k,i)=>k.length?[i]:[]),banks=rows.filter(r=>r.every(i=>docks[i]!.length))
   const diagonal=Math.hypot(width,height)
   // 地靠铺铜连，不必拉近；带负载的线要短而粗。
   const nets=d.nets.filter(n=>n.kind!=='ground').map(n=>{
@@ -118,7 +134,7 @@ async function solve(d:Design,items:Item[],width:number,height:number,holes:Layo
     const boxes=items.map((_,i)=>boxOf(i))
     return items.filter((q,i)=>{const [l,b,r,t]=boxes[i]!;return q.plug && Math.min(l,width-r,-t,height+b)>limits.edge-5}).length
       +near.filter(([i,j])=>apart(boxes[i]!,boxes[j]!)>limits.near-15).length
-      +away.filter(([i,j])=>apart(boxes[i]!,boxes[j]!)<diagonal*limits.apart+5).length
+      +away.filter(([i,j])=>apart(boxes[i]!,boxes[j]!)<limits.apart(diagonal)+5).length
   }
   function cost(penalty:number) {
     let sum=clash()*penalty
@@ -141,8 +157,11 @@ async function solve(d:Design,items:Item[],width:number,height:number,holes:Layo
       const [l,b,r,t]=boxes[i]!
       sum+=Math.max(0,want.clockEdge-Math.min(l,width-r,-t,height+b))*0.5
     }
-    for (const [i,j] of near) sum+=close(i,j)*3+Math.max(0,apart(boxes[i]!,boxes[j]!)-limits.near+20)*8
-    for (const [i,j] of away) sum+=Math.max(0,diagonal*0.45-Math.max(0,apart(boxes[i]!,boxes[j]!)))*4
+    for (const [k,[i,j]] of near.entries()) sum+=close(k)*3+Math.max(0,apart(boxes[i]!,boxes[j]!)-limits.near+20)*8
+    for (const [i,j] of away) {
+      const far=Math.max(0,apart(boxes[i]!,boxes[j]!))
+      sum+=Math.max(0,diagonal*0.45-far)*4+Math.max(0,limits.apart(diagonal)+20-far)*10
+    }
     for (const [i,q] of items.entries()) if (q.edge) {
       const [l,b,r,t]=boxes[i]!
       const sides=[[l,-1,0],[width-r,1,0],[-t,0,1],[height+b,0,-1]] as const
@@ -151,6 +170,7 @@ async function solve(d:Design,items:Item[],width:number,height:number,holes:Layo
       const along=span('x')-span('y')
       // 插口朝板外，一排脚顺着板边，线才插得进去。摆错方向比离边远一点更糟。
       const rims=q.rims[spots[i]!.rot]!
+      if (q.plug) sum+=Math.max(0,Math.min(...sides.map(s=>s[0]))-limits.edge+20)*10
       sum+=Math.min(...sides.map(([gap,x,y],k)=>Math.max(0,gap-rims[k]!)*5+
         (q.plug && size>12?(1-(f.x*x+f.y*y)/size)*250:0)+(q.plug && (x?along:-along)>1?900:0)))
     }
@@ -179,25 +199,22 @@ async function solve(d:Design,items:Item[],width:number,height:number,holes:Layo
     }
     return sum
   }
-  function close(i:number,j:number) {
+  function close(k:number) {
+    const [i,j]=near[k]!
     let best=Infinity
-    const a=items[i]!.pads[0]!,b=items[j]!.pads[0]!
-    for (const signal of [true,false]) {
-      for (const [m,p] of a.entries()) for (const [n,q] of b.entries()) {
-        if (!p.net || p.net!==q.net || signal && d.nets.find(n=>n.name===p.net)?.kind==='ground') continue
-        const u=padOf(i,m),v=padOf(j,n)
-        best=Math.min(best,Math.hypot(u.x-v.x,u.y-v.y))
-      }
-      if (best<Infinity) return best
+    for (const [m,n] of links[k]!) {
+      const u=padOf(i,m),v=padOf(j,n)
+      best=Math.min(best,Math.hypot(u.x-v.x,u.y-v.y))
     }
-    return Math.max(0,apart(boxOf(i),boxOf(j)))
+    return best<Infinity?best:Math.max(0,apart(boxOf(i),boxOf(j)))
   }
   const snap=(v:number)=>Math.round(v/10)*10
   let now=cost(1),best=Infinity,wrong=Infinity,dry=Infinity,kept:Spot[]=[]
   for (let k=0;k<rounds;k++) {
     // 大板要算好几秒，隔一会儿让面板喘口气，不然界面会卡住。
     if (k%500===499) await breathe()
-    const heat=1-k/rounds,temperature=600*heat**2+0.5,penalty=1+80*(1-heat)
+    const heat=1-k/rounds,temperature=600*heat**2+0.5,// 收尾时把重叠罚得更重：大芯片四周的电容都想贴上来，常常只差零点一毫米就压住芯片。
+      penalty=1+80*(1-heat)+Math.max(0,0.3-heat)*1500
     if (k%400===0) now=cost(penalty)
     const i=Math.floor(next()*items.length)
     const reach=20+heat*width*0.5,dx=(next()*2-1)*reach,dy=(next()*2-1)*reach
@@ -211,6 +228,21 @@ async function solve(d:Design,items:Item[],width:number,height:number,holes:Layo
       const rot=Math.floor(next()*4),a=Math.floor(next()*8)*Math.PI/4,long=h.far*(1+next()*0.8)
       const p=padOf(pin.i,pin.j),q=items[own.i]!.pads[rot]![own.j]!
       move(own.i,{x:snap(p.x+Math.cos(a)*long-q.x),y:snap(p.y+Math.sin(a)*long-q.y),rot})
+    } else if (plugs.length && next()<0.08) {
+      const bank=banks.length && next()<0.5?banks[Math.floor(next()*banks.length)]!:undefined
+      const group=bank ?? [plugs[Math.floor(next()*plugs.length)]!]
+      const first=docks[group[0]!]!,{rot,side}=first[Math.floor(next()*first.length)]!
+      const turns=group.map(n=>(docks[n]!.find(k=>k.side===side && k.rot===rot) ?? docks[n]!.find(k=>k.side===side))?.rot ?? rot)
+      const upright=side<2,sizes=group.map((n,k)=>{const [l,b,r,t]=items[n]!.boxes[turns[k]!]!;return upright?t-b:r-l})
+      const step=(Math.max(...sizes)+gap+10+next()*200*heat)*(next()<0.5?-1:1),long=upright?height:width
+      const room=long-Math.abs(step)*(group.length-1),start=room*next()+(step<0?long-room:0)
+      for (const [k,n] of group.entries()) {
+        const [l,b,r,t]=items[n]!.boxes[turns[k]!]!,rims=items[n]!.rims[turns[k]!]!,mid=start+k*step
+        // 往板里取整，免得伸出板边。
+        const x=side===0?Math.ceil((rims[0]-l)/10)*10:side===1?Math.floor((width-rims[1]-r)/10)*10:snap(mid-(l+r)/2)
+        const y=side===2?Math.floor((-rims[2]-t)/10)*10:side===3?Math.ceil((rims[3]-height-b)/10)*10:snap(-mid-(b+t)/2)
+        move(n,{x,y,rot:turns[k]!})
+      }
     } else if (rows.length && pick<0.12) {
       // 一排灯或按键要一起动，单个挪永远走不出去。
       const row=rows[Math.floor(next()*rows.length)]!
@@ -320,8 +352,9 @@ export async function layout(d:Design,raw:RawBoard,signal?:AbortSignal):Promise<
   items.sort((a,b)=>area(b.boxes[0]!)-area(a.boxes[0]!))
   const need=items.reduce((s,q)=>{const [l,b,r,t]=q.boxes[0]!;return s+(r-l+gap+40)*(t-b+gap+40)},0)
   const longest=Math.max(...items.map(q=>{const [l,b,r,t]=q.boxes[0]!;return Math.max(r-l,t-b)}))
-  const rounds=Math.min(45000,4000+items.length*1200)
-  let scale=1.9,spare:{layout:Layout;wrong:number}|undefined
+  const rounds=items.length>30?items.length*2000:4000+items.length*1200
+  // 上百个脚的芯片四周要散出很多线，一开始就多留一点地方。
+  let scale=raw.parts.some(p=>p.pads.length>60)?2.6:1.9,spare:{layout:Layout;wrong:number}|undefined
   for (let i=0;i<6;i++,scale*=1.2) {
     const h=Math.sqrt((need*scale+4*corner*corner*0.4)/1.3)
     const width=Math.ceil(Math.max(h*1.3,longest+2*corner,1000)/50)*50

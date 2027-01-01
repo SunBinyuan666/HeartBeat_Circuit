@@ -3,7 +3,7 @@ import {bounds,mm,placed,same,type RawBoard} from '../pcb/board.ts'
 import {drcIssues} from '../pcb/check.ts'
 import type {Execute} from '../pcb/scripts.ts'
 import type {PcbIssue} from '../pcb/types.ts'
-import {groundVias} from './ground.ts'
+import {fine,groundVias} from './ground.ts'
 import {layout,limits,type Layout} from './layout.ts'
 import type {Design} from './model.ts'
 import {clockZone} from './review.ts'
@@ -51,7 +51,7 @@ export function inspectBoard(d:Design,raw:RawBoard,stage:BoardStage='check') {
     }
     for (const {ref,from,why} of d.layout.apart) {
       const a=part(ref),b=part(from)
-      if (a && b && between(a,b)<diagonal*limits.apart) add('apart','离得太近',ref+' 和 '+from+' 只隔 '+mm(Math.max(0,between(a,b))).toFixed(1)+' mm：'+why,ref,from)
+      if (a && b && between(a,b)<limits.apart(diagonal)) add('apart','离得太近',ref+' 和 '+from+' 只隔 '+mm(Math.max(0,between(a,b))).toFixed(1)+' mm：'+why,ref,from)
     }
   }
   if (upTo>=2) {
@@ -59,13 +59,21 @@ export function inspectBoard(d:Design,raw:RawBoard,stage:BoardStage='check') {
       const nets=[...new Set(raw.rats.map(r=>r.net))]
       add('rats','还有飞线',raw.rats.length+' 条没有连上：'+nets.join('、'),...raw.parts.filter(p=>p.pads.some(q=>q.net && nets.includes(q.net))).map(p=>p.ref))
     }
-    const thin=raw.tracks.filter(t=>t.width<9.5)
-    if (thin.length) add('width','走线过细',thin.length+' 段走线不到 0.25 mm，请加宽。')
+    // 平时线宽不低于 0.25 mm。引脚很密的芯片旁边布线器要把线收窄才出得来，放宽到 0.127 mm：
+    // 嘉立创双面板最细能做 0.10 mm（jlcpcb.com/capabilities，2027-01 查）。电源线只许短短一截。
+    const dense=fine(raw),thin=raw.tracks.filter(t=>t.width<(dense?4.9:9.5))
+    if (thin.length) add('width','走线过细',thin.length+' 段走线不到 '+(dense?'0.127':'0.25')+' mm，请加宽。')
+    if (dense) for (const n of d.nets.filter(n=>n.kind==='power' || n.kind==='load')) {
+      const long=raw.tracks.filter(t=>t.net===n.name && t.width<9.5).reduce((s,t)=>s+Math.hypot(t.x2-t.x1,t.y2-t.y1),0)
+      if (long>neck) add('neck','电源线收窄太长',n.name+' 有 '+mm(long).toFixed(1)+' mm 不到 0.25 mm，请加宽。')
+    }
   }
   if (upTo>=3) for (const layer of [1,2]) if (!raw.pours.some(p=>p.layer===layer && p.net===ground(d)))
     add('pour'+layer,'缺少地铜',(layer===1?'正面':'背面')+' 还没有铺地铜。')
   return issues
 }
+// 一条电源线上收窄的部分加起来最多 8 mm。
+const neck=8/0.0254
 const ground=(d:Design)=>d.nets.find(n=>n.kind==='ground')?.name ?? 'GND'
 
 // 从空白 PCB 做到检查通过。板上已有别的东西时不动手，免得盖掉用户画的。
@@ -113,7 +121,7 @@ export async function makeBoard(d:Design,projectId:string,execute:Execute,{signa
     onEvent?.({stage:'route',refs:[],raw,again:widths[0]<40,issues})
     if (back) raw=(await run({kind:'ground',net,...groundVias(raw,net,size,'pins')})).raw
     raw=(await run(back?{kind:'route',config:{keepExisting:true,layers:[{id:1,cost:1},{id:2,cost:back}],skipNets:[net],rules:{clearance:8,padClearance:8,...(first && {edge:42})},
-      classes:[{name:'power',nets:wide,widths,priority:5},{name:'sig',nets:['*'],width:10}]}}
+      classes:[{name:'power',nets:wide,widths,priority:5},{name:'sig',nets:['*'],width:fine(raw)?8:10}]}}
       :{kind:'route',power:[...wide,net],widths:[...widths]})).raw
     tell('pour')
     raw=(await run({kind:'ground',net,...groundVias(raw,net,size,'stitch')})).raw

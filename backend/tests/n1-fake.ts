@@ -26,9 +26,18 @@ export function fake(mode='',override?:(schema:Request['schema'],data:any)=>unkn
   // 试跑电解只有脚号。正常用例模拟库中带明确正负脚名的版本。
   const pins=(uuid:string)=>lookup(uuid).pins.map(([n,name,x,y,r])=>({
     pinNumber:String(n),pinName:mode!=='numeric'&&['C1','C4'].includes(lookup(uuid).ref)?(n==='1'?'+':'-'):String(name),
-    dx:Number(x)+5,dy:Number(y)-5,rotation:Number(r)
+    // 「tall」把 U1 当成上百个脚的大芯片：比一张图纸还高。
+    dx:Number(x)+5,dy:(Number(y)-5)*(mode==='tall'&&lookup(uuid).ref==='U1'?30:1),rotation:Number(r)
   }))
   const live=(p:Row)=>pins(p.device.uuid).map(q=>({...q,x:p.x+q.dx,y:p.y+q.dy}))
+  const extent=(id:string)=>{
+    const q=live(parts.get(id)!),xs=q.map(p=>p.x),ys=q.map(p=>p.y)
+    return [Math.min(...xs),Math.min(...ys),Math.max(...xs),Math.max(...ys)] as const
+  }
+  const clear=(a:string,b:string)=>{
+    const p=extent(a),q=extent(b)
+    return p[0]>q[2]||q[0]>p[2]||p[1]>q[3]||q[1]>p[3]
+  }
   const api={
     dmt_EditorControl:{zoomToRegion(...area:number[]){
       views.push(area)
@@ -74,6 +83,7 @@ export function fake(mode='',override?:(schema:Request['schema'],data:any)=>unkn
         await Promise.resolve()
         const id=String(++count)
         parts.set(id,{device,x,y,ref:''})
+        for(const other of parts.keys()) if(other!==id) assert.ok(clear(id,other),'量尺寸时压住了 '+parts.get(other)!.ref)
         busy=false
         return {getState_PrimitiveId:()=>id}
       },
@@ -134,5 +144,5 @@ export function fake(mode='',override?:(schema:Request['schema'],data:any)=>unkn
     if(schema===selectSchema) value={named:[],note:'',...value as object}
     return {ok:true,value}
   }
-  return {provider,eda,parts,wires,requests,words,views,get saved(){return saved}}
+  return {provider,eda,clear,extent,parts,wires,requests,words,views,get saved(){return saved}}
 }

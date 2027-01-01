@@ -7,6 +7,10 @@ export const via={d:24,hole:12}
 // 单位 mil：和别的铜、别的孔、板边留的距离，补孔的网格大小。
 const clear=9,holeGap=12,rim=30,pitch=250,fence=180
 
+// 板上有没有几十个脚、脚距 0.5 mm 左右的芯片：焊盘很窄，引脚之间几乎没有空隙。
+export const fine=(raw:RawBoard)=>raw.parts.some(p=>p.pads.length>32 && p.pads.some(narrow))
+const narrow=(q:{w:number;h:number})=>Math.min(q.w,q.h)<14
+
 // 地不走长线，靠两面铺铜连。step 为 pins 时在每个贴片地脚旁打一个过孔，要在布线前做，免得被别的线围住；
 // 为 stitch 时在布完线后的空地方补孔，把两面的地缝在一起。
 export function groundVias(raw:RawBoard,net:string,size:{width:number;height:number},step:'pins'|'stitch'):Ground {
@@ -26,22 +30,23 @@ export function groundVias(raw:RawBoard,net:string,size:{width:number;height:num
     // 孔不打在焊盘上，免得焊锡流走；孔和孔也不能挨着。
     && pads.every(q=>toBox(p,q)>=via.d/2+5)
     && [...raw.vias.map(v=>({...v,r:(v.d ?? via.d)/2})),...vias.map(v=>({...v,r:via.d/2}))].every(v=>Math.hypot(p.x-v.x,p.y-v.y)>=via.d/2+v.r+holeGap)
-  const reach=(from:Point,to:Point,width:number,layer:number)=>{
+  const reach=(from:Point,to:Point,width:number,layer:number,room:number)=>{
     const steps=Math.ceil(Math.hypot(to.x-from.x,to.y-from.y)/4)
     return Array.from({length:steps+1},(_,i)=>({x:from.x+(to.x-from.x)*i/steps,y:from.y+(to.y-from.y)*i/steps}))
-      .every(p=>free(p,width/2,layer))
+      .every(p=>free(p,width/2,layer,room))
   }
   if (step==='pins') for (const q of pads) {
     if (q.net!==net || !q.layer) continue
-    const width=Math.max(10,Math.min(20,q.w,q.h)),options:Point[]=[]
+    // 0.5 mm 脚距的芯片，引脚之间只够走一根 0.25 mm 的线，间距和布线时一样按 8 mil 留，不然一个地孔都打不上。
+    const close=narrow(q),width=close?10:Math.max(10,Math.min(20,q.w,q.h)),room=close?8:clear,options:Point[]=[]
     for (const far of [6,14,24,36,50,70]) for (let k=0;k<16;k++) {
       const a=k*Math.PI/8,c=Math.cos(a),s=Math.sin(a)
       const edge=Math.min(c?q.w/2/Math.abs(c):Infinity,s?q.h/2/Math.abs(s):Infinity)
       options.push({x:Math.round(q.x+c*(edge+via.d/2+far)),y:Math.round(q.y+s*(edge+via.d/2+far))})
     }
     // 旁边已经有地孔就共用，不重复打。
-    const shared=vias.filter(v=>toBox(v,q)<60).find(v=>reach(q,v,width,q.layer))
-    const spot=shared ?? options.find(p=>drilled(p) && reach(q,p,width,q.layer))
+    const shared=vias.filter(v=>toBox(v,q)<60).find(v=>reach(q,v,width,q.layer,room))
+    const spot=shared ?? options.find(p=>drilled(p) && reach(q,p,width,q.layer,room))
     if (!spot) continue
     if (!shared) vias.push(spot)
     stubs.push({layer:q.layer,x1:q.x,y1:q.y,x2:spot.x,y2:spot.y,width})

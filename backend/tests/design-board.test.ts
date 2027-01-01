@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {inspectBoard,makeBoard,type BoardEvent} from '../src/design/board.ts'
 import {groundVias} from '../src/design/ground.ts'
-import {layout} from '../src/design/layout.ts'
+import {layout,limits} from '../src/design/layout.ts'
 import {designSchema,type Design} from '../src/design/model.ts'
 import {rotate,silk,type RawBoard} from '../src/pcb/board.ts'
 import {script,type Execute} from '../src/pcb/scripts.ts'
@@ -100,6 +100,26 @@ test('接口多、又都想靠近同一个元件时，每个接口仍然贴着�
     assert.ok(gap<=150,m.ref+' 离板边 '+gap)
   }
 })
+test('开发板上十个接口分成两排，也都贴着板边，不会留在板子中间',async()=>{
+  const d=design(),raw=imported(d),extra=['J3','J4','J5','J6','J7','J8','J9','J10']
+  const j2=d.parts.find(p=>p.ref==='J2')!,shape=raw.parts.find(p=>p.ref==='J2')!
+  for (const ref of extra) {
+    d.parts.push({...structuredClone(j2),ref})
+    d.blocks[2]!.refs.push(ref)
+    raw.parts.push({...structuredClone(shape),ref,id:'id-'+ref})
+  }
+  d.layout.rows=[{refs:extra.slice(0,4),why:'通信接口'},{refs:extra.slice(4,7),why:'模拟接口'}]
+  d.layout.near.push({ref:'J7',to:'U1',why:'信号线短'})
+  const l=await layout(d,raw)
+  for (const m of l.groups.flatMap(g=>g.moves)) {
+    if (d.parts.find(p=>p.ref===m.ref)!.kind!=='connector') continue
+    const p=raw.parts.find(p=>p.ref===m.ref)!
+    const at=[[0,1],[2,3],[0,3],[2,1]].map(([x,y])=>rotate(p.box[x!]!-p.x,p.box[y!]!-p.y,m.rotation-p.rot))
+    const xs=at.map(q=>q.x+m.x),ys=at.map(q=>q.y+m.y)
+    const gap=Math.min(...xs,...xs.map(x=>l.width-x),...ys.map(y=>-y),...ys.map(y=>l.height+y))
+    assert.ok(gap<=limits.edge,m.ref+' 离板边 '+gap)
+  }
+})
 test('写明一排的元件真的排成一排：同一条线、间隔相等、朝向一致，板子不因此变大',async()=>{
   const d=design(),raw=imported(d),before=await layout(d,raw)
   d.layout.rows=[{refs:['R4','R2','R3'],why:'一排'}]
@@ -172,6 +192,37 @@ test('每个贴片地脚旁都有地孔：不压焊盘、不碰别的线、不�
   const top=[...new Set(sew.vias.filter(v=>v.y>-110).map(v=>v.x))].sort((a,b)=>a-b)
   assert.ok(top.length>=l.width/400,String(top))
   for (const v of sew.vias) assert.ok(v.x<80 || v.x>l.width-80 || Math.abs(v.y+l.height/2)>=30)
+})
+test('0.5 mm 脚距的芯片，每个地脚也打得上地孔，引线不碰旁边的脚',()=>{
+  // 尺寸取自真实的 LQFP-100：脚距 19.7 mil，焊盘 11.8 x 63 mil。
+  const pads=Array.from({length:25},(_,i)=>({id:String(i),locked:false,net:i%6===2?'GND':'S'+i,layer:1 as const,number:String(i+1),
+    x:1000+i*19.7,y:-1000,shape:['OVAL',11.8,63],rot:0,w:11.8,h:63,hole:null}))
+  const raw={...board(),parts:[{id:'u',ref:'U1',x:1236,y:-1200,rot:0,layer:1,locked:false,box:[990,-1440,1480,-960],pads}]} as unknown as RawBoard
+  const {vias,stubs}=groundVias(raw,'GND',{width:3000,height:3000},'pins')
+  for (const q of pads.filter(q=>q.net==='GND')) {
+    const s=stubs.find(t=>t.x1===q.x && t.y1===q.y)
+    assert.ok(s,q.number+' 脚没有地孔')
+    assert.ok(vias.some(v=>v.x===s.x2 && v.y===s.y2))
+    for (const o of pads) if (o.net!=='GND') for (let k=0;k<=20;k++) {
+      const x:number=s.x1+(s.x2-s.x1)*k/20,y:number=s.y1+(s.y2-s.y1)*k/20
+      const gap:number=Math.hypot(Math.max(0,Math.abs(x-o.x)-o.w/2),Math.max(0,Math.abs(y-o.y)-o.h/2))-s.width/2
+      assert.ok(gap>=7.9,q.number+' 脚的引线离 '+o.number+' 脚只有 '+gap)
+    }
+  }
+})
+test('有上百个密脚的芯片时，旁边的细线放宽到 0.127 mm，电源线只许收窄一小截；别的板子照旧 0.25 mm',async()=>{
+  const d=design(),raw=imported(d),thin=(net:string,width:number,long:number)=>({id:'t',locked:false,net,layer:1 as const,x1:0,y1:0,x2:long,y2:0,width})
+  const ids=(tracks:ReturnType<typeof thin>[],dense:boolean)=>{
+    const now=structuredClone(raw)
+    now.tracks=tracks
+    if (dense) now.parts[0]!.pads=Array.from({length:40},()=>({...now.parts[0]!.pads[0]!,w:11.8,h:63}))
+    return inspectBoard(d,now,'route').map(i=>i.id.split(':')[0]).filter(id=>['width','neck'].includes(id!))
+  }
+  assert.deepEqual(ids([thin('CTRL',5,900)],false),['width'])
+  assert.deepEqual(ids([thin('CTRL',5,900)],true),[])
+  assert.deepEqual(ids([thin('CTRL',4,900)],true),['width'])
+  assert.deepEqual(ids([thin('VCC',5,200)],true),[])
+  assert.deepEqual(ids([thin('VCC',5,200),thin('VCC',5,200)],true),['neck'])
 })
 test('中途停止后不再写入',async()=>{
   const d=design(),{execute,ops}=fake(d),c=new AbortController()
