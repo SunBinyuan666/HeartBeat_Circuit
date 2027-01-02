@@ -502,6 +502,7 @@ test('电路通过了但没画成，原样再画一次，不再问 AI', async ()
   let broken = true
   let asked = 0
   const { designBoard, makeBoard } = setup().engine
+  const shown: string[] = []
   const drawn: unknown[] = []
   const { board, until } = setup(
     {},
@@ -511,8 +512,12 @@ test('电路通过了但没画成，原样再画一次，不再问 AI', async ()
           asked++
           return designBoard(...a)
         },
-        draw: async (d: unknown) => {
+        draw: async (d: unknown, _eda: unknown, _signal: unknown, onBatch: (refs: string[]) => void) => {
           drawn.push(d)
+          for (const refs of [['R1', 'R2'], []]) {
+            onBatch(refs)
+            shown.push(board.snapshot().message)
+          }
           return []
         },
         makeBoard: (...a: Parameters<typeof makeBoard>) => {
@@ -529,6 +534,8 @@ test('电路通过了但没画成，原样再画一次，不再问 AI', async ()
   board.act({ type: 'redraw' })
   await until((s) => s.status === 'done')
   expect([asked, drawn.length]).toEqual([1, 1])
+  // 重画时面板跟着写画到哪了，不停在「正在给上一版留备份」。
+  expect(shown).toEqual(['正在画 R1、R2', '把画好的图读回来，再核对一遍'])
   expect(board.snapshot().changes).toBe(null)
 }, 20000)
 

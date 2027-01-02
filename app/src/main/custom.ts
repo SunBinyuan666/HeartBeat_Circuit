@@ -552,7 +552,9 @@ export function customBoard(
       update({ stage: 'draw', ...(from !== design && { changes: summary(from, design) }) })
       if (old) await wipe(old, signal)
       await draw(design, eda, signal, (refs) => {
-        if (alive(signal)) update({ focus: { block: blockOf(refs), refs } })
+        if (!alive(signal)) return
+        const message = words({ stage: refs.length ? 'draw' : 'readback', refs, message: '' })
+        update({ message, focus: { block: blockOf(refs), refs } })
       })
     }
     await board(design, to, signal)
