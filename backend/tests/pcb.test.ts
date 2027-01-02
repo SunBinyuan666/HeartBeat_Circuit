@@ -514,14 +514,24 @@ test('脚本按启用状态读内层，设层回读核对，铺铜不改层类�
   const drop=(id:string,...refs:string[])=>JSON.stringify({type:'TEARDROP',ticket:1,id})+'||'+JSON.stringify({netName:'GND',refs})+'|'
   const source=[JSON.stringify({type:'LINE',ticket:1,id:'line'})+'||{"netName":"GND"}|',drop('kept','line'),drop('left','gone')].join('\n')
   Object.assign(eda,{sys_FileManager:{getDocumentSource:()=>source}})
-  const wiped:string[][]=[],fill=(eda as unknown as Record<string,unknown>).pcb_PrimitiveFill as {delete:(ids:string[])=>unknown},was=fill.delete
-  fill.delete=ids=>{wiped.push(ids);return true}
+  const wiped:string[][]=[],order:string[]=[],fill=(eda as unknown as Record<string,unknown>).pcb_PrimitiveFill as {delete:(ids:string[])=>unknown},was=fill.delete
+  fill.delete=ids=>{wiped.push(ids);order.push('泪滴');return true}
   const clean=await run({kind:'read'})
   for (const op of [{kind:'clear'},{kind:'undo',target:clean},{kind:'pour',net:'GND'}] as Operation[]) {
     wiped.length=0
     await run(op)
     assert.deepEqual(wiped,[['left']],op.kind)
   }
+  // 连着走线的泪滴要在走线之前删，反过来会留下删不掉的幽灵。
+  const line=(eda as unknown as Record<string,unknown>).pcb_PrimitiveLine as typeof fill,cut=line.delete
+  line.delete=ids=>{order.push('走线');return cut(ids)}
+  for (const kind of ['undo','clear'] as const) {
+    add('Line','line',{Layer:1})
+    wiped.length=order.length=0
+    await run(kind==='undo'?{kind,target:clean}:{kind})
+    assert.deepEqual([wiped,order],[[['kept','left']],['泪滴','走线']],kind)
+  }
+  line.delete=cut
   fill.delete=was
   Object.assign(eda,{sys_FileManager:undefined})
   add('Via','v')
@@ -540,6 +550,8 @@ test('从图页源码里找出没有主人的泪滴',()=>{
     // 后面的行盖过前面的：内容为空就是删掉了。
     row('LINE',old),row('TEARDROP','gone')].join('\n')
   assert.deepEqual(orphans(source),['stale'])
+  assert.deepEqual(orphans(source,[via]),['hole','stale'])
+  assert.deepEqual(orphans(source,[part]),['good','stale'])
   assert.deepEqual(orphans(''),[])
 })
 test('撤销整块板时，命令行参数里不带快照，免得超过 Windows 的长度上限',async()=>{

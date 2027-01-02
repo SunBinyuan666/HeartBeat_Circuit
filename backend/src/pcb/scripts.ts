@@ -148,8 +148,9 @@ async function focus(raw,refs){
 `
 // 布线器会给焊盘加泪滴。走线删了，泪滴有时还留在板上，和新走线短路，也让飞线算错。
 // 嘉立创没有列出泪滴的接口，只能从图页源码里找：每行是「头||内容|」，后面的行盖过前面的，内容为空就是删了。
-export const orphans=(source:string)=>{
-  const live=new Map<string,string>(),drops=new Map<string,string[]>()
+// doomed 是马上要删的走线、过孔和元件，连着它们的泪滴也算。
+export const orphans=(source:string,doomed:string[]=[])=>{
+  const dead=new Set(doomed),live=new Map<string,string>(),drops=new Map<string,string[]>()
   for(const line of source.split('\n')){
     const at=line.indexOf('||')
     if(at<0) continue
@@ -163,12 +164,13 @@ export const orphans=(source:string)=>{
     } catch {}
   }
   // 元件焊盘的编号是元件编号（16 位）加焊盘编号。
-  return [...drops].filter(([,refs])=>!refs.every(r=>live.has(r) || live.has(r.slice(0,16)))).map(([id])=>id)
+  return [...drops].filter(([,refs])=>!refs.every(r=>[r,r.slice(0,16)].some(i=>live.has(i) && !dead.has(i)))).map(([id])=>id)
 }
+// 必须先删泪滴再删走线。反过来，泪滴会从源码里消失，规则检查却还看得见，再也删不掉。
 const sweep=`
-async function sweep(){
+async function sweep(doomed=[]){
   const source=await eda.sys_FileManager?.getDocumentSource()
-  const ids=source?(${orphans})(source):[]
+  const ids=source?(${orphans})(source,doomed):[]
   await ensure()
   if(ids.length) await eda.pcb_PrimitiveFill.delete(ids)
 }
@@ -189,6 +191,7 @@ async function restore(now,want){
       await new Promise(r=>setTimeout(r,400))
       now=await read()
     }
+    await sweep(Object.keys(kinds).flatMap(key=>(now[key]??[]).filter(p=>has(first[key],p) && !has(want[key],p)).map(p=>p.id)))
     for(const [key,kind] of Object.entries(kinds)){
       await ensure()
       const added=(now[key]??[]).filter(p=>has(first[key],p) && !has(want[key],p))
@@ -204,7 +207,6 @@ async function restore(now,want){
       await ensure()
       if(ids.length) await eda.pcb_PrimitiveRegion.delete(ids)
     }
-    await sweep()
     for(const p of want.parts){
       const q=now.parts.find(q=>q.id===p.id),a=p.label
       if(geometry({p})===geometry({p:q})) continue
@@ -252,6 +254,7 @@ const {groupId}=await D.beginCommandGroup('芯动回路 清空 PCB')
 if(!groupId) throw Error('无法开始清板')
 let committed=false
 try {
+  await sweep(Object.values(inventory).flat())
   for(const key of Object.keys(labels)){
     let ids=inventory[key]
     // 位号等属性随元件一起删除，只补删一开始就在板上的独立文字。
@@ -264,7 +267,6 @@ try {
       throw Error('清除'+labels[key]+'失败：'+e.message)
     }
   }
-  await sweep()
   await cleared()
   if(raw.layers) await setLayers(2)
   if(!await D.commitCommandGroup(groupId)) throw Error('嘉立创未确认清板。')
